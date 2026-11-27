@@ -4,6 +4,7 @@ import android.app.Application
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
+import com.dextop.browser.data.MultiConnectionDownloader
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -19,6 +20,9 @@ class DextopApp : Application() {
     lateinit var repository: BrowserRepository
         private set
 
+    lateinit var downloader: MultiConnectionDownloader
+        private set
+
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
@@ -30,6 +34,7 @@ class DextopApp : Application() {
         }
 
         repository = BrowserRepository(this)
+        downloader = MultiConnectionDownloader(this, repository)
         adblockManager = AdblockManager(this)
 
         val strictEtp = adblockManager.status.value.strictEtpEnabled

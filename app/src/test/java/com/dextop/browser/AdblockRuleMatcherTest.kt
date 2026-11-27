@@ -35,4 +35,12 @@ class AdblockRuleMatcherTest {
         assertFalse(AdblockRuleMatcher.isSiteProtected("https://sub.example.com/article", true, allowlist))
         assertFalse(AdblockRuleMatcher.isSiteProtected("https://news.ycombinator.com", false, allowlist))
     }
+
+    @Test
+    fun isIndonesianBlockedUrl_detectsIndonesianAdNetworksAndPatterns() {
+        assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://adserver.detik.com/banner.js"))
+        assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://jsc.mgid.com/widget/123.js"))
+        assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://cdn.example.co.id/assets/banner-iklan/promo.png"))
+        assertFalse(AdblockRuleMatcher.isIndonesianBlockedUrl("https://www.kompas.com/tren/read/2026/01/01/berita"))
+    }
 }

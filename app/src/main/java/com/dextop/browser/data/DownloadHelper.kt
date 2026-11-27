@@ -1,10 +1,8 @@
 package com.dextop.browser.data
 
-import android.app.DownloadManager
 import android.content.Context
-import android.net.Uri
-import android.os.Environment
 import android.webkit.URLUtil
+import com.dextop.browser.DextopApp
 import org.mozilla.geckoview.WebResponse
 
 object DownloadHelper {
@@ -12,7 +10,7 @@ object DownloadHelper {
     fun enqueueDownload(
         context: Context,
         response: WebResponse,
-        repository: BrowserRepository
+        @Suppress("UNUSED_PARAMETER") repository: BrowserRepository
     ): DownloadRecord? {
         val uriString = response.uri
         if (!uriString.startsWith("http://", ignoreCase = true) &&
@@ -26,25 +24,41 @@ object DownloadHelper {
         val filename = URLUtil.guessFileName(uriString, contentDisposition, contentType)
             .ifBlank { "download.bin" }
 
-        val request = DownloadManager.Request(Uri.parse(uriString)).apply {
-            setTitle(filename)
-            setDescription(UrlResolver.displayHost(uriString))
-            setMimeType(contentType)
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-            response.headers["cookie"]?.let { addRequestHeader("Cookie", it) }
-            response.headers["user-agent"]?.let { addRequestHeader("User-Agent", it) }
+        val headers = buildMap {
+            response.headers["cookie"]?.let { put("Cookie", it) }
+            response.headers["user-agent"]?.let { put("User-Agent", it) }
+            response.headers["referer"]?.let { put("Referer", it) }
         }
 
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return null
-        val id = dm.enqueue(request)
-        val record = DownloadRecord(
-            id = id,
-            filename = filename,
+        val app = context.applicationContext as? DextopApp ?: return null
+        return app.downloader.enqueue(
             url = uriString,
-            mimeType = contentType
+            filename = filename,
+            mimeType = contentType,
+            headers = headers
         )
-        repository.recordDownload(record)
-        return record
+    }
+
+    fun enqueueDirectUrl(
+        context: Context,
+        url: String,
+        filename: String? = null,
+        mimeType: String = "application/octet-stream",
+        onComplete: ((DownloadRecord) -> Unit)? = null
+    ): DownloadRecord? {
+        if (!url.startsWith("http://", ignoreCase = true) &&
+            !url.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        val guessed = filename?.takeIf { it.isNotBlank() }
+            ?: URLUtil.guessFileName(url, null, mimeType).ifBlank { "download.bin" }
+        val app = context.applicationContext as? DextopApp ?: return null
+        return app.downloader.enqueue(
+            url = url,
+            filename = guessed,
+            mimeType = mimeType,
+            onComplete = onComplete
+        )
     }
 }

@@ -23,13 +23,45 @@ data class HistoryEntry(
     val visitedAt: Long = System.currentTimeMillis()
 )
 
+enum class DownloadStatus {
+    QUEUED,
+    RUNNING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELED
+}
+
+data class DownloadChunk(
+    val index: Int,
+    val startByte: Long,
+    val endByte: Long,
+    var currentByte: Long = startByte
+) {
+    val isComplete: Boolean get() = endByte >= 0L && currentByte > endByte
+    val bytesCompleted: Long get() = (currentByte - startByte).coerceAtLeast(0L)
+}
+
 data class DownloadRecord(
     val id: Long,
     val filename: String,
     val url: String,
     val mimeType: String,
-    val timestamp: Long = System.currentTimeMillis()
-)
+    val timestamp: Long = System.currentTimeMillis(),
+    val totalBytes: Long = -1L,
+    val downloadedBytes: Long = 0L,
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    val connections: Int = 1,
+    val supportsRange: Boolean = false,
+    val speedBytesPerSec: Long = 0L,
+    val localPartPath: String = "",
+    val savedPathOrUri: String = "",
+    val errorMessage: String = "",
+    val requestHeaders: Map<String, String> = emptyMap()
+) {
+    val progressPercent: Int
+        get() = if (totalBytes > 0L) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+}
 
 object UrlResolver {
     private val SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")

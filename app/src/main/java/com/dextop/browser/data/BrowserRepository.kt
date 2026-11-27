@@ -199,19 +199,50 @@ class BrowserRepository(context: Context) {
     }
 
     fun recordDownload(record: DownloadRecord) {
-        val updated = (listOf(record) + _downloads.value).take(MAX_DOWNLOAD_ITEMS)
+        val filtered = _downloads.value.filterNot { it.id == record.id }
+        val updated = (listOf(record) + filtered).take(MAX_DOWNLOAD_ITEMS)
+        saveDownloads(updated)
+    }
+
+    fun updateDownload(record: DownloadRecord) {
+        val current = _downloads.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == record.id }
+        if (idx >= 0) {
+            current[idx] = record
+        } else {
+            current.add(0, record)
+        }
+        saveDownloads(current.take(MAX_DOWNLOAD_ITEMS))
+    }
+
+    fun removeDownload(id: Long) {
+        saveDownloads(_downloads.value.filterNot { it.id == id })
+    }
+
+    private fun saveDownloads(items: List<DownloadRecord>) {
         val arr = JSONArray()
-        updated.forEach { item ->
+        items.forEach { item ->
             arr.put(JSONObject().apply {
                 put("id", item.id)
                 put("filename", item.filename)
                 put("url", item.url)
                 put("mimeType", item.mimeType)
                 put("timestamp", item.timestamp)
+                put("totalBytes", item.totalBytes)
+                put("downloadedBytes", item.downloadedBytes)
+                put("status", item.status.name)
+                put("connections", item.connections)
+                put("supportsRange", item.supportsRange)
+                put("localPartPath", item.localPartPath)
+                put("savedPathOrUri", item.savedPathOrUri)
+                put("errorMessage", item.errorMessage)
+                if (item.requestHeaders.isNotEmpty()) {
+                    put("requestHeaders", JSONObject(item.requestHeaders))
+                }
             })
         }
         prefs.edit().putString(KEY_DOWNLOADS, arr.toString()).apply()
-        _downloads.value = updated
+        _downloads.value = items
     }
 
     private fun loadDownloads(): List<DownloadRecord> {
@@ -221,13 +252,36 @@ class BrowserRepository(context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val rawStatus = obj.optString("status", DownloadStatus.COMPLETED.name)
+                    val parsedStatus = runCatching { DownloadStatus.valueOf(rawStatus) }
+                        .getOrDefault(DownloadStatus.PAUSED)
+                    val normalizedStatus = if (
+                        parsedStatus == DownloadStatus.RUNNING || parsedStatus == DownloadStatus.QUEUED
+                    ) {
+                        DownloadStatus.PAUSED
+                    } else {
+                        parsedStatus
+                    }
+                    val headerMap = mutableMapOf<String, String>()
+                    obj.optJSONObject("requestHeaders")?.let { hObj ->
+                        hObj.keys().forEach { k -> headerMap[k] = hObj.optString(k) }
+                    }
                     add(
                         DownloadRecord(
                             id = obj.optLong("id", 0L),
                             filename = obj.optString("filename"),
                             url = obj.optString("url"),
                             mimeType = obj.optString("mimeType"),
-                            timestamp = obj.optLong("timestamp", 0L)
+                            timestamp = obj.optLong("timestamp", 0L),
+                            totalBytes = obj.optLong("totalBytes", -1L),
+                            downloadedBytes = obj.optLong("downloadedBytes", 0L),
+                            status = normalizedStatus,
+                            connections = obj.optInt("connections", 1),
+                            supportsRange = obj.optBoolean("supportsRange", false),
+                            localPartPath = obj.optString("localPartPath", ""),
+                            savedPathOrUri = obj.optString("savedPathOrUri", ""),
+                            errorMessage = obj.optString("errorMessage", ""),
+                            requestHeaders = headerMap
                         )
                     )
                 }

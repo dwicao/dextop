@@ -47,6 +47,20 @@
             android:text="Hide empty ad containers (cosmetic)" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchIndonesianAdblock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Indonesian Regional Filters (ABPindo + anti-iklan)" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchSponsorBlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="SponsorBlock for YouTube (auto-skip sponsors)" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchStrictEtp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

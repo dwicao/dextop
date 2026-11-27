@@ -6,14 +6,17 @@ A desktop-class Android web browser built on **Mozilla GeckoView** (`geckoview-o
 
 - **Mozilla GeckoView Engine**: Full Gecko rendering, isolated content processes, WebExtensions support, and hardware-accelerated compositing (`org.mozilla.geckoview:geckoview-omni:161.0.20261118180411`).
 - **Default-On Adblocking (`AdShield`)**:
-  - **Built-in WebExtension (`adblock@dextop.browser`)**: Blocks ad networks, tracking scripts, analytics beacons, cryptominers, and popunder redirects via `webRequest.onBeforeRequest`, plus cosmetic CSS hiding for empty ad containers.
+  - **Built-in WebExtension (`adblock@dextop.browser`)**: Blocks global & Indonesian regional ad/tracker/gambling/popunder networks (ABPindo-inspired filters + cosmetic CSS rules), YouTube JSON ad-pruning, and **SponsorBlock** auto-skip for sponsored YouTube segments (`sponsor`, `selfpromo`, `interaction`, `intro`, `outro`, `music_offtopic`) with progress-bar markers.
   - **Native Gecko ContentBlocking**: Strict Enhanced Tracking Protection (`AntiTracking.STRICT`), Total Cookie Protection (`ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS`), query parameter stripping, Global Privacy Control (`GPC`), and Safe Browsing enabled out of the box.
-  - **Per-Site Controls**: Tap the live blocked-counter shield pill in the omnibox to pause/resume protection for a site, inspect blocked domains, or add custom domain block rules.
-- **Tailored for Samsung DeX**:
+  - **Per-Site Controls**: Tap the live blocked-counter shield pill in the omnibox to pause/resume protection for a site, toggle Indonesian filters / SponsorBlock, inspect blocked domains, or add custom domain block rules.
+- **100% Reliable Desktop Mode & Samsung DeX**:
   - Automatic detection of Samsung DeX (`semDesktopModeEnabled`), `UI_MODE_TYPE_DESK`, external displays, wide freeform windows, and physical mouse/keyboard input.
-  - Desktop User-Agent and Desktop Viewport enabled automatically in DeX mode (with quick per-tab Desktop/Mobile toggle and Auto/Desktop/Mobile preference).
+  - Multi-layer Desktop Mode enforcement: GeckoView Desktop UA & Viewport, HTTP `User-Agent` & `Sec-CH-UA-*` header spoofing (`webRequest.onBeforeSendHeaders`), synchronous `MAIN`-world JS hardening (`navigator.platform`, `maxTouchPoints`, `userAgentData`, `matchMedia` pointer/hover, `screen` metrics), and mobile host rewrites (`m.*` -> desktop).
   - Desktop horizontal Tab Strip (with middle-click to close tabs), collapsible Bookmarks Bar, multi-window support (`Ctrl+N`), Find-in-Page bar (`Ctrl+F`), page zoom (`Ctrl++`/`Ctrl+-`/`Ctrl+0`), and mouse right-click context menus.
   - Full hardware keyboard shortcut support (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Shift+N`, `Ctrl+L`, `Ctrl+R`, `Ctrl+1..9`, `Alt+Left/Right`, `F11`, `Esc`).
+- **Multi-Connection Pause/Resume Download Manager & In-App Updater**:
+  - Multi-threaded HTTP `Range` chunk downloader (up to 4 concurrent connections with automatic fallback when servers don't support byte ranges) and persisted Pause/Resume state across sessions.
+  - Built-in In-App Updater backed by `version.json` & GitHub Releases (`Check for Updates` menu + periodic check, SHA-256 verification, and `FileProvider` APK install).
 
 ## Building
 

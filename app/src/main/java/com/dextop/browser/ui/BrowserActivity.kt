@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.KeyEvent
@@ -21,6 +22,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -29,14 +31,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.dextop.browser.BuildConfig
 import com.dextop.browser.DextopApp
 import com.dextop.browser.R
 import com.dextop.browser.adblock.AdblockRuleMatcher
 import com.dextop.browser.crash.CrashActivity
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.DownloadHelper
+import com.dextop.browser.data.DownloadRecord
+import com.dextop.browser.data.DownloadStatus
 import com.dextop.browser.data.SearchEngine
 import com.dextop.browser.data.UrlResolver
+import com.dextop.browser.update.RemoteVersionInfo
+import com.dextop.browser.update.UpdateChecker
+import java.io.File
 import com.dextop.browser.databinding.ActivityBrowserBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
@@ -106,6 +114,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
             select = true
         )
         applyDexChromeLayout()
+        maybeRunStartupUpdateCheck()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -719,6 +728,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                     showShortcutsHelpDialog()
                     true
                 }
+                R.id.action_check_updates -> {
+                    checkForUpdatesManually()
+                    true
+                }
                 R.id.action_crash_logs -> {
                     openDiagnosticsViewer()
                     true
@@ -746,6 +759,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         dialogBinding.switchSiteProtection.isChecked = app.adblockManager.isProtectedForUrl(currentUrl)
         dialogBinding.switchGlobalAdblock.isChecked = status.globalEnabled
         dialogBinding.switchCosmeticBlocking.isChecked = status.cosmeticEnabled
+        dialogBinding.switchIndonesianAdblock.isChecked = status.indonesianEnabled
+        dialogBinding.switchSponsorBlock.isChecked = status.sponsorBlockEnabled
         dialogBinding.switchStrictEtp.isChecked = status.strictEtpEnabled
 
         dialogBinding.tvRecentBlockedList.text =
@@ -768,6 +783,16 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
 
         dialogBinding.switchCosmeticBlocking.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setCosmeticEnabled(isChecked)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchIndonesianAdblock.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setIndonesianEnabled(isChecked)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchSponsorBlock.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setSponsorBlockEnabled(isChecked)
             reloadNeeded = true
         }
 
@@ -860,26 +885,190 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
 
     private fun showDownloadsDialog() {
         val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
-        val rows = app.repository.downloads.value.map {
-            PanelRow(it.id.toString(), it.filename, it.url, it.url)
-        }
-        panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(this)
-        panelBinding.panelRecyclerView.adapter = SimplePanelAdapter(
-            rows = rows,
-            onClick = {
-                startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+        val adapter = DownloadsAdapter(
+            items = app.downloader.downloads.value,
+            onPrimaryAction = { record ->
+                when (record.status) {
+                    DownloadStatus.RUNNING, DownloadStatus.QUEUED -> app.downloader.pause(record.id)
+                    DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.CANCELED ->
+                        app.downloader.resume(record.id)
+                    DownloadStatus.COMPLETED -> openCompletedDownload(record)
+                }
+            },
+            onRemove = { record ->
+                app.downloader.remove(record.id)
             }
         )
-        panelBinding.tvEmptyList.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(this)
+        panelBinding.panelRecyclerView.adapter = adapter
+        panelBinding.tvEmptyList.visibility =
+            if (app.downloader.downloads.value.isEmpty()) View.VISIBLE else View.GONE
+
+        val observerJob = lifecycleScope.launch {
+            app.downloader.downloads.collect { list ->
+                adapter.updateItems(list)
+                panelBinding.tvEmptyList.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Downloads (Ctrl+J)")
+            .setTitle("Downloads (Multi-Connection • Ctrl+J)")
             .setView(panelBinding.root)
             .setNeutralButton("System Downloads") { _, _ ->
-                startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+                runCatching {
+                    startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+                }
             }
             .setPositiveButton("Close", null)
+            .setOnDismissListener {
+                observerJob.cancel()
+            }
             .show()
+    }
+
+    private fun openCompletedDownload(record: DownloadRecord) {
+        val target = record.savedPathOrUri
+        if (target.isBlank()) {
+            runCatching {
+                startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+            }
+            return
+        }
+        runCatching {
+            val uri = if (target.startsWith("content://")) {
+                Uri.parse(target)
+            } else {
+                FileProvider.getUriForFile(this, "${packageName}.fileprovider", File(target))
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, record.mimeType.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }.onFailure {
+            Toast.makeText(this, "Saved in Downloads: ${record.filename}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun maybeRunStartupUpdateCheck() {
+        if (!UpdateChecker.shouldRunPeriodicCheck(this)) return
+        lifecycleScope.launch {
+            val update = UpdateChecker.checkForUpdate()
+            UpdateChecker.markChecked(this@BrowserActivity)
+            if (update != null && !isFinishing && !isDestroyed) {
+                showUpdateAvailableDialog(update)
+            }
+        }
+    }
+
+    private fun checkForUpdatesManually() {
+        Toast.makeText(this, "Checking for Dextop updates…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val remote = UpdateChecker.fetchRemoteVersion()
+            UpdateChecker.markChecked(this@BrowserActivity)
+            if (isFinishing || isDestroyed) return@launch
+            if (remote == null) {
+                Toast.makeText(
+                    this@BrowserActivity,
+                    "Unable to reach update server",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else if (UpdateChecker.isUpdateAvailable(
+                    BuildConfig.VERSION_CODE,
+                    BuildConfig.VERSION_NAME,
+                    remote
+                )
+            ) {
+                showUpdateAvailableDialog(remote)
+            } else {
+                Toast.makeText(
+                    this@BrowserActivity,
+                    "Dextop ${BuildConfig.VERSION_NAME} is up to date",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(info: RemoteVersionInfo) {
+        val message = buildString {
+            append("Current: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
+            append("Latest: v${info.versionName} (${info.versionCode})\n\n")
+            if (info.releaseNotes.isNotBlank()) {
+                append(info.releaseNotes)
+            } else {
+                append("A new Dextop APK release is available.")
+            }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Update Available (${info.tag})")
+            .setMessage(message)
+            .setNegativeButton("Later", null)
+            .setPositiveButton("Download & Install") { _, _ ->
+                startUpdateDownload(info)
+            }
+            .show()
+    }
+
+    private fun startUpdateDownload(info: RemoteVersionInfo) {
+        Toast.makeText(this, "Downloading Dextop ${info.tag}…", Toast.LENGTH_SHORT).show()
+        val filename = "Dextop-${info.tag}-release.apk"
+        app.downloader.enqueue(
+            url = info.apkUrl,
+            filename = filename,
+            mimeType = "application/vnd.android.package-archive"
+        ) { completed ->
+            lifecycleScope.launch {
+                val apkFile = File(completed.savedPathOrUri)
+                if (!apkFile.exists()) {
+                    Toast.makeText(
+                        this@BrowserActivity,
+                        "Update downloaded to Downloads: ${completed.filename}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val valid = UpdateChecker.verifyDownloadedApk(apkFile, info.sha256Url)
+                if (!valid) {
+                    Toast.makeText(
+                        this@BrowserActivity,
+                        "APK checksum verification failed!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                promptInstallApk(apkFile)
+            }
+        }
+        showDownloadsDialog()
+    }
+
+    private fun promptInstallApk(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(
+                this,
+                "Allow install unknown apps for Dextop, then tap Open in Downloads",
+                Toast.LENGTH_LONG
+            ).show()
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+            return
+        }
+        runCatching {
+            startActivity(UpdateChecker.buildApkInstallIntent(this, apkFile))
+        }.onFailure { err ->
+            Toast.makeText(
+                this,
+                "Unable to launch installer: ${err.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun showDexModeDialog() {
@@ -1014,6 +1203,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                 startActivity(intent)
             }
             actions += "Copy link address" to { copyToClipboard("Link", linkUri) }
+            actions += "Download link" to {
+                val record = DownloadHelper.enqueueDirectUrl(this, linkUri)
+                if (record != null) {
+                    Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         if (!srcUri.isNullOrBlank()) {
@@ -1026,6 +1221,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                 )
             }
             actions += "Copy media address" to { copyToClipboard("Media URL", srcUri) }
+            actions += "Download media" to {
+                val record = DownloadHelper.enqueueDirectUrl(this, srcUri)
+                if (record != null) {
+                    Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         if (actions.isEmpty()) return

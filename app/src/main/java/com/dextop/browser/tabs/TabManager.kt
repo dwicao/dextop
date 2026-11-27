@@ -49,6 +49,7 @@ class TabManager(
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
     private val closedTabStack = ArrayDeque<ClosedTabRecord>()
+    private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
 
     fun activeTab(): BrowserTab? {
         val id = _activeTabId.value ?: return null
@@ -199,7 +200,13 @@ class TabManager(
         val next = !tab.isDesktopMode
         applyDesktopSettings(tab.session, next)
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
-        tab.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        val currentUrl = tab.url
+        val rewritten = if (next) DesktopUrlRewriter.rewriteToDesktopIfNeeded(currentUrl) else currentUrl
+        if (rewritten != currentUrl) {
+            tab.session.loadUri(rewritten)
+        } else {
+            tab.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
         return next
     }
 
@@ -427,6 +434,24 @@ class TabManager(
 
                 if (!isWebScheme && callbacks.onExternalUriNavigation(uri)) {
                     return GeckoResult.deny()
+                }
+
+                val currentTab = findTab(tabId)
+                if (currentTab?.isDesktopMode == true &&
+                    isWebScheme &&
+                    !request.isRedirect &&
+                    request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW
+                ) {
+                    val rewritten = DesktopUrlRewriter.rewriteToDesktopIfNeeded(uri)
+                    if (rewritten != uri) {
+                        val now = System.currentTimeMillis()
+                        val last = recentDesktopRewrites[tabId]
+                        if (last == null || last.first != rewritten || now - last.second > 4_000L) {
+                            recentDesktopRewrites[tabId] = rewritten to now
+                            session.loadUri(rewritten)
+                            return GeckoResult.deny()
+                        }
+                    }
                 }
 
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&

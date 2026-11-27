@@ -1,11 +1,26 @@
-/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS */
+/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS, DEXTOP_INDONESIAN_BLOCKED_DOMAINS, DEXTOP_INDONESIAN_URL_PATTERNS */
 
 const state = {
   enabled: true,
   cosmeticEnabled: true,
+  indonesianEnabled: true,
+  sponsorBlockEnabled: true,
+  sponsorBlockCategories: [
+    "sponsor",
+    "selfpromo",
+    "interaction",
+    "intro",
+    "outro",
+    "music_offtopic"
+  ],
   allowlistedHosts: new Set(),
   customBlockedDomains: new Set()
 };
+
+const sponsorBlockCache = new Map();
+const MAX_SB_CACHE = 100;
+const DESKTOP_HEADER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0";
 
 const tabOriginHosts = new Map();
 let nativePort = null;
@@ -202,9 +217,21 @@ function shouldBlockRequest(details) {
     return true;
   }
 
+  if (state.indonesianEnabled && matchesDomainSet(reqHost, DEXTOP_INDONESIAN_BLOCKED_DOMAINS)) {
+    return true;
+  }
+
   for (let i = 0; i < DEXTOP_URL_PATTERNS.length; i++) {
     if (DEXTOP_URL_PATTERNS[i].test(url)) {
       return true;
+    }
+  }
+
+  if (state.indonesianEnabled) {
+    for (let i = 0; i < DEXTOP_INDONESIAN_URL_PATTERNS.length; i++) {
+      if (DEXTOP_INDONESIAN_URL_PATTERNS[i].test(url)) {
+        return true;
+      }
     }
   }
 
@@ -222,6 +249,16 @@ function connectNativeBridge() {
         }
         if (typeof msg.cosmeticEnabled === "boolean") {
           state.cosmeticEnabled = msg.cosmeticEnabled;
+        }
+        if (typeof msg.indonesianEnabled === "boolean") {
+          state.indonesianEnabled = msg.indonesianEnabled;
+        }
+        if (typeof msg.sponsorBlockEnabled === "boolean") {
+          state.sponsorBlockEnabled = msg.sponsorBlockEnabled;
+        }
+        if (Array.isArray(msg.sponsorBlockCategories) && msg.sponsorBlockCategories.length > 0) {
+          state.sponsorBlockCategories = msg.sponsorBlockCategories.map((c) => String(c));
+          sponsorBlockCache.clear();
         }
         if (Array.isArray(msg.allowlistedHosts)) {
           state.allowlistedHosts = new Set(
@@ -304,13 +341,122 @@ browser.webRequest.onBeforeRequest.addListener(
   ["blocking"]
 );
 
+async function sha256Prefix4(input) {
+  const bytes = new TextEncoder().encode(input);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  const hex = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.slice(0, 4);
+}
+
+async function fetchSponsorBlockSegments(videoId) {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
+  if (sponsorBlockCache.has(videoId)) {
+    return sponsorBlockCache.get(videoId);
+  }
+  try {
+    const prefix = await sha256Prefix4(videoId);
+    const categoriesParam = encodeURIComponent(JSON.stringify(state.sponsorBlockCategories));
+    const apiUrl = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${categoriesParam}`;
+    const res = await fetch(apiUrl, { method: "GET", credentials: "omit" });
+    let matched = [];
+    if (res.ok) {
+      const payload = await res.json();
+      if (Array.isArray(payload)) {
+        const entry = payload.find((item) => item && item.videoID === videoId);
+        if (entry && Array.isArray(entry.segments)) {
+          matched = entry.segments;
+        }
+      }
+    }
+    if (sponsorBlockCache.size >= MAX_SB_CACHE) {
+      const oldestKey = sponsorBlockCache.keys().next().value;
+      if (oldestKey !== undefined) sponsorBlockCache.delete(oldestKey);
+    }
+    sponsorBlockCache.set(videoId, matched);
+    return matched;
+  } catch (e) {
+    return [];
+  }
+}
+
+browser.webRequest.onBeforeSendHeaders.addListener(
+  (details) => {
+    const headers = details.requestHeaders;
+    if (!Array.isArray(headers) || headers.length === 0) return {};
+    const uaHeader = headers.find((h) => h.name && h.name.toLowerCase() === "user-agent");
+    if (!uaHeader || !uaHeader.value) return {};
+
+    // Apply desktop HTTP header & Client Hints normalization only when GeckoSession is in desktop UA mode
+    const isDesktopRequest = !/Android|Mobile|iPhone|iPad|iPod/i.test(uaHeader.value);
+    if (!isDesktopRequest) return {};
+
+    const filtered = [];
+    let sawMobile = false;
+    let sawPlatform = false;
+    let sawModel = false;
+    let sawArch = false;
+
+    for (const h of headers) {
+      const lower = (h.name || "").toLowerCase();
+      if (lower === "x-requested-with") continue;
+      if (lower === "user-agent") {
+        filtered.push({ name: h.name, value: DESKTOP_HEADER_UA });
+      } else if (lower === "sec-ch-ua-mobile") {
+        sawMobile = true;
+        filtered.push({ name: h.name, value: "?0" });
+      } else if (lower === "sec-ch-ua-platform") {
+        sawPlatform = true;
+        filtered.push({ name: h.name, value: '"Windows"' });
+      } else if (lower === "sec-ch-ua-model") {
+        sawModel = true;
+        filtered.push({ name: h.name, value: '""' });
+      } else if (lower === "sec-ch-ua-arch") {
+        sawArch = true;
+        filtered.push({ name: h.name, value: '"x86"' });
+      } else {
+        filtered.push(h);
+      }
+    }
+
+    if (!sawMobile) filtered.push({ name: "Sec-CH-UA-Mobile", value: "?0" });
+    if (!sawPlatform) filtered.push({ name: "Sec-CH-UA-Platform", value: '"Windows"' });
+    if (!sawModel) filtered.push({ name: "Sec-CH-UA-Model", value: '""' });
+    if (!sawArch) filtered.push({ name: "Sec-CH-UA-Arch", value: '"x86"' });
+
+    return { requestHeaders: filtered };
+  },
+  { urls: ["<all_urls>"] },
+  ["blocking", "requestHeaders"]
+);
+
 browser.runtime.onMessage.addListener((message, sender) => {
   if (!message || typeof message !== "object") return undefined;
 
   if (message.type === "getCosmeticState") {
     const host = (message.host || extractHost(sender.url || "")).toLowerCase();
-    const active = state.enabled && state.cosmeticEnabled && !isPageAllowlisted(host);
-    return Promise.resolve({ active, enabled: state.enabled && !isPageAllowlisted(host) });
+    const siteProtected = state.enabled && !isPageAllowlisted(host);
+    const active = siteProtected && state.cosmeticEnabled;
+    return Promise.resolve({
+      active,
+      enabled: siteProtected,
+      indonesianEnabled: siteProtected && state.indonesianEnabled,
+      sponsorBlockEnabled: siteProtected && state.sponsorBlockEnabled,
+      sponsorBlockCategories: state.sponsorBlockCategories
+    });
+  }
+
+  if (message.type === "fetchSponsorBlock") {
+    const host = (message.host || extractHost(sender.url || "")).toLowerCase();
+    const allowed = state.enabled && state.sponsorBlockEnabled && !isPageAllowlisted(host);
+    if (!allowed) {
+      return Promise.resolve({ enabled: false, videoId: message.videoId || "", segments: [] });
+    }
+    return fetchSponsorBlockSegments(message.videoId).then((segments) => ({
+      enabled: true,
+      videoId: message.videoId || "",
+      segments
+    }));
   }
 
   if (message.type === "scriptletBlocked") {

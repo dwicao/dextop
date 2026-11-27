@@ -82,5 +82,6 @@ jobs:
           files: |
             ${{ steps.pkg.outputs.apk }}
             ${{ steps.pkg.outputs.sha }}
+            version.json
           draft: false
           prerelease: false

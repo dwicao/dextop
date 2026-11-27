@@ -1,0 +1,39 @@
+package com.dextop.browser
+
+import com.dextop.browser.update.UpdateChecker
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UpdateCheckerTest {
+
+    @Test
+    fun parseVersionJson_andCompareVersions() {
+        val json = """
+            {
+              "versionName": "1.0.3",
+              "versionCode": 4,
+              "tag": "v1.0.3",
+              "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.3/Dextop-v1.0.3-release.apk",
+              "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.3/Dextop-v1.0.3-release.apk.sha256",
+              "releaseNotes": "SponsorBlock + Indonesian filters + Desktop + Multi-connection DL"
+            }
+        """.trimIndent()
+
+        val remote = UpdateChecker.parseVersionJson(json)
+        assertNotNull(remote)
+        assertEquals("1.0.3", remote?.versionName)
+        assertEquals(4, remote?.versionCode)
+
+        assertTrue(UpdateChecker.isUpdateAvailable(3, "1.0.2", remote!!))
+        assertFalse(UpdateChecker.isUpdateAvailable(4, "1.0.3", remote))
+        assertFalse(UpdateChecker.isUpdateAvailable(5, "1.0.4", remote))
+
+        assertEquals(
+            "a40da80a59d170caa950cf15c18c6454d47a39b26989d8b640ecd745ba71bf5d",
+            UpdateChecker.parseExpectedSha256("A40DA80A59D170CAA950CF15C18C6454D47A39B26989D8B640ECD745BA71BF5D  Dextop-v1.0.3-release.apk")
+        )
+    }
+}

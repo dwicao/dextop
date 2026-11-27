@@ -1,0 +1,9 @@
+{
+  "versionName": "1.0.3",
+  "versionCode": 4,
+  "tag": "v1.0.3",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.3/Dextop-v1.0.3-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.3/Dextop-v1.0.3-release.apk.sha256",
+  "releaseNotes": "SponsorBlock YouTube auto-skip, Indonesian regional AdShield filters, 100% reliable Desktop Mode (HTTP Client Hints + JS navigator/screen/mediaQuery hardening + m.* URL rewrite), multi-connection pause/resume download manager, and in-app updater.",
+  "publishedAt": "2026-11-28"
+}
