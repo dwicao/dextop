@@ -1,0 +1,462 @@
+package com.dextop.browser.tabs
+
+import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.data.BrowserRepository
+import com.dextop.browser.data.UrlResolver
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.WebResponse
+
+interface TabSessionCallbacks {
+    fun onExternalDownload(response: WebResponse)
+    fun onContextMenuRequested(
+        tab: BrowserTab,
+        screenX: Int,
+        screenY: Int,
+        element: GeckoSession.ContentDelegate.ContextElement
+    )
+    fun onFullScreenChanged(tab: BrowserTab, fullScreen: Boolean)
+    fun onExternalUriNavigation(uri: String): Boolean
+    fun attachPromptDelegate(session: GeckoSession)
+    fun attachPermissionDelegate(session: GeckoSession)
+}
+
+/**
+ * Manages browser tabs, GeckoSession lifecycles, closed-tab recovery, and per-tab DeX settings.
+ */
+class TabManager(
+    private val runtime: GeckoRuntime,
+    private val adblockManager: AdblockManager,
+    private val repository: BrowserRepository,
+    private val callbacks: TabSessionCallbacks
+) {
+
+    private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
+    val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow<String?>(null)
+    val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    private val closedTabStack = ArrayDeque<ClosedTabRecord>()
+
+    fun activeTab(): BrowserTab? {
+        val id = _activeTabId.value ?: return null
+        return _tabs.value.firstOrNull { it.id == id }
+    }
+
+    fun openNewTab(
+        initialUrl: String? = repository.homeUrl,
+        isPrivate: Boolean = false,
+        desktopMode: Boolean = true,
+        select: Boolean = true
+    ): BrowserTab {
+        val session = createConfiguredSession(isPrivate = isPrivate, desktopMode = desktopMode)
+        val tab = BrowserTab(
+            session = session,
+            isPrivate = isPrivate,
+            isDesktopMode = desktopMode,
+            url = initialUrl.orEmpty()
+        )
+        wireSessionDelegates(tab.id, session)
+        session.open(runtime)
+
+        _tabs.value = _tabs.value + tab
+        if (select || _activeTabId.value == null) {
+            _activeTabId.value = tab.id
+        }
+        if (!initialUrl.isNullOrBlank()) {
+            session.loadUri(initialUrl)
+        }
+        return tab
+    }
+
+    fun openTabWithExistingSession(
+        session: GeckoSession,
+        desktopMode: Boolean,
+        select: Boolean = true
+    ): BrowserTab {
+        val isPrivate = session.settings.usePrivateMode
+        applyDesktopSettings(session, desktopMode)
+        val tab = BrowserTab(
+            session = session,
+            isPrivate = isPrivate,
+            isDesktopMode = desktopMode
+        )
+        wireSessionDelegates(tab.id, session)
+        if (!session.isOpen) {
+            session.open(runtime)
+        }
+        _tabs.value = _tabs.value + tab
+        if (select) {
+            _activeTabId.value = tab.id
+        }
+        return tab
+    }
+
+    fun selectTab(tabId: String) {
+        if (_tabs.value.any { it.id == tabId }) {
+            _activeTabId.value = tabId
+        }
+    }
+
+    fun selectTabByIndex(index: Int) {
+        val list = _tabs.value
+        if (index in list.indices) {
+            _activeTabId.value = list[index].id
+        }
+    }
+
+    fun selectNextTab() {
+        val list = _tabs.value
+        if (list.size <= 1) return
+        val currentIdx = list.indexOfFirst { it.id == _activeTabId.value }
+        val nextIdx = if (currentIdx < 0) 0 else (currentIdx + 1) % list.size
+        _activeTabId.value = list[nextIdx].id
+    }
+
+    fun selectPreviousTab() {
+        val list = _tabs.value
+        if (list.size <= 1) return
+        val currentIdx = list.indexOfFirst { it.id == _activeTabId.value }
+        val prevIdx = if (currentIdx <= 0) list.lastIndex else currentIdx - 1
+        _activeTabId.value = list[prevIdx].id
+    }
+
+    fun closeTab(tabId: String, defaultDesktopMode: Boolean): Boolean {
+        val list = _tabs.value
+        val idx = list.indexOfFirst { it.id == tabId }
+        if (idx < 0) return false
+        val closing = list[idx]
+
+        if (!closing.isPrivate && closing.url.isNotBlank()) {
+            closedTabStack.addFirst(
+                ClosedTabRecord(
+                    url = closing.url,
+                    title = closing.title,
+                    isPrivate = false,
+                    isDesktopMode = closing.isDesktopMode
+                )
+            )
+            if (closedTabStack.size > 20) {
+                closedTabStack.removeLast()
+            }
+        }
+
+        val updated = list.filterNot { it.id == tabId }
+        if (updated.isEmpty()) {
+            closing.session.close()
+            _tabs.value = emptyList()
+            _activeTabId.value = null
+            openNewTab(
+                initialUrl = repository.homeUrl,
+                isPrivate = false,
+                desktopMode = defaultDesktopMode,
+                select = true
+            )
+            return true
+        }
+
+        if (_activeTabId.value == tabId) {
+            val nextIdx = idx.coerceAtMost(updated.lastIndex)
+            _activeTabId.value = updated[nextIdx].id
+        }
+        _tabs.value = updated
+        closing.session.close()
+        return true
+    }
+
+    fun reopenLastClosedTab(): BrowserTab? {
+        val record = closedTabStack.removeFirstOrNull() ?: return null
+        return openNewTab(
+            initialUrl = record.url,
+            isPrivate = record.isPrivate,
+            desktopMode = record.isDesktopMode,
+            select = true
+        )
+    }
+
+    fun loadInActiveTab(rawInput: String) {
+        val resolved = UrlResolver.resolveInput(rawInput, repository.searchEngine)
+        val tab = activeTab() ?: return
+        adblockManager.clearPageStats(resolved)
+        updateTab(tab.id) { it.copy(nativeBlockedCount = 0) }
+        tab.session.loadUri(resolved)
+    }
+
+    fun toggleDesktopModeForActiveTab(): Boolean? {
+        val tab = activeTab() ?: return null
+        val next = !tab.isDesktopMode
+        applyDesktopSettings(tab.session, next)
+        updateTab(tab.id) { it.copy(isDesktopMode = next) }
+        tab.session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        return next
+    }
+
+    fun syncDesktopModeForAutoDex(desktopMode: Boolean) {
+        _tabs.value.forEach { tab ->
+            if (tab.isDesktopMode != desktopMode) {
+                applyDesktopSettings(tab.session, desktopMode)
+                updateTab(tab.id) { it.copy(isDesktopMode = desktopMode) }
+            }
+        }
+    }
+
+    fun refreshTrackingProtectionForUrl(url: String?) {
+        val protected = adblockManager.isProtectedForUrl(url)
+        activeTab()?.let { tab ->
+            tab.session.settings.useTrackingProtection = protected
+        }
+    }
+
+    fun closeAllSessions() {
+        _tabs.value.forEach { runCatching { it.session.close() } }
+        _tabs.value = emptyList()
+        _activeTabId.value = null
+    }
+
+    private fun createConfiguredSession(
+        isPrivate: Boolean,
+        desktopMode: Boolean
+    ): GeckoSession {
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(isPrivate)
+            .useTrackingProtection(adblockManager.status.value.globalEnabled)
+            .userAgentMode(
+                if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            )
+            .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
+            .allowJavascript(true)
+            .suspendMediaWhenInactive(false)
+            .build()
+        return GeckoSession(settings)
+    }
+
+    private fun applyDesktopSettings(session: GeckoSession, desktopMode: Boolean) {
+        session.settings.userAgentMode =
+            if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        session.settings.viewportMode =
+            if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+    }
+
+    private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        val current = _tabs.value
+        val idx = current.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val mutable = current.toMutableList()
+        mutable[idx] = transform(mutable[idx])
+        _tabs.value = mutable
+    }
+
+    private fun findTab(tabId: String): BrowserTab? = _tabs.value.firstOrNull { it.id == tabId }
+
+    private fun wireSessionDelegates(tabId: String, session: GeckoSession) {
+        callbacks.attachPromptDelegate(session)
+        callbacks.attachPermissionDelegate(session)
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                val clean = title?.takeIf { it.isNotBlank() } ?: return
+                updateTab(tabId) { it.copy(title = clean) }
+                findTab(tabId)?.let { tab ->
+                    if (!tab.isPrivate && tab.url.isNotBlank()) {
+                        repository.recordVisit(clean, tab.url)
+                    }
+                }
+            }
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                findTab(tabId)?.let { callbacks.onFullScreenChanged(it, fullScreen) }
+            }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                val currentDesktop = findTab(tabId)?.isDesktopMode ?: true
+                closeTab(tabId, currentDesktop)
+            }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                findTab(tabId)?.let { tab ->
+                    callbacks.onContextMenuRequested(tab, screenX, screenY, element)
+                }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                callbacks.onExternalDownload(response)
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                val tab = findTab(tabId) ?: return
+                session.open(runtime)
+                if (tab.url.isNotBlank()) {
+                    session.loadUri(tab.url)
+                }
+            }
+
+            override fun onKill(session: GeckoSession) {
+                val tab = findTab(tabId) ?: return
+                session.open(runtime)
+                if (tab.sessionState != null) {
+                    session.restoreState(tab.sessionState)
+                } else if (tab.url.isNotBlank()) {
+                    session.loadUri(tab.url)
+                }
+            }
+        }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                adblockManager.clearPageStats(url)
+                session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(url)
+                updateTab(tabId) {
+                    it.copy(
+                        url = url,
+                        isLoading = true,
+                        progress = 10,
+                        nativeBlockedCount = 0
+                    )
+                }
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                updateTab(tabId) {
+                    it.copy(
+                        progress = progress,
+                        isLoading = progress in 1..99
+                    )
+                }
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                findTab(tabId)?.let { tab ->
+                    if (success && !tab.isPrivate && tab.url.isNotBlank()) {
+                        repository.recordVisit(tab.title, tab.url)
+                    }
+                }
+            }
+
+            override fun onSecurityChange(
+                session: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
+            ) {
+                updateTab(tabId) { it.copy(isSecure = securityInfo.isSecure) }
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                updateTab(tabId) { it.copy(sessionState = sessionState) }
+            }
+        }
+
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                val cleanUrl = url.orEmpty()
+                session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(cleanUrl)
+                updateTab(tabId) {
+                    it.copy(
+                        url = cleanUrl,
+                        title = if (it.title == "New Tab" || it.title == "Private Tab") {
+                            UrlResolver.displayHost(cleanUrl).ifBlank { it.title }
+                        } else {
+                            it.title
+                        }
+                    )
+                }
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                updateTab(tabId) { it.copy(canGoBack = canGoBack) }
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                updateTab(tabId) { it.copy(canGoForward = canGoForward) }
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                val uri = request.uri
+                val isWebScheme = uri.startsWith("http://", ignoreCase = true) ||
+                    uri.startsWith("https://", ignoreCase = true) ||
+                    uri.startsWith("about:", ignoreCase = true) ||
+                    uri.startsWith("data:", ignoreCase = true) ||
+                    uri.startsWith("blob:", ignoreCase = true) ||
+                    uri.startsWith("file:", ignoreCase = true)
+
+                if (!isWebScheme && callbacks.onExternalUriNavigation(uri)) {
+                    return GeckoResult.deny()
+                }
+
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
+                    !request.isDirectNavigation
+                ) {
+                    val currentDesktop = findTab(tabId)?.isDesktopMode ?: true
+                    val isPriv = findTab(tabId)?.isPrivate ?: false
+                    openNewTab(
+                        initialUrl = uri,
+                        isPrivate = isPriv,
+                        desktopMode = currentDesktop,
+                        select = true
+                    )
+                    return GeckoResult.deny()
+                }
+                return null
+            }
+
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession> {
+                val currentTab = findTab(tabId)
+                val newSession = createConfiguredSession(
+                    isPrivate = currentTab?.isPrivate ?: false,
+                    desktopMode = currentTab?.isDesktopMode ?: true
+                )
+                openTabWithExistingSession(
+                    session = newSession,
+                    desktopMode = currentTab?.isDesktopMode ?: true,
+                    select = true
+                )
+                return GeckoResult.fromValue(newSession)
+            }
+        }
+
+        session.contentBlockingDelegate = object : ContentBlocking.Delegate {
+            override fun onContentBlocked(
+                session: GeckoSession,
+                event: ContentBlocking.BlockEvent
+            ) {
+                if (!event.isBlocking) return
+                val tab = findTab(tabId) ?: return
+                adblockManager.recordNativeBlock(tab.url, event.uri)
+                updateTab(tabId) { it.copy(nativeBlockedCount = it.nativeBlockedCount + 1) }
+            }
+        }
+    }
+}

@@ -1,0 +1,44 @@
+package com.dextop.browser.ui
+
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.dextop.browser.data.BookmarkItem
+import com.dextop.browser.databinding.ItemBookmarkChipBinding
+
+class BookmarksBarAdapter(
+    private val onClick: (BookmarkItem) -> Unit
+) : ListAdapter<BookmarkItem, BookmarksBarAdapter.ChipViewHolder>(DIFF) {
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChipViewHolder {
+        val binding =
+            ItemBookmarkChipBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        return ChipViewHolder(binding)
+    }
+
+    override fun onBindViewHolder(holder: ChipViewHolder, position: Int) {
+        holder.bind(getItem(position))
+    }
+
+    inner class ChipViewHolder(private val binding: ItemBookmarkChipBinding) :
+        RecyclerView.ViewHolder(binding.root) {
+
+        fun bind(item: BookmarkItem) {
+            binding.tvBookmarkChipTitle.text = item.title
+            binding.root.tooltipText = item.url
+            binding.root.setOnClickListener { onClick(item) }
+        }
+    }
+
+    companion object {
+        private val DIFF = object : DiffUtil.ItemCallback<BookmarkItem>() {
+            override fun areItemsTheSame(oldItem: BookmarkItem, newItem: BookmarkItem): Boolean =
+                oldItem.id == newItem.id
+
+            override fun areContentsTheSame(oldItem: BookmarkItem, newItem: BookmarkItem): Boolean =
+                oldItem == newItem
+        }
+    }
+}

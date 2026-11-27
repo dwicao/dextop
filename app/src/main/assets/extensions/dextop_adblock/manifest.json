@@ -1,0 +1,34 @@
+{
+  "manifest_version": 2,
+  "name": "Dextop AdShield",
+  "version": "1.0.0",
+  "description": "Built-in ad, tracker, and cosmetic element blocker for Dextop Browser.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "adblock@dextop.browser",
+      "strict_min_version": "113.0"
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>",
+    "tabs",
+    "geckoViewAddons",
+    "nativeMessaging"
+  ],
+  "background": {
+    "scripts": [
+      "blocklist.js",
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["cosmetic.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

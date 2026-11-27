@@ -1,0 +1,369 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/dextop_bg">
+
+    <!-- Top Desktop Browser Chrome (Hidden in Fullscreen / F11) -->
+    <LinearLayout
+        android:id="@+id/chromeContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="@color/dextop_surface">
+
+        <!-- Desktop Tab Strip -->
+        <LinearLayout
+            android:id="@+id/tabStripRow"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:background="@color/dextop_tab_strip_bg"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="8dp">
+
+            <TextView
+                android:id="@+id/dexModeBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="22dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_dex_badge"
+                android:gravity="center"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:text="@string/dex_badge_active"
+                android:textColor="@color/dextop_accent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/tabStripRecycler"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:overScrollMode="never" />
+
+            <ImageButton
+                android:id="@+id/btnNewTab"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/new_tab"
+                android:padding="5dp"
+                android:src="@drawable/ic_add"
+                android:tooltipText="@string/new_tab" />
+
+            <ImageButton
+                android:id="@+id/btnNewPrivateTab"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/new_private_tab"
+                android:padding="5dp"
+                android:src="@drawable/ic_incognito"
+                android:tooltipText="@string/new_private_tab" />
+
+            <ImageButton
+                android:id="@+id/btnNewWindow"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/new_window"
+                android:padding="5dp"
+                android:src="@drawable/ic_open_in_new"
+                android:tooltipText="@string/new_window" />
+        </LinearLayout>
+
+        <!-- Main Navigation & Omnibox Toolbar -->
+        <LinearLayout
+            android:id="@+id/navToolbar"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:background="@color/dextop_surface"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <ImageButton
+                android:id="@+id/btnBack"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/back"
+                android:padding="6dp"
+                android:src="@drawable/ic_back"
+                android:tooltipText="@string/back" />
+
+            <ImageButton
+                android:id="@+id/btnForward"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/forward"
+                android:padding="6dp"
+                android:src="@drawable/ic_forward"
+                android:tooltipText="@string/forward" />
+
+            <ImageButton
+                android:id="@+id/btnReload"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/reload"
+                android:padding="6dp"
+                android:src="@drawable/ic_refresh"
+                android:tooltipText="@string/reload" />
+
+            <ImageButton
+                android:id="@+id/btnHome"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/app_name"
+                android:padding="6dp"
+                android:src="@drawable/ic_home"
+                android:tooltipText="Home" />
+
+            <!-- Omnibox Container -->
+            <LinearLayout
+                android:id="@+id/omniboxContainer"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_omnibox"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="8dp"
+                android:paddingEnd="6dp">
+
+                <ImageView
+                    android:id="@+id/ivSecurityIcon"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_marginEnd="6dp"
+                    android:src="@drawable/ic_lock" />
+
+                <EditText
+                    android:id="@+id/etOmnibox"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:hint="@string/omnibox_hint"
+                    android:imeOptions="actionGo"
+                    android:inputType="textUri"
+                    android:maxLines="1"
+                    android:selectAllOnFocus="true"
+                    android:singleLine="true"
+                    android:textColor="@color/dextop_text_primary"
+                    android:textColorHint="@color/dextop_text_secondary"
+                    android:textSize="13.5sp" />
+
+                <TextView
+                    android:id="@+id/btnZoomBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="22dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:gravity="center"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:text="100%"
+                    android:textColor="@color/dextop_text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone"
+                    android:tooltipText="Reset zoom (Ctrl+0)" />
+
+                <ImageButton
+                    android:id="@+id/btnDesktopToggle"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/desktop_mode"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_desktop"
+                    android:tooltipText="@string/desktop_mode" />
+
+                <!-- AdShield Live Counter Pill -->
+                <LinearLayout
+                    android:id="@+id/btnAdShield"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_shield_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="7dp"
+                    android:paddingEnd="8dp"
+                    android:tooltipText="@string/adshield">
+
+                    <ImageView
+                        android:id="@+id/ivAdShieldIcon"
+                        android:layout_width="14dp"
+                        android:layout_height="14dp"
+                        android:src="@drawable/ic_shield" />
+
+                    <TextView
+                        android:id="@+id/tvAdShieldCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="0"
+                        android:textColor="@color/dextop_shield_active"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnBookmarkStar"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/bookmark_page"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_star"
+                    android:tooltipText="@string/bookmark_page" />
+            </LinearLayout>
+
+            <ImageButton
+                android:id="@+id/btnDownloads"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/downloads"
+                android:padding="6dp"
+                android:src="@drawable/ic_downloads"
+                android:tooltipText="@string/downloads" />
+
+            <ImageButton
+                android:id="@+id/btnMenu"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/more_options"
+                android:padding="6dp"
+                android:src="@drawable/ic_more_vert"
+                android:tooltipText="@string/more_options" />
+        </LinearLayout>
+
+        <!-- Collapsible Desktop Bookmarks Bar -->
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/bookmarksBarRecycler"
+            android:layout_width="match_parent"
+            android:layout_height="30dp"
+            android:background="@color/dextop_surface"
+            android:clipToPadding="false"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:overScrollMode="never" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/dextop_divider" />
+
+        <ProgressBar
+            android:id="@+id/progressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2.5dp"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressDrawable="@android:drawable/progress_horizontal"
+            android:progressTint="@color/dextop_accent"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- Web Content Viewport + Floating Find Bar -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <org.mozilla.geckoview.GeckoView
+            android:id="@+id/geckoView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Floating Desktop Find-in-Page Bar (Ctrl+F) -->
+        <LinearLayout
+            android:id="@+id/findBarContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="16dp"
+            android:background="@drawable/bg_find_bar"
+            android:elevation="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="6dp"
+            android:visibility="gone">
+
+            <EditText
+                android:id="@+id/etFindInput"
+                android:layout_width="180dp"
+                android:layout_height="match_parent"
+                android:background="@null"
+                android:hint="@string/find_hint"
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:maxLines="1"
+                android:singleLine="true"
+                android:textColor="@color/dextop_text_primary"
+                android:textColorHint="@color/dextop_text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvFindCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:text="0/0"
+                android:textColor="@color/dextop_text_secondary"
+                android:textSize="12sp" />
+
+            <ImageButton
+                android:id="@+id/btnFindPrev"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="4dp"
+                android:src="@drawable/ic_up" />
+
+            <ImageButton
+                android:id="@+id/btnFindNext"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="4dp"
+                android:src="@drawable/ic_down" />
+
+            <ImageButton
+                android:id="@+id/btnFindClose"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="4dp"
+                android:src="@drawable/ic_close" />
+        </LinearLayout>
+    </FrameLayout>
+
+</LinearLayout>

@@ -1,0 +1,936 @@
+package com.dextop.browser.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.PopupMenu
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.dextop.browser.DextopApp
+import com.dextop.browser.R
+import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.data.DownloadHelper
+import com.dextop.browser.data.SearchEngine
+import com.dextop.browser.data.UrlResolver
+import com.dextop.browser.databinding.ActivityBrowserBinding
+import com.dextop.browser.databinding.DialogAdshieldBinding
+import com.dextop.browser.databinding.DialogListPanelBinding
+import com.dextop.browser.dex.BrowserShortcut
+import com.dextop.browser.dex.DesktopModePreference
+import com.dextop.browser.dex.DexEnvironment
+import com.dextop.browser.dex.DexState
+import com.dextop.browser.dex.ShortcutDispatcher
+import com.dextop.browser.tabs.BrowserTab
+import com.dextop.browser.tabs.TabManager
+import com.dextop.browser.tabs.TabSessionCallbacks
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebResponse
+import kotlin.math.roundToInt
+
+class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
+
+    private lateinit var binding: ActivityBrowserBinding
+    private lateinit var app: DextopApp
+    private lateinit var tabManager: TabManager
+    private lateinit var promptHelper: GeckoPromptHelper
+    private lateinit var tabStripAdapter: TabStripAdapter
+    private lateinit var bookmarksBarAdapter: BookmarksBarAdapter
+
+    private lateinit var dexState: DexState
+    private var isFullscreen = false
+    private var currentZoomFactor = 1.0f
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityBrowserBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        app = application as DextopApp
+        promptHelper = GeckoPromptHelper(this)
+        dexState = DexEnvironment.inspect(
+            context = this,
+            config = resources.configuration,
+            preference = app.repository.desktopModePreference
+        )
+
+        tabManager = TabManager(
+            runtime = app.geckoRuntime,
+            adblockManager = app.adblockManager,
+            repository = app.repository,
+            callbacks = this
+        )
+
+        setupRecyclerViews()
+        setupToolbarControls()
+        setupFindBar()
+        setupBackNavigation()
+        observeState()
+
+        val initialUrl = extractUrlFromIntent(intent) ?: app.repository.homeUrl
+        tabManager.openNewTab(
+            initialUrl = initialUrl,
+            isPrivate = false,
+            desktopMode = dexState.effectiveDesktopUserAgent,
+            select = true
+        )
+        applyDexChromeLayout()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val url = extractUrlFromIntent(intent) ?: return
+        tabManager.openNewTab(
+            initialUrl = url,
+            isPrivate = false,
+            desktopMode = dexState.effectiveDesktopUserAgent,
+            select = true
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshDexEnvironment(newConfig)
+    }
+
+    override fun onDestroy() {
+        binding.geckoView.releaseSession()
+        tabManager.closeAllSessions()
+        super.onDestroy()
+    }
+
+    private fun extractUrlFromIntent(intent: Intent?): String? {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            return intent.dataString?.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    private fun refreshDexEnvironment(config: Configuration = resources.configuration) {
+        dexState = DexEnvironment.inspect(
+            context = this,
+            config = config,
+            preference = app.repository.desktopModePreference
+        )
+        if (app.repository.desktopModePreference == DesktopModePreference.AUTO_DEX) {
+            tabManager.syncDesktopModeForAutoDex(dexState.effectiveDesktopUserAgent)
+        }
+        applyDexChromeLayout()
+    }
+
+    private fun applyDexChromeLayout() {
+        binding.dexModeBadge.text = when {
+            dexState.isSamsungDex || dexState.isDeskUiMode -> getString(R.string.dex_badge_active)
+            dexState.effectiveDesktopLayout -> getString(R.string.dex_badge_desktop)
+            else -> getString(R.string.dex_badge_mobile)
+        }
+
+        val showBookmarksBar =
+            !isFullscreen &&
+                dexState.effectiveDesktopLayout &&
+                app.repository.showBookmarksBar &&
+                app.repository.bookmarks.value.isNotEmpty()
+        binding.bookmarksBarRecycler.visibility = if (showBookmarksBar) View.VISIBLE else View.GONE
+    }
+
+    private fun setupRecyclerViews() {
+        tabStripAdapter = TabStripAdapter(
+            onSelectTab = { tabId -> tabManager.selectTab(tabId) },
+            onCloseTab = { tabId ->
+                tabManager.closeTab(tabId, dexState.effectiveDesktopUserAgent)
+            }
+        )
+        binding.tabStripRecycler.apply {
+            layoutManager = LinearLayoutManager(this@BrowserActivity, LinearLayoutManager.HORIZONTAL, false)
+            adapter = tabStripAdapter
+            itemAnimator = null
+        }
+
+        bookmarksBarAdapter = BookmarksBarAdapter { bookmark ->
+            tabManager.loadInActiveTab(bookmark.url)
+        }
+        binding.bookmarksBarRecycler.apply {
+            layoutManager = LinearLayoutManager(this@BrowserActivity, LinearLayoutManager.HORIZONTAL, false)
+            adapter = bookmarksBarAdapter
+        }
+    }
+
+    private fun setupToolbarControls() {
+        binding.btnNewTab.setOnClickListener {
+            tabManager.openNewTab(
+                initialUrl = app.repository.homeUrl,
+                isPrivate = false,
+                desktopMode = dexState.effectiveDesktopUserAgent
+            )
+            focusOmnibox()
+        }
+
+        binding.btnNewPrivateTab.setOnClickListener {
+            tabManager.openNewTab(
+                initialUrl = app.repository.homeUrl,
+                isPrivate = true,
+                desktopMode = dexState.effectiveDesktopUserAgent
+            )
+            focusOmnibox()
+        }
+
+        binding.btnNewWindow.setOnClickListener { openNewDexWindow() }
+
+        binding.btnBack.setOnClickListener {
+            tabManager.activeTab()?.session?.goBack()
+        }
+        binding.btnForward.setOnClickListener {
+            tabManager.activeTab()?.session?.goForward()
+        }
+        binding.btnReload.setOnClickListener {
+            val tab = tabManager.activeTab() ?: return@setOnClickListener
+            if (tab.isLoading) tab.session.stop() else tab.session.reload()
+        }
+        binding.btnHome.setOnClickListener {
+            tabManager.loadInActiveTab(app.repository.homeUrl)
+        }
+
+        binding.etOmnibox.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            ) {
+                val query = binding.etOmnibox.text?.toString().orEmpty()
+                tabManager.loadInActiveTab(query)
+                blurOmnibox()
+                true
+            } else {
+                false
+            }
+        }
+
+        binding.btnDesktopToggle.setOnClickListener {
+            val enabled = tabManager.toggleDesktopModeForActiveTab() ?: return@setOnClickListener
+            Toast.makeText(
+                this,
+                if (enabled) "Desktop site enabled" else "Mobile site enabled",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        binding.btnAdShield.setOnClickListener { showAdShieldDialog() }
+
+        binding.btnBookmarkStar.setOnClickListener { toggleBookmarkForCurrentPage() }
+
+        binding.btnZoomBadge.setOnClickListener { resetZoom() }
+
+        binding.btnDownloads.setOnClickListener { showDownloadsDialog() }
+
+        binding.btnMenu.setOnClickListener { showOverflowMenu(it) }
+    }
+
+    private fun setupFindBar() {
+        binding.etFindInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val query = s?.toString().orEmpty()
+                performFind(query, backwards = false)
+            }
+        })
+
+        binding.etFindInput.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            ) {
+                performFind(binding.etFindInput.text?.toString().orEmpty(), backwards = false)
+                true
+            } else {
+                false
+            }
+        }
+
+        binding.btnFindNext.setOnClickListener {
+            performFind(binding.etFindInput.text?.toString().orEmpty(), backwards = false)
+        }
+        binding.btnFindPrev.setOnClickListener {
+            performFind(binding.etFindInput.text?.toString().orEmpty(), backwards = true)
+        }
+        binding.btnFindClose.setOnClickListener { closeFindBar() }
+    }
+
+    private fun performFind(query: String, backwards: Boolean) {
+        val session = tabManager.activeTab()?.session ?: return
+        if (query.isEmpty()) {
+            session.finder.clear()
+            binding.tvFindCount.text = "0/0"
+            return
+        }
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else GeckoSession.FINDER_FIND_FORWARD
+        session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+        session.finder.find(query, flags).accept { result ->
+            if (result != null) {
+                binding.tvFindCount.text = "${result.current}/${result.total}"
+            }
+        }
+    }
+
+    private fun openFindBar() {
+        binding.findBarContainer.visibility = View.VISIBLE
+        binding.etFindInput.requestFocus()
+        binding.etFindInput.selectAll()
+        showKeyboard(binding.etFindInput)
+    }
+
+    private fun closeFindBar() {
+        binding.findBarContainer.visibility = View.GONE
+        binding.etFindInput.setText("")
+        tabManager.activeTab()?.session?.finder?.clear()
+        binding.geckoView.requestFocus()
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    binding.findBarContainer.visibility == View.VISIBLE -> closeFindBar()
+                    isFullscreen -> setFullscreen(false)
+                    tabManager.activeTab()?.canGoBack == true -> tabManager.activeTab()?.session?.goBack()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun observeState() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    combine(
+                        tabManager.tabs,
+                        tabManager.activeTabId,
+                        app.adblockManager.status,
+                        app.repository.bookmarks
+                    ) { tabs, activeId, adStatus, bookmarks ->
+                        Triple(tabs, activeId, Pair(adStatus, bookmarks))
+                    }.collect { (tabs, activeId, extra) ->
+                        val (adStatus, bookmarks) = extra
+                        tabStripAdapter.submitList(TabStripAdapter.fromTabs(tabs, activeId))
+                        bookmarksBarAdapter.submitList(bookmarks)
+                        applyDexChromeLayout()
+
+                        val activeTab = tabs.firstOrNull { it.id == activeId }
+                        if (activeTab != null) {
+                            renderActiveTab(activeTab, adStatus.globalEnabled, adStatus.allowlistedHosts)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderActiveTab(
+        tab: BrowserTab,
+        globalAdblockEnabled: Boolean,
+        allowlistedHosts: Set<String>
+    ) {
+        if (binding.geckoView.session !== tab.session) {
+            binding.geckoView.setSession(tab.session)
+        }
+
+        if (!binding.etOmnibox.hasFocus() && binding.etOmnibox.text?.toString() != tab.url) {
+            binding.etOmnibox.setText(tab.url)
+        }
+
+        binding.btnBack.isEnabled = tab.canGoBack
+        binding.btnBack.alpha = if (tab.canGoBack) 1.0f else 0.35f
+        binding.btnForward.isEnabled = tab.canGoForward
+        binding.btnForward.alpha = if (tab.canGoForward) 1.0f else 0.35f
+
+        binding.btnReload.setImageResource(
+            if (tab.isLoading) R.drawable.ic_close else R.drawable.ic_refresh
+        )
+        binding.progressBar.visibility = if (tab.isLoading) View.VISIBLE else View.GONE
+        binding.progressBar.progress = tab.progress
+
+        binding.ivSecurityIcon.setImageResource(
+            when {
+                tab.isPrivate -> R.drawable.ic_incognito
+                tab.isSecure -> R.drawable.ic_lock
+                else -> R.drawable.ic_globe
+            }
+        )
+
+        binding.btnDesktopToggle.setImageResource(
+            if (tab.isDesktopMode) R.drawable.ic_desktop else R.drawable.ic_phone
+        )
+
+        val isProtected = AdblockRuleMatcher.isSiteProtected(
+            tab.url,
+            globalAdblockEnabled,
+            allowlistedHosts
+        )
+        val stats = app.adblockManager.statsForUrl(tab.url)
+        val totalOnPage = maxOf(stats.count, tab.nativeBlockedCount)
+        binding.tvAdShieldCount.text = totalOnPage.toString()
+
+        val shieldColor = ContextCompat.getColor(
+            this,
+            if (isProtected) R.color.dextop_shield_active else R.color.dextop_shield_paused
+        )
+        binding.tvAdShieldCount.setTextColor(shieldColor)
+        binding.ivAdShieldIcon.setColorFilter(shieldColor)
+        ViewCompat.setBackgroundTintList(
+            binding.btnAdShield,
+            ColorStateList.valueOf(
+                ContextCompat.getColor(
+                    this,
+                    if (isProtected) R.color.dextop_shield_active_bg else R.color.dextop_shield_paused_bg
+                )
+            )
+        )
+
+        val isBookmarked = app.repository.isBookmarked(tab.url)
+        binding.btnBookmarkStar.setImageResource(
+            if (isBookmarked) R.drawable.ic_star_filled else R.drawable.ic_star
+        )
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val shortcut = ShortcutDispatcher.resolve(
+                keyCode = event.keyCode,
+                isCtrl = event.isCtrlPressed,
+                isShift = event.isShiftPressed,
+                isAlt = event.isAltPressed
+            )
+            if (shortcut != null && handleShortcut(shortcut)) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleShortcut(shortcut: BrowserShortcut): Boolean {
+        val active = tabManager.activeTab()
+        when (shortcut) {
+            BrowserShortcut.NEW_TAB -> {
+                tabManager.openNewTab(
+                    initialUrl = app.repository.homeUrl,
+                    isPrivate = false,
+                    desktopMode = dexState.effectiveDesktopUserAgent
+                )
+                focusOmnibox()
+            }
+            BrowserShortcut.NEW_PRIVATE_TAB -> {
+                tabManager.openNewTab(
+                    initialUrl = app.repository.homeUrl,
+                    isPrivate = true,
+                    desktopMode = dexState.effectiveDesktopUserAgent
+                )
+                focusOmnibox()
+            }
+            BrowserShortcut.REOPEN_CLOSED_TAB -> {
+                tabManager.reopenLastClosedTab()
+            }
+            BrowserShortcut.CLOSE_TAB -> {
+                if (active != null) {
+                    tabManager.closeTab(active.id, dexState.effectiveDesktopUserAgent)
+                }
+            }
+            BrowserShortcut.NEXT_TAB -> tabManager.selectNextTab()
+            BrowserShortcut.PREV_TAB -> tabManager.selectPreviousTab()
+            BrowserShortcut.FOCUS_OMNIBOX -> focusOmnibox()
+            BrowserShortcut.RELOAD -> active?.session?.reload()
+            BrowserShortcut.HARD_RELOAD -> active?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            BrowserShortcut.FIND_IN_PAGE -> openFindBar()
+            BrowserShortcut.BOOKMARK_PAGE -> toggleBookmarkForCurrentPage()
+            BrowserShortcut.OPEN_HISTORY -> showHistoryDialog()
+            BrowserShortcut.OPEN_DOWNLOADS -> showDownloadsDialog()
+            BrowserShortcut.TOGGLE_BOOKMARKS_BAR -> {
+                app.repository.showBookmarksBar = !app.repository.showBookmarksBar
+                applyDexChromeLayout()
+            }
+            BrowserShortcut.BACK -> if (active?.canGoBack == true) active.session.goBack()
+            BrowserShortcut.FORWARD -> if (active?.canGoForward == true) active.session.goForward()
+            BrowserShortcut.ZOOM_IN -> adjustZoom(0.1f)
+            BrowserShortcut.ZOOM_OUT -> adjustZoom(-0.1f)
+            BrowserShortcut.ZOOM_RESET -> resetZoom()
+            BrowserShortcut.TOGGLE_FULLSCREEN -> setFullscreen(!isFullscreen)
+            BrowserShortcut.NEW_WINDOW -> openNewDexWindow()
+            BrowserShortcut.ESCAPE -> {
+                when {
+                    binding.findBarContainer.visibility == View.VISIBLE -> closeFindBar()
+                    isFullscreen -> setFullscreen(false)
+                    binding.etOmnibox.hasFocus() -> blurOmnibox()
+                    active?.isLoading == true -> active.session.stop()
+                    else -> return false
+                }
+            }
+            BrowserShortcut.SWITCH_TAB_1 -> tabManager.selectTabByIndex(0)
+            BrowserShortcut.SWITCH_TAB_2 -> tabManager.selectTabByIndex(1)
+            BrowserShortcut.SWITCH_TAB_3 -> tabManager.selectTabByIndex(2)
+            BrowserShortcut.SWITCH_TAB_4 -> tabManager.selectTabByIndex(3)
+            BrowserShortcut.SWITCH_TAB_5 -> tabManager.selectTabByIndex(4)
+            BrowserShortcut.SWITCH_TAB_6 -> tabManager.selectTabByIndex(5)
+            BrowserShortcut.SWITCH_TAB_7 -> tabManager.selectTabByIndex(6)
+            BrowserShortcut.SWITCH_TAB_8 -> tabManager.selectTabByIndex(7)
+            BrowserShortcut.SWITCH_TAB_LAST -> {
+                val last = tabManager.tabs.value.lastIndex
+                if (last >= 0) tabManager.selectTabByIndex(last)
+            }
+        }
+        return true
+    }
+
+    private fun focusOmnibox() {
+        binding.etOmnibox.requestFocus()
+        binding.etOmnibox.selectAll()
+        showKeyboard(binding.etOmnibox)
+    }
+
+    private fun blurOmnibox() {
+        binding.etOmnibox.clearFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(binding.etOmnibox.windowToken, 0)
+        tabManager.activeTab()?.let { binding.etOmnibox.setText(it.url) }
+        binding.geckoView.requestFocus()
+    }
+
+    private fun showKeyboard(view: View) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun adjustZoom(delta: Float) {
+        currentZoomFactor = (currentZoomFactor + delta).coerceIn(0.5f, 2.0f)
+        app.geckoRuntime.settings.fontSizeFactor = currentZoomFactor
+        val pct = (currentZoomFactor * 100f).roundToInt()
+        binding.btnZoomBadge.text = "$pct%"
+        binding.btnZoomBadge.visibility = if (pct == 100) View.GONE else View.VISIBLE
+    }
+
+    private fun resetZoom() {
+        currentZoomFactor = 1.0f
+        app.geckoRuntime.settings.fontSizeFactor = 1.0f
+        binding.btnZoomBadge.text = "100%"
+        binding.btnZoomBadge.visibility = View.GONE
+    }
+
+    private fun setFullscreen(fullscreen: Boolean) {
+        isFullscreen = fullscreen
+        binding.chromeContainer.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        applyDexChromeLayout()
+
+        WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
+        val controller = WindowInsetsControllerCompat(window, binding.root)
+        if (fullscreen) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun openNewDexWindow() {
+        val intent = Intent(this, BrowserActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        }
+        startActivity(intent)
+    }
+
+    private fun toggleBookmarkForCurrentPage() {
+        val tab = tabManager.activeTab() ?: return
+        if (tab.url.isBlank() || tab.url.startsWith("about:")) return
+        val added = app.repository.toggleBookmark(tab.title, tab.url)
+        Toast.makeText(
+            this,
+            if (added) "Bookmark added" else "Bookmark removed",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun showOverflowMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menuInflater.inflate(R.menu.menu_browser, popup.menu)
+        popup.menu.findItem(R.id.action_desktop_site)?.isChecked =
+            tabManager.activeTab()?.isDesktopMode == true
+        popup.menu.findItem(R.id.action_toggle_bookmarks_bar)?.isChecked =
+            app.repository.showBookmarksBar
+
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_new_tab -> handleShortcut(BrowserShortcut.NEW_TAB)
+                R.id.action_new_private_tab -> handleShortcut(BrowserShortcut.NEW_PRIVATE_TAB)
+                R.id.action_new_window -> handleShortcut(BrowserShortcut.NEW_WINDOW)
+                R.id.action_reopen_tab -> handleShortcut(BrowserShortcut.REOPEN_CLOSED_TAB)
+                R.id.action_desktop_site -> {
+                    tabManager.toggleDesktopModeForActiveTab()
+                    true
+                }
+                R.id.action_find_in_page -> handleShortcut(BrowserShortcut.FIND_IN_PAGE)
+                R.id.action_bookmarks -> {
+                    showBookmarksDialog()
+                    true
+                }
+                R.id.action_toggle_bookmarks_bar -> handleShortcut(BrowserShortcut.TOGGLE_BOOKMARKS_BAR)
+                R.id.action_history -> handleShortcut(BrowserShortcut.OPEN_HISTORY)
+                R.id.action_downloads -> handleShortcut(BrowserShortcut.OPEN_DOWNLOADS)
+                R.id.action_adshield -> {
+                    showAdShieldDialog()
+                    true
+                }
+                R.id.action_dex_mode -> {
+                    showDexModeDialog()
+                    true
+                }
+                R.id.action_search_engine -> {
+                    showSearchEngineDialog()
+                    true
+                }
+                R.id.action_fullscreen -> handleShortcut(BrowserShortcut.TOGGLE_FULLSCREEN)
+                R.id.action_shortcuts_help -> {
+                    showShortcutsHelpDialog()
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun showAdShieldDialog() {
+        val tab = tabManager.activeTab()
+        val currentUrl = tab?.url.orEmpty()
+        val currentHost = AdblockRuleMatcher.normalizeHost(currentUrl)
+        val status = app.adblockManager.status.value
+        val stats = app.adblockManager.statsForUrl(currentUrl)
+
+        val dialogBinding = DialogAdshieldBinding.inflate(layoutInflater)
+        dialogBinding.tvAdShieldSummary.text =
+            "Blocked ${maxOf(stats.count, tab?.nativeBlockedCount ?: 0)} on this page · ${status.totalBlockedSession} total"
+        dialogBinding.tvAdShieldSiteSubtitle.text =
+            currentHost?.let { "Site: $it" } ?: "Site: (no active domain)"
+
+        dialogBinding.switchSiteProtection.isEnabled = currentHost != null
+        dialogBinding.switchSiteProtection.isChecked = app.adblockManager.isProtectedForUrl(currentUrl)
+        dialogBinding.switchGlobalAdblock.isChecked = status.globalEnabled
+        dialogBinding.switchCosmeticBlocking.isChecked = status.cosmeticEnabled
+        dialogBinding.switchStrictEtp.isChecked = status.strictEtpEnabled
+
+        dialogBinding.tvRecentBlockedList.text =
+            if (stats.recentDomains.isEmpty()) "No ads or trackers blocked yet on this page."
+            else stats.recentDomains.joinToString("\n") { "• $it" }
+
+        var reloadNeeded = false
+
+        dialogBinding.switchSiteProtection.setOnCheckedChangeListener { _, _ ->
+            app.adblockManager.toggleSiteAllowlist(currentUrl)
+            tabManager.refreshTrackingProtectionForUrl(currentUrl)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchGlobalAdblock.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setGlobalEnabled(isChecked)
+            tabManager.refreshTrackingProtectionForUrl(currentUrl)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchCosmeticBlocking.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setCosmeticEnabled(isChecked)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchStrictEtp.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setStrictEtpEnabled(isChecked)
+        }
+
+        dialogBinding.btnAddCustomDomain.setOnClickListener {
+            val raw = dialogBinding.etCustomDomain.text?.toString().orEmpty()
+            if (app.adblockManager.addCustomBlockedDomain(raw)) {
+                dialogBinding.etCustomDomain.setText("")
+                reloadNeeded = true
+                Toast.makeText(this, "Added block rule", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Enter a valid domain (e.g. ads.site.com)", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Dextop AdShield")
+            .setView(dialogBinding.root)
+            .setPositiveButton("Done", null)
+            .setOnDismissListener {
+                if (reloadNeeded) {
+                    tab?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                }
+            }
+            .show()
+    }
+
+    private fun showBookmarksDialog() {
+        val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val adapter = SimplePanelAdapter(
+            rows = app.repository.bookmarks.value.map {
+                PanelRow(it.id, it.title, it.url, it.url, deletable = true)
+            },
+            onClick = { row ->
+                dialog.dismiss()
+                tabManager.loadInActiveTab(row.payloadUrl)
+            },
+            onDelete = { row ->
+                app.repository.removeBookmark(row.id)
+                val updated = app.repository.bookmarks.value.map {
+                    PanelRow(it.id, it.title, it.url, it.url, deletable = true)
+                }
+                (panelBinding.panelRecyclerView.adapter as? SimplePanelAdapter)?.updateRows(updated)
+                panelBinding.tvEmptyList.visibility = if (updated.isEmpty()) View.VISIBLE else View.GONE
+            }
+        )
+        panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(this)
+        panelBinding.panelRecyclerView.adapter = adapter
+        panelBinding.tvEmptyList.visibility =
+            if (app.repository.bookmarks.value.isEmpty()) View.VISIBLE else View.GONE
+
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Bookmarks")
+            .setView(panelBinding.root)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showHistoryDialog() {
+        val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val adapter = SimplePanelAdapter(
+            rows = app.repository.history.value.map {
+                PanelRow(it.url, it.title, it.url, it.url)
+            },
+            onClick = { row ->
+                dialog.dismiss()
+                tabManager.loadInActiveTab(row.payloadUrl)
+            }
+        )
+        panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(this)
+        panelBinding.panelRecyclerView.adapter = adapter
+        panelBinding.tvEmptyList.visibility =
+            if (app.repository.history.value.isEmpty()) View.VISIBLE else View.GONE
+
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("History (Ctrl+H)")
+            .setView(panelBinding.root)
+            .setNeutralButton("Clear History") { _, _ ->
+                app.repository.clearHistory()
+                Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showDownloadsDialog() {
+        val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
+        val rows = app.repository.downloads.value.map {
+            PanelRow(it.id.toString(), it.filename, it.url, it.url)
+        }
+        panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(this)
+        panelBinding.panelRecyclerView.adapter = SimplePanelAdapter(
+            rows = rows,
+            onClick = {
+                startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+            }
+        )
+        panelBinding.tvEmptyList.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Downloads (Ctrl+J)")
+            .setView(panelBinding.root)
+            .setNeutralButton("System Downloads") { _, _ ->
+                startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun showDexModeDialog() {
+        val options = arrayOf(
+            "Auto (Desktop on Samsung DeX / wide displays)",
+            "Always Desktop",
+            "Mobile"
+        )
+        val currentIdx = app.repository.desktopModePreference.ordinal
+        MaterialAlertDialogBuilder(this)
+            .setTitle("DeX & Viewport Mode")
+            .setSingleChoiceItems(options, currentIdx) { dialog, which ->
+                app.repository.desktopModePreference = DesktopModePreference.entries[which]
+                refreshDexEnvironment()
+                tabManager.syncDesktopModeForAutoDex(dexState.effectiveDesktopUserAgent)
+                tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSearchEngineDialog() {
+        val engines = SearchEngine.entries
+        val labels = engines.map { it.label }.toTypedArray()
+        val currentIdx = engines.indexOf(app.repository.searchEngine)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Default Search Engine")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                app.repository.searchEngine = engines[which]
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showShortcutsHelpDialog() {
+        val shortcutsText = """
+            Tabs & Windows
+            • Ctrl + T : New tab
+            • Ctrl + Shift + N : New private tab
+            • Ctrl + N : New DeX window
+            • Ctrl + W / Ctrl + F4 : Close tab
+            • Ctrl + Shift + T : Reopen closed tab
+            • Ctrl + Tab / Ctrl + Shift + Tab : Switch tabs
+            • Ctrl + 1..9 : Jump to tab
+            • Middle-click tab : Close tab
+
+            Navigation & View
+            • Ctrl + L / Alt + D / F6 : Focus address bar
+            • Ctrl + R / F5 : Reload (Shift for hard reload)
+            • Alt + Left / Alt + Right : Back / Forward
+            • Ctrl + F : Find in page
+            • Ctrl + + / Ctrl + - / Ctrl + 0 : Zoom
+            • Ctrl + D : Bookmark page
+            • Ctrl + Shift + B : Toggle Bookmarks Bar
+            • Ctrl + H : History  |  Ctrl + J : Downloads
+            • F11 : Fullscreen  |  Esc : Exit / Dismiss
+        """.trimIndent()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Samsung DeX Keyboard Shortcuts")
+            .setMessage(shortcutsText)
+            .setPositiveButton("Got it", null)
+            .show()
+    }
+
+    override fun onExternalDownload(response: WebResponse) {
+        val record = DownloadHelper.enqueueDownload(this, response, app.repository)
+        if (record != null) {
+            Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onContextMenuRequested(
+        tab: BrowserTab,
+        screenX: Int,
+        screenY: Int,
+        element: GeckoSession.ContentDelegate.ContextElement
+    ) {
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        val linkUri = element.linkUri
+        val srcUri = element.srcUri
+
+        if (!linkUri.isNullOrBlank()) {
+            actions += "Open link in new tab" to {
+                tabManager.openNewTab(
+                    initialUrl = linkUri,
+                    isPrivate = tab.isPrivate,
+                    desktopMode = tab.isDesktopMode,
+                    select = false
+                )
+            }
+            actions += "Open link in private tab" to {
+                tabManager.openNewTab(
+                    initialUrl = linkUri,
+                    isPrivate = true,
+                    desktopMode = tab.isDesktopMode,
+                    select = true
+                )
+            }
+            actions += "Open link in new DeX window" to {
+                val intent = Intent(this, BrowserActivity::class.java).apply {
+                    action = Intent.ACTION_VIEW
+                    data = Uri.parse(linkUri)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                }
+                startActivity(intent)
+            }
+            actions += "Copy link address" to { copyToClipboard("Link", linkUri) }
+        }
+
+        if (!srcUri.isNullOrBlank()) {
+            actions += "Open media in new tab" to {
+                tabManager.openNewTab(
+                    initialUrl = srcUri,
+                    isPrivate = tab.isPrivate,
+                    desktopMode = tab.isDesktopMode,
+                    select = true
+                )
+            }
+            actions += "Copy media address" to { copyToClipboard("Media URL", srcUri) }
+        }
+
+        if (actions.isEmpty()) return
+
+        val labels = actions.map { it.first }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(linkUri ?: srcUri)
+            .setItems(labels) { _, which -> actions[which].second.invoke() }
+            .show()
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onFullScreenChanged(tab: BrowserTab, fullScreen: Boolean) {
+        if (tab.id == tabManager.activeTab()?.id) {
+            setFullscreen(fullScreen)
+        }
+    }
+
+    override fun onExternalUriNavigation(uri: String): Boolean {
+        return runCatching {
+            val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+            intent.addCategory(Intent.CATEGORY_BROWSABLE)
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun attachPromptDelegate(session: GeckoSession) {
+        promptHelper.attachToSession(session)
+    }
+
+    override fun attachPermissionDelegate(session: GeckoSession) {
+        // Attached together in GeckoPromptHelper.attachToSession
+    }
+}

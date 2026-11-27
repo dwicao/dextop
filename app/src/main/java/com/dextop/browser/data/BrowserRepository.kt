@@ -1,0 +1,237 @@
+package com.dextop.browser.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.dextop.browser.dex.DesktopModePreference
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/**
+ * Lightweight local persistence for bookmarks, browsing history, downloads, and DeX preferences.
+ */
+class BrowserRepository(context: Context) {
+
+    companion object {
+        private const val PREFS_NAME = "dextop_browser_data"
+        private const val KEY_BOOKMARKS = "bookmarks_json"
+        private const val KEY_HISTORY = "history_json"
+        private const val KEY_DOWNLOADS = "downloads_json"
+        private const val KEY_SEARCH_ENGINE = "search_engine"
+        private const val KEY_HOME_URL = "home_url"
+        private const val KEY_DESKTOP_MODE_PREF = "desktop_mode_pref"
+        private const val KEY_SHOW_BOOKMARKS_BAR = "show_bookmarks_bar"
+        private const val MAX_HISTORY_ITEMS = 300
+        private const val MAX_DOWNLOAD_ITEMS = 100
+    }
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _bookmarks = MutableStateFlow(loadBookmarks())
+    val bookmarks: StateFlow<List<BookmarkItem>> = _bookmarks.asStateFlow()
+
+    private val _history = MutableStateFlow(loadHistory())
+    val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
+
+    private val _downloads = MutableStateFlow(loadDownloads())
+    val downloads: StateFlow<List<DownloadRecord>> = _downloads.asStateFlow()
+
+    var searchEngine: SearchEngine
+        get() = runCatching {
+            SearchEngine.valueOf(prefs.getString(KEY_SEARCH_ENGINE, SearchEngine.DUCKDUCKGO.name)!!)
+        }.getOrDefault(SearchEngine.DUCKDUCKGO)
+        set(value) {
+            prefs.edit().putString(KEY_SEARCH_ENGINE, value.name).apply()
+        }
+
+    var homeUrl: String
+        get() = prefs.getString(KEY_HOME_URL, UrlResolver.DEFAULT_HOME_URL) ?: UrlResolver.DEFAULT_HOME_URL
+        set(value) {
+            prefs.edit().putString(KEY_HOME_URL, value.ifBlank { UrlResolver.DEFAULT_HOME_URL }).apply()
+        }
+
+    var desktopModePreference: DesktopModePreference
+        get() = runCatching {
+            DesktopModePreference.valueOf(
+                prefs.getString(KEY_DESKTOP_MODE_PREF, DesktopModePreference.AUTO_DEX.name)!!
+            )
+        }.getOrDefault(DesktopModePreference.AUTO_DEX)
+        set(value) {
+            prefs.edit().putString(KEY_DESKTOP_MODE_PREF, value.name).apply()
+        }
+
+    var showBookmarksBar: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_BOOKMARKS_BAR, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SHOW_BOOKMARKS_BAR, value).apply()
+        }
+
+    init {
+        if (!prefs.contains(KEY_BOOKMARKS)) {
+            seedDefaultBookmarks()
+        }
+    }
+
+    private fun seedDefaultBookmarks() {
+        val defaults = listOf(
+            BookmarkItem(UUID.randomUUID().toString(), "DuckDuckGo", "https://duckduckgo.com/"),
+            BookmarkItem(UUID.randomUUID().toString(), "Wikipedia", "https://en.wikipedia.org/"),
+            BookmarkItem(UUID.randomUUID().toString(), "GitHub", "https://github.com/"),
+            BookmarkItem(UUID.randomUUID().toString(), "YouTube", "https://www.youtube.com/")
+        )
+        saveBookmarks(defaults)
+    }
+
+    fun isBookmarked(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return _bookmarks.value.any { it.url.equals(url, ignoreCase = true) }
+    }
+
+    fun toggleBookmark(title: String, url: String): Boolean {
+        if (url.isBlank() || url.startsWith("about:")) return false
+        val current = _bookmarks.value.toMutableList()
+        val existingIdx = current.indexOfFirst { it.url.equals(url, ignoreCase = true) }
+        val added = if (existingIdx >= 0) {
+            current.removeAt(existingIdx)
+            false
+        } else {
+            current.add(
+                0,
+                BookmarkItem(
+                    id = UUID.randomUUID().toString(),
+                    title = title.ifBlank { UrlResolver.displayHost(url).ifBlank { url } },
+                    url = url
+                )
+            )
+            true
+        }
+        saveBookmarks(current)
+        return added
+    }
+
+    fun removeBookmark(id: String) {
+        val updated = _bookmarks.value.filterNot { it.id == id }
+        saveBookmarks(updated)
+    }
+
+    private fun saveBookmarks(items: List<BookmarkItem>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(JSONObject().apply {
+                put("id", item.id)
+                put("title", item.title)
+                put("url", item.url)
+                put("createdAt", item.createdAt)
+            })
+        }
+        prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply()
+        _bookmarks.value = items
+    }
+
+    private fun loadBookmarks(): List<BookmarkItem> {
+        val raw = prefs.getString(KEY_BOOKMARKS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        BookmarkItem(
+                            id = obj.optString("id", UUID.randomUUID().toString()),
+                            title = obj.optString("title"),
+                            url = obj.optString("url"),
+                            createdAt = obj.optLong("createdAt", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordVisit(title: String, url: String) {
+        if (url.isBlank() || url.startsWith("about:") || url.startsWith("data:")) return
+        val cleanTitle = title.ifBlank { UrlResolver.displayHost(url).ifBlank { url } }
+        val current = _history.value.toMutableList()
+        current.removeAll { it.url == url }
+        current.add(0, HistoryEntry(title = cleanTitle, url = url))
+        val trimmed = current.take(MAX_HISTORY_ITEMS)
+        saveHistory(trimmed)
+    }
+
+    fun clearHistory() {
+        saveHistory(emptyList())
+    }
+
+    private fun saveHistory(items: List<HistoryEntry>) {
+        val arr = JSONArray()
+        items.forEach { item ->
+            arr.put(JSONObject().apply {
+                put("title", item.title)
+                put("url", item.url)
+                put("visitedAt", item.visitedAt)
+            })
+        }
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        _history.value = items
+    }
+
+    private fun loadHistory(): List<HistoryEntry> {
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        HistoryEntry(
+                            title = obj.optString("title"),
+                            url = obj.optString("url"),
+                            visitedAt = obj.optLong("visitedAt", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun recordDownload(record: DownloadRecord) {
+        val updated = (listOf(record) + _downloads.value).take(MAX_DOWNLOAD_ITEMS)
+        val arr = JSONArray()
+        updated.forEach { item ->
+            arr.put(JSONObject().apply {
+                put("id", item.id)
+                put("filename", item.filename)
+                put("url", item.url)
+                put("mimeType", item.mimeType)
+                put("timestamp", item.timestamp)
+            })
+        }
+        prefs.edit().putString(KEY_DOWNLOADS, arr.toString()).apply()
+        _downloads.value = updated
+    }
+
+    private fun loadDownloads(): List<DownloadRecord> {
+        val raw = prefs.getString(KEY_DOWNLOADS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        DownloadRecord(
+                            id = obj.optLong("id", 0L),
+                            filename = obj.optString("filename"),
+                            url = obj.optString("url"),
+                            mimeType = obj.optString("mimeType"),
+                            timestamp = obj.optLong("timestamp", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
