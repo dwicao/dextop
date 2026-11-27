@@ -7,11 +7,13 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.PopupMenu
@@ -68,8 +70,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivityBrowserBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        configureCaptionBarAppearance()
+        setupWindowInsets()
 
         app = application as DextopApp
         promptHelper = GeckoPromptHelper(this)
@@ -116,8 +121,98 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        configureCaptionBarAppearance(newConfig)
         refreshDexEnvironment(newConfig)
+        ViewCompat.requestApplyInsets(binding.rootContainer)
     }
+
+    private fun configureCaptionBarAppearance(config: Configuration = resources.configuration) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val isNight =
+                (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            val appearance = WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND or
+                if (!isNight) WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS else 0
+            val mask = WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND or
+                WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+            window.insetsController?.setSystemBarsAppearance(appearance, mask)
+        }
+    }
+
+    private fun setupWindowInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, windowInsets ->
+            if (isFullscreen) {
+                binding.rootContainer.setPadding(0, 0, 0, 0)
+                binding.chromeContainer.setPadding(0, 0, 0, 0)
+                return@setOnApplyWindowInsetsListener windowInsets
+            }
+
+            val captionInsets = windowInsets.getInsets(WindowInsetsCompat.Type.captionBar())
+            val statusInsets = windowInsets.getInsets(WindowInsetsCompat.Type.statusBars())
+            val cutoutInsets = windowInsets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val bottomInsets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime()
+            )
+
+            binding.rootContainer.setPadding(0, 0, 0, bottomInsets.bottom)
+
+            if (captionInsets.top > 0) {
+                // Samsung DeX / Desktop Windowing caption bar: place tab strip inside the top caption bar
+                // aligned alongside Minimize / Maximize / Close window controls.
+                binding.chromeContainer.setPadding(0, 0, 0, 0)
+
+                val viewWidth = view.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                val captionRects = windowInsets.getBoundingRects(WindowInsetsCompat.Type.captionBar())
+
+                var leftReserve = cutoutInsets.left
+                var rightReserve = cutoutInsets.right
+                for (rect in captionRects) {
+                    if (rect.isEmpty) continue
+                    if (rect.centerX() < viewWidth / 2) {
+                        leftReserve = maxOf(leftReserve, rect.right)
+                    } else {
+                        rightReserve = maxOf(rightReserve, viewWidth - rect.left)
+                    }
+                }
+
+                // Fallback margin on right if a DeX skin doesn't report caption button bounding rects
+                if (captionRects.isEmpty() || rightReserve == 0) {
+                    rightReserve = maxOf(rightReserve, dpToPx(136))
+                }
+
+                val stripParams = binding.tabStripRow.layoutParams
+                val targetHeight = maxOf(captionInsets.top, dpToPx(38))
+                if (stripParams.height != targetHeight) {
+                    stripParams.height = targetHeight
+                    binding.tabStripRow.layoutParams = stripParams
+                }
+                binding.tabStripRow.setPaddingRelative(
+                    leftReserve + dpToPx(6),
+                    0,
+                    rightReserve + dpToPx(8),
+                    0
+                )
+            } else {
+                // Standard phone / non-caption tablet mode: sit cleanly below the status bar
+                binding.chromeContainer.setPadding(0, maxOf(statusInsets.top, cutoutInsets.top), 0, 0)
+                val stripParams = binding.tabStripRow.layoutParams
+                val defaultHeight = dpToPx(38)
+                if (stripParams.height != defaultHeight) {
+                    stripParams.height = defaultHeight
+                    binding.tabStripRow.layoutParams = stripParams
+                }
+                binding.tabStripRow.setPaddingRelative(
+                    cutoutInsets.left + dpToPx(6),
+                    0,
+                    cutoutInsets.right + dpToPx(8),
+                    0
+                )
+            }
+
+            windowInsets
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).roundToInt()
 
     override fun onDestroy() {
         binding.geckoView.releaseSession()
@@ -551,7 +646,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         binding.chromeContainer.visibility = if (fullscreen) View.GONE else View.VISIBLE
         applyDexChromeLayout()
 
-        WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, binding.root)
         if (fullscreen) {
             controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -560,6 +655,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+        ViewCompat.requestApplyInsets(binding.rootContainer)
     }
 
     private fun openNewDexWindow() {

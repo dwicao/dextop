@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Dextop AdShield",
-  "version": "1.0.0",
-  "description": "Built-in ad, tracker, and cosmetic element blocker for Dextop Browser.",
+  "version": "1.0.2",
+  "description": "Built-in Brave-style ad, tracker, YouTube JSON-prune, and cosmetic element blocker for Dextop Browser.",
   "browser_specific_settings": {
     "gecko": {
       "id": "adblock@dextop.browser",
@@ -28,6 +28,17 @@
       "matches": ["<all_urls>"],
       "js": ["cosmetic.js"],
       "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*",
+        "*://youtube.com/*",
+        "*://*.youtube-nocookie.com/*"
+      ],
+      "js": ["yt_scriptlets.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
       "all_frames": true
     }
   ]

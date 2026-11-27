@@ -2,6 +2,7 @@
 const DEXTOP_BLOCKED_DOMAINS = new Set([
   // Google / DoubleClick Ads
   "doubleclick.net",
+  "static.doubleclick.net",
   "adservice.google.com",
   "googlesyndication.com",
   "googleadservices.com",
@@ -19,6 +20,8 @@ const DEXTOP_BLOCKED_DOMAINS = new Set([
   "www.googletagmanager.com",
   "imasdk.googleapis.com",
   "fundingchoicesmessages.google.com",
+  "s0.2mdn.net",
+  "2mdn.net",
 
   // Meta / Social Trackers & Ads
   "connect.facebook.net",
@@ -199,8 +202,12 @@ const DEXTOP_BLOCKED_DOMAINS = new Set([
 
 // High-confidence URL path/query patterns (applied to subresources)
 const DEXTOP_URL_PATTERNS = [
-  /^https?:\/\/([^/]+\.)?youtube\.com\/(pagead|ptracking|api\/stats\/ads|get_midroll_)/i,
-  /^https?:\/\/([^/]+\.)?youtube\.com\/youtubei\/v1\/player\/ad_break/i,
+  /^https?:\/\/([^/]+\.)?youtube(-nocookie)?\.com\/(pagead|ptracking|api\/stats\/ads|get_midroll_|pcs\/activeview)/i,
+  /^https?:\/\/([^/]+\.)?youtube(-nocookie)?\.com\/api\/stats\/qoe\?[^#]*adformat=/i,
+  /^https?:\/\/([^/]+\.)?youtube(-nocookie)?\.com\/youtubei\/v1\/player\/ad_break/i,
+  /^https?:\/\/([^/]+\.)?youtube(-nocookie)?\.com\/generate_204\?[^#]*ad/i,
+  /^https?:\/\/[^/]+\.googlevideo\.com\/videoplayback\?[^#]*[&?](oad|adformat)=/i,
+  /^https?:\/\/[^/]+\.googlevideo\.com\/videoplayback\?[^#]*[&?]ctier=L(&|$)/i,
   /\/(pagead|adserver|adsystem|adservice|prebid|hb-bidder|vast\.xml|vpaid)[/?._-]/i,
   /[?&](ad_type|adurl|utm_source=.*&utm_medium=|fbclid=|gclid=)/i
 ];
