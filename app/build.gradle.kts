@@ -14,7 +14,7 @@ configure<ApplicationExtension> {
     namespace = "com.dextop.browser"
     compileSdk {
         version = release(37) {
-            minorApiLevel = 0
+            minorApiLevel = 2
         }
     }
 
