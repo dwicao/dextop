@@ -1,0 +1,228 @@
+package com.dextop.browser.crash
+
+import android.app.Application
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.os.Process
+import android.provider.MediaStore
+import android.util.Log
+import com.dextop.browser.BuildConfig
+import com.dextop.browser.dex.DexEnvironment
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.system.exitProcess
+
+/**
+ * Captures uncaught exceptions and runtime/Gecko errors, displays stacktraces via CrashActivity,
+ * and persists logs to Download/Dextop.
+ */
+object CrashLogger {
+
+    private const val TAG = "DextopCrashLogger"
+    private const val LAST_CRASH_FILE = "last_crash_report.txt"
+    private var installed = false
+
+    fun currentProcessName(context: Context): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return Application.getProcessName()
+        }
+        return runCatching {
+            File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n', '\r')
+        }.getOrNull()
+    }
+
+    fun isMainProcess(context: Context): Boolean {
+        return currentProcessName(context) == context.packageName
+    }
+
+    fun isIsolatedProcess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Process.isIsolated()
+        } else {
+            false
+        }
+    }
+
+    @Synchronized
+    fun install(application: Application) {
+        if (installed || isIsolatedProcess()) return
+        installed = true
+
+        val isMain = isMainProcess(application)
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val savedPath = runCatching {
+                val report = buildCrashReport(
+                    context = application,
+                    kind = "FATAL_CRASH",
+                    threadName = thread.name,
+                    throwable = throwable
+                )
+                saveInternalCrashReport(application, report)
+                val downloadPath = saveToDownloadsFolder(
+                    context = application,
+                    fileName = "dextop-crash-${timestampForFilename()}.txt",
+                    content = report
+                )
+                if (isMain) {
+                    launchCrashUi(application, report, downloadPath)
+                }
+                downloadPath
+            }.getOrNull()
+
+            Log.e(TAG, "Uncaught exception in ${currentProcessName(application)} (saved=$savedPath)", throwable)
+
+            if (isMain) {
+                Process.killProcess(Process.myPid())
+                exitProcess(10)
+            } else {
+                previousHandler?.uncaughtException(thread, throwable) ?: exitProcess(10)
+            }
+        }
+    }
+
+    fun logNonFatal(context: Context, tag: String, throwable: Throwable?, message: String? = null) {
+        if (isIsolatedProcess()) return
+        runCatching {
+            val report = buildCrashReport(
+                context = context,
+                kind = "NON_FATAL ($tag)",
+                threadName = Thread.currentThread().name,
+                throwable = throwable,
+                extraMessage = message
+            )
+            saveInternalCrashReport(context, report)
+            saveToDownloadsFolder(
+                context = context,
+                fileName = "dextop-error-${timestampForFilename()}.txt",
+                content = report
+            )
+        }.onFailure { err ->
+            Log.e(TAG, "Failed writing non-fatal log", err)
+        }
+    }
+
+    fun readLastCrashReport(context: Context): String? {
+        val file = File(context.filesDir, LAST_CRASH_FILE)
+        if (!file.exists()) return null
+        return runCatching { file.readText() }.getOrNull()
+    }
+
+    fun buildCrashReport(
+        context: Context,
+        kind: String,
+        threadName: String,
+        throwable: Throwable?,
+        extraMessage: String? = null
+    ): String {
+        val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
+        val proc = currentProcessName(context) ?: "unknown"
+        val dexInfo = runCatching {
+            val dex = DexEnvironment.inspect(context)
+            "samsungDex=${dex.isSamsungDex}, deskMode=${dex.isDeskUiMode}, extDisplay=${dex.hasExternalDisplay}, widthDp=${context.resources.configuration.screenWidthDp}"
+        }.getOrDefault("unavailable")
+
+        val stackTrace = if (throwable != null) {
+            StringWriter().also { sw ->
+                throwable.printStackTrace(PrintWriter(sw))
+            }.toString()
+        } else {
+            "(no throwable)"
+        }
+
+        return buildString {
+            appendLine("=== DEXTOP BROWSER REPORT ===")
+            appendLine("Type: $kind")
+            appendLine("Time: $now")
+            appendLine("App: ${BuildConfig.APPLICATION_ID} v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+            appendLine("Process: $proc")
+            appendLine("Thread: $threadName")
+            appendLine("DeX: $dexInfo")
+            if (!extraMessage.isNullOrBlank()) {
+                appendLine("Details: $extraMessage")
+            }
+            if (throwable != null) {
+                appendLine("Exception: ${throwable.javaClass.name}: ${throwable.message}")
+            }
+            appendLine()
+            appendLine("--- STACKTRACE ---")
+            appendLine(stackTrace)
+        }
+    }
+
+    private fun saveInternalCrashReport(context: Context, content: String) {
+        runCatching {
+            File(context.filesDir, LAST_CRASH_FILE).writeText(content)
+        }
+    }
+
+    fun saveToDownloadsFolder(context: Context, fileName: String, content: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Dextop")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                runCatching {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }.onFailure {
+                    resolver.delete(uri, null, null)
+                    throw it
+                }
+                return "Download/Dextop/$fileName"
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        val publicDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "Dextop"
+        )
+        val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
+            publicDir
+        } else {
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Dextop").apply {
+                mkdirs()
+            }
+        }
+        val outFile = File(targetDir, fileName)
+        outFile.writeText(content, Charsets.UTF_8)
+        return outFile.absolutePath
+    }
+
+    private fun launchCrashUi(context: Context, report: String, savedPath: String?) {
+        val intent = Intent(context, CrashActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(CrashActivity.EXTRA_REPORT, report)
+            putExtra(CrashActivity.EXTRA_SAVED_PATH, savedPath ?: "Internal storage only")
+        }
+        context.startActivity(intent)
+    }
+
+    private fun timestampForFilename(): String {
+        return SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+    }
+}

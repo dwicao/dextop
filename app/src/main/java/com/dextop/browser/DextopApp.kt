@@ -2,6 +2,7 @@ package com.dextop.browser
 
 import android.app.Application
 import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
@@ -20,6 +21,14 @@ class DextopApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
+
+        // GeckoView launches :tab, :isolatedTab, :gpu, :media, and :crashhelper services in separate processes.
+        // Only the main browser process must initialize GeckoRuntime, repositories, and preferences.
+        if (!CrashLogger.isMainProcess(this)) {
+            return
+        }
+
         repository = BrowserRepository(this)
         adblockManager = AdblockManager(this)
 
@@ -58,6 +67,14 @@ class DextopApp : Application() {
             .build()
 
         geckoRuntime = GeckoRuntime.create(this, runtimeSettings)
+        geckoRuntime.delegate = GeckoRuntime.Delegate {
+            CrashLogger.logNonFatal(
+                this,
+                "GeckoRuntime.onShutdown",
+                null,
+                "GeckoRuntime shut down unexpectedly"
+            )
+        }
         adblockManager.installAndAttach(geckoRuntime)
     }
 }

@@ -2,6 +2,7 @@ package com.dextop.browser.adblock
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.dextop.browser.crash.CrashLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,8 +48,10 @@ class AdblockManager(context: Context) {
         private const val MAX_RECENT_DOMAINS = 25
     }
 
+    private val appContext: Context = context.applicationContext
+
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _status = MutableStateFlow(loadInitialStatus())
     val status: StateFlow<AdblockStatus> = _status.asStateFlow()
@@ -68,27 +71,40 @@ class AdblockManager(context: Context) {
 
     fun installAndAttach(runtime: GeckoRuntime) {
         val controller = runtime.webExtensionController
-        controller.ensureBuiltIn(EXTENSION_URI, EXTENSION_ID).accept { ext ->
-            if (ext == null) return@accept
-            controller.setAllowedInPrivateBrowsing(ext, true)
-            ext.setMessageDelegate(object : WebExtension.MessageDelegate {
-                override fun onConnect(port: WebExtension.Port) {
-                    activePort = port
-                    port.setDelegate(object : WebExtension.PortDelegate {
-                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                            handleExtensionMessage(message)
-                        }
-
-                        override fun onDisconnect(port: WebExtension.Port) {
-                            if (activePort === port) {
-                                activePort = null
+        controller.ensureBuiltIn(EXTENSION_URI, EXTENSION_ID).accept(
+            { ext ->
+                if (ext == null) return@accept
+                controller.setAllowedInPrivateBrowsing(ext, true)
+                ext.setMessageDelegate(object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        activePort = port
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                runCatching { handleExtensionMessage(message) }
+                                    .onFailure { err ->
+                                        CrashLogger.logNonFatal(appContext, "AdblockPortMessage", err)
+                                    }
                             }
-                        }
-                    })
-                    pushConfigToExtension()
-                }
-            }, NATIVE_APP_ID)
-        }
+
+                            override fun onDisconnect(port: WebExtension.Port) {
+                                if (activePort === port) {
+                                    activePort = null
+                                }
+                            }
+                        })
+                        pushConfigToExtension()
+                    }
+                }, NATIVE_APP_ID)
+            },
+            { err ->
+                CrashLogger.logNonFatal(
+                    appContext,
+                    "AdblockExtensionInstall",
+                    err,
+                    "Built-in AdShield extension failed to attach"
+                )
+            }
+        )
     }
 
     private fun handleExtensionMessage(message: Any) {

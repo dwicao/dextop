@@ -47,4 +47,7 @@
     <item
         android:id="@+id/action_shortcuts_help"
         android:title="DeX Keyboard Shortcuts" />
+    <item
+        android:id="@+id/action_crash_logs"
+        android:title="Crash &amp; Diagnostic Logs" />
 </menu>

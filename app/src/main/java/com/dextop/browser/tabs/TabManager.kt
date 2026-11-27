@@ -1,6 +1,8 @@
 package com.dextop.browser.tabs
 
+import android.content.Context
 import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.UrlResolver
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,11 +34,13 @@ interface TabSessionCallbacks {
  * Manages browser tabs, GeckoSession lifecycles, closed-tab recovery, and per-tab DeX settings.
  */
 class TabManager(
+    context: Context,
     private val runtime: GeckoRuntime,
     private val adblockManager: AdblockManager,
     private val repository: BrowserRepository,
     private val callbacks: TabSessionCallbacks
 ) {
+    private val appContext = context.applicationContext
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
     val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
@@ -304,6 +308,12 @@ class TabManager(
 
             override fun onCrash(session: GeckoSession) {
                 val tab = findTab(tabId) ?: return
+                CrashLogger.logNonFatal(
+                    appContext,
+                    "GeckoSession.onCrash",
+                    null,
+                    "Content process crashed on url=${tab.url}"
+                )
                 session.open(runtime)
                 if (tab.url.isNotBlank()) {
                     session.loadUri(tab.url)
@@ -312,6 +322,12 @@ class TabManager(
 
             override fun onKill(session: GeckoSession) {
                 val tab = findTab(tabId) ?: return
+                CrashLogger.logNonFatal(
+                    appContext,
+                    "GeckoSession.onKill",
+                    null,
+                    "Content process killed on url=${tab.url}"
+                )
                 session.open(runtime)
                 if (tab.sessionState != null) {
                     session.restoreState(tab.sessionState)

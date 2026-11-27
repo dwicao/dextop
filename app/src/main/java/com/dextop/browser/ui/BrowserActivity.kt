@@ -30,6 +30,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.dextop.browser.DextopApp
 import com.dextop.browser.R
 import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.crash.CrashActivity
+import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.DownloadHelper
 import com.dextop.browser.data.SearchEngine
 import com.dextop.browser.data.UrlResolver
@@ -78,6 +80,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         )
 
         tabManager = TabManager(
+            context = this,
             runtime = app.geckoRuntime,
             adblockManager = app.adblockManager,
             repository = app.repository,
@@ -286,11 +289,16 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         }
         val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else GeckoSession.FINDER_FIND_FORWARD
         session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
-        session.finder.find(query, flags).accept { result ->
-            if (result != null) {
-                binding.tvFindCount.text = "${result.current}/${result.total}"
+        session.finder.find(query, flags).accept(
+            { result ->
+                if (result != null) {
+                    binding.tvFindCount.text = "${result.current}/${result.total}"
+                }
+            },
+            { err ->
+                CrashLogger.logNonFatal(this, "SessionFinder", err)
             }
-        }
+        )
     }
 
     private fun openFindBar() {
@@ -615,6 +623,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                     showShortcutsHelpDialog()
                     true
                 }
+                R.id.action_crash_logs -> {
+                    openDiagnosticsViewer()
+                    true
+                }
                 else -> false
             }
         }
@@ -837,6 +849,30 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
             .setMessage(shortcutsText)
             .setPositiveButton("Got it", null)
             .show()
+    }
+
+    private fun openDiagnosticsViewer() {
+        val lastReport = CrashLogger.readLastCrashReport(this)
+        val report = lastReport ?: CrashLogger.buildCrashReport(
+            context = this,
+            kind = "DIAGNOSTIC_SNAPSHOT",
+            threadName = Thread.currentThread().name,
+            throwable = null,
+            extraMessage = "Manual diagnostic export from browser menu"
+        )
+        val savedPath = runCatching {
+            CrashLogger.saveToDownloadsFolder(
+                context = this,
+                fileName = "dextop-diagnostic-${System.currentTimeMillis()}.txt",
+                content = report
+            )
+        }.getOrElse { err ->
+            "Failed to save to Download/Dextop: ${err.message}"
+        }
+        startActivity(Intent(this, CrashActivity::class.java).apply {
+            putExtra(CrashActivity.EXTRA_REPORT, report)
+            putExtra(CrashActivity.EXTRA_SAVED_PATH, savedPath)
+        })
     }
 
     override fun onExternalDownload(response: WebResponse) {

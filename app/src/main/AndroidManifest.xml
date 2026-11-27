@@ -76,6 +76,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".crash.CrashActivity"
+            android:exported="false"
+            android:process=":crash_ui"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Dextop" />
+
     </application>
 
 </manifest>
