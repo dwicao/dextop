@@ -93,31 +93,60 @@
     }
   `;
 
+  function parseEventDetail(ev) {
+    const raw = ev && ev.detail;
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      try {
+        return JSON.parse(raw);
+      } catch (e) {
+        return null;
+      }
+    }
+    if (typeof raw === "object") return raw;
+    return null;
+  }
+
+  function dispatchBridgeEvent(name, payload) {
+    try {
+      // Pass serialized JSON string so Gecko Xray wrappers never block MAIN-world property reads.
+      window.dispatchEvent(
+        new CustomEvent(name, {
+          detail: JSON.stringify(payload)
+        })
+      );
+    } catch (e) {}
+  }
+
+  function extractYoutubeVideoId(rawUrl) {
+    try {
+      const u = new URL(rawUrl || window.location.href);
+      if (!/(^|\.)(youtube\.com|youtube-nocookie\.com)$/i.test(u.hostname)) return "";
+      const v = u.searchParams.get("v");
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const m = u.pathname.match(/^\/(shorts|embed|live|v)\/([a-zA-Z0-9_-]{11})/);
+      if (m) return m[2];
+    } catch (e) {}
+    return "";
+  }
+
   function injectStyle(id, css) {
-    if (document.getElementById(id)) return;
-    const style = document.createElement("style");
-    style.id = id;
-    style.textContent = css;
-    const target = document.head || document.documentElement;
-    if (target) {
+    const attach = () => {
+      if (document.getElementById(id)) return;
+      const target = document.head || document.documentElement;
+      if (!target) return false;
+      const style = document.createElement("style");
+      style.id = id;
+      style.textContent = css;
       target.appendChild(style);
+      return true;
+    };
+    if (!attach()) {
+      document.addEventListener("DOMContentLoaded", attach, { once: true });
     }
   }
 
-  window.addEventListener("dextop-yt-ad-blocked", (ev) => {
-    try {
-      browser.runtime
-        .sendMessage({
-          type: "scriptletBlocked",
-          pageHost: window.location.hostname || "",
-          blockedHost: (ev && ev.detail && ev.detail.host) || "youtube-ad-scriptlet"
-        })
-        .catch(() => {});
-    } catch (e) {}
-  });
-
-  window.addEventListener("dextop-sb-fetch", (ev) => {
-    const videoId = ev && ev.detail && ev.detail.videoId;
+  function fetchAndDispatchSponsorBlock(videoId) {
     if (!videoId) return;
     try {
       browser.runtime
@@ -127,14 +156,33 @@
           host: window.location.hostname || ""
         })
         .then((res) => {
-          window.dispatchEvent(
-            new CustomEvent("dextop-sb-segments", {
-              detail: res || { enabled: false, videoId, segments: [] }
-            })
+          dispatchBridgeEvent(
+            "dextop-sb-segments",
+            res || { enabled: false, videoId, segments: [] }
           );
         })
         .catch(() => {});
     } catch (e) {}
+  }
+
+  window.addEventListener("dextop-yt-ad-blocked", (ev) => {
+    const detail = parseEventDetail(ev);
+    try {
+      browser.runtime
+        .sendMessage({
+          type: "scriptletBlocked",
+          pageHost: window.location.hostname || "",
+          blockedHost: (detail && detail.host) || "youtube-ad-scriptlet"
+        })
+        .catch(() => {});
+    } catch (e) {}
+  });
+
+  window.addEventListener("dextop-sb-fetch", (ev) => {
+    const detail = parseEventDetail(ev);
+    const videoId = detail && detail.videoId;
+    if (!videoId) return;
+    fetchAndDispatchSponsorBlock(videoId);
   });
 
   try {
@@ -150,15 +198,19 @@
             injectStyle(ID_STYLE_ID, INDONESIAN_COSMETIC_CSS);
           }
         }
-        window.dispatchEvent(
-          new CustomEvent("dextop-adshield-state", {
-            detail: {
-              enabled: !(res && res.enabled === false),
-              sponsorBlockEnabled: !(res && res.sponsorBlockEnabled === false),
-              sponsorBlockCategories: (res && res.sponsorBlockCategories) || []
-            }
-          })
-        );
+        const enabled = !(res && res.enabled === false);
+        const sponsorBlockEnabled = !(res && res.sponsorBlockEnabled === false);
+        dispatchBridgeEvent("dextop-adshield-state", {
+          enabled,
+          sponsorBlockEnabled,
+          sponsorBlockCategories: (res && res.sponsorBlockCategories) || []
+        });
+        if (enabled && sponsorBlockEnabled) {
+          const initialVid = extractYoutubeVideoId(window.location.href);
+          if (initialVid) {
+            fetchAndDispatchSponsorBlock(initialVid);
+          }
+        }
       })
       .catch(() => {});
   } catch (e) {

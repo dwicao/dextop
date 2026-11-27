@@ -354,18 +354,34 @@ async function fetchSponsorBlockSegments(videoId) {
   if (sponsorBlockCache.has(videoId)) {
     return sponsorBlockCache.get(videoId);
   }
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
   try {
     const prefix = await sha256Prefix4(videoId);
-    const categoriesParam = encodeURIComponent(JSON.stringify(state.sponsorBlockCategories));
+    const categories =
+      Array.isArray(state.sponsorBlockCategories) && state.sponsorBlockCategories.length > 0
+        ? state.sponsorBlockCategories
+        : ["sponsor", "selfpromo", "interaction", "intro", "outro", "music_offtopic"];
+    const categoriesParam = encodeURIComponent(JSON.stringify(categories));
     const apiUrl = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${categoriesParam}`;
-    const res = await fetch(apiUrl, { method: "GET", credentials: "omit" });
+    const res = await fetch(apiUrl, {
+      method: "GET",
+      credentials: "omit",
+      signal: controller ? controller.signal : undefined
+    });
+    if (!res.ok && res.status !== 404) {
+      // Transient HTTP/network error: do not poison cache with empty result
+      return [];
+    }
     let matched = [];
     if (res.ok) {
       const payload = await res.json();
       if (Array.isArray(payload)) {
         const entry = payload.find((item) => item && item.videoID === videoId);
         if (entry && Array.isArray(entry.segments)) {
-          matched = entry.segments;
+          matched = entry.segments.filter(
+            (s) => s && Array.isArray(s.segment) && s.segment.length >= 2 && Number(s.segment[1]) > Number(s.segment[0])
+          );
         }
       }
     }
@@ -377,6 +393,8 @@ async function fetchSponsorBlockSegments(videoId) {
     return matched;
   } catch (e) {
     return [];
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
   }
 }
 

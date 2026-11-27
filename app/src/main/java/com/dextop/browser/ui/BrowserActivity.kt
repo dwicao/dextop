@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.BuildConfig
 import com.dextop.browser.DextopApp
 import com.dextop.browser.R
@@ -74,6 +76,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
 
     private lateinit var dexState: DexState
     private var isFullscreen = false
+    private var isInCaptionBarMode = false
     private var currentZoomFactor = 1.0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,8 +153,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
     private fun setupWindowInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, windowInsets ->
             if (isFullscreen) {
+                isInCaptionBarMode = false
                 binding.rootContainer.setPadding(0, 0, 0, 0)
                 binding.chromeContainer.setPadding(0, 0, 0, 0)
+                updateCaptionExclusionRects()
                 return@setOnApplyWindowInsetsListener windowInsets
             }
 
@@ -164,9 +169,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
 
             binding.rootContainer.setPadding(0, 0, 0, bottomInsets.bottom)
 
-            if (captionInsets.top > 0) {
+            val canDrawIntoCaptionBar =
+                captionInsets.top > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
+
+            if (canDrawIntoCaptionBar) {
                 // Samsung DeX / Desktop Windowing caption bar: place tab strip inside the top caption bar
                 // aligned alongside Minimize / Maximize / Close window controls.
+                isInCaptionBarMode = true
                 binding.chromeContainer.setPadding(0, 0, 0, 0)
 
                 val viewWidth = view.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
@@ -176,9 +185,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                 var rightReserve = cutoutInsets.right
                 for (rect in captionRects) {
                     if (rect.isEmpty) continue
-                    if (rect.centerX() < viewWidth / 2) {
+                    // Ignore malformed full-width/central caption rects that would squeeze the tab strip to 0 width
+                    if (rect.width() >= (viewWidth * 0.65f).toInt()) continue
+                    if (rect.left <= (viewWidth * 0.25f).toInt() && rect.right < viewWidth / 2) {
                         leftReserve = maxOf(leftReserve, rect.right)
-                    } else {
+                    } else if (rect.right >= (viewWidth * 0.75f).toInt() && rect.left > viewWidth / 2) {
                         rightReserve = maxOf(rightReserve, viewWidth - rect.left)
                     }
                 }
@@ -200,9 +211,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                     rightReserve + dpToPx(8),
                     0
                 )
+                binding.tabStripRow.post { updateCaptionExclusionRects() }
             } else {
-                // Standard phone / non-caption tablet mode: sit cleanly below the status bar
-                binding.chromeContainer.setPadding(0, maxOf(statusInsets.top, cutoutInsets.top), 0, 0)
+                // Standard phone / pre-API 35 mode: sit cleanly below caption/status bars
+                isInCaptionBarMode = false
+                val topInset = maxOf(captionInsets.top, statusInsets.top, cutoutInsets.top)
+                binding.chromeContainer.setPadding(0, topInset, 0, 0)
                 val stripParams = binding.tabStripRow.layoutParams
                 val defaultHeight = dpToPx(38)
                 if (stripParams.height != defaultHeight) {
@@ -215,9 +229,43 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                     cutoutInsets.right + dpToPx(8),
                     0
                 )
+                updateCaptionExclusionRects()
             }
 
             windowInsets
+        }
+    }
+
+    private fun updateCaptionExclusionRects() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (!isInCaptionBarMode || isFullscreen) {
+            ViewCompat.setSystemGestureExclusionRects(binding.tabStripRecycler, emptyList())
+            listOf(binding.btnNewTab, binding.btnNewPrivateTab, binding.btnNewWindow).forEach { btn ->
+                ViewCompat.setSystemGestureExclusionRects(btn, emptyList())
+            }
+            return
+        }
+
+        // Exclude interactive tabs and action buttons from Desktop Windowing / Samsung DeX caption drag
+        // capture so clicks reach the browser tabs while empty header space remains draggable.
+        val recycler = binding.tabStripRecycler
+        val tabRects = buildList {
+            for (i in 0 until recycler.childCount) {
+                val child = recycler.getChildAt(i) ?: continue
+                if (child.width > 0 && child.height > 0) {
+                    add(Rect(child.left, child.top, child.right, child.bottom))
+                }
+            }
+        }
+        ViewCompat.setSystemGestureExclusionRects(recycler, tabRects)
+
+        listOf(binding.btnNewTab, binding.btnNewPrivateTab, binding.btnNewWindow).forEach { btn ->
+            val rects = if (btn.width > 0 && btn.height > 0) {
+                listOf(Rect(0, 0, btn.width, btn.height))
+            } else {
+                emptyList()
+            }
+            ViewCompat.setSystemGestureExclusionRects(btn, rects)
         }
     }
 
@@ -274,6 +322,20 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
             layoutManager = LinearLayoutManager(this@BrowserActivity, LinearLayoutManager.HORIZONTAL, false)
             adapter = tabStripAdapter
             itemAnimator = null
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                updateCaptionExclusionRects()
+            }
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    updateCaptionExclusionRects()
+                }
+            })
+        }
+
+        listOf(binding.btnNewTab, binding.btnNewPrivateTab, binding.btnNewWindow).forEach { btn ->
+            btn.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                updateCaptionExclusionRects()
+            }
         }
 
         bookmarksBarAdapter = BookmarksBarAdapter { bookmark ->
@@ -448,7 +510,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                         Triple(tabs, activeId, Pair(adStatus, bookmarks))
                     }.collect { (tabs, activeId, extra) ->
                         val (adStatus, bookmarks) = extra
-                        tabStripAdapter.submitList(TabStripAdapter.fromTabs(tabs, activeId))
+                        tabStripAdapter.submitList(TabStripAdapter.fromTabs(tabs, activeId)) {
+                            binding.tabStripRecycler.post { updateCaptionExclusionRects() }
+                        }
                         bookmarksBarAdapter.submitList(bookmarks)
                         applyDexChromeLayout()
 

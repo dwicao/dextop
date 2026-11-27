@@ -6,9 +6,57 @@
 
   let shieldActive = true;
 
+  function parseEventDetail(ev) {
+    const raw = ev && ev.detail;
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      try {
+        return JSON.parse(raw);
+      } catch (e) {
+        return null;
+      }
+    }
+    if (typeof raw === "object") return raw;
+    return null;
+  }
+
+  function dispatchBridgeEvent(name, payload) {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(name, {
+          detail: JSON.stringify(payload)
+        })
+      );
+    } catch (e) {}
+  }
+
+  const sbState = {
+    enabled: true,
+    videoId: "",
+    confirmedVideoId: "",
+    lastFetchAt: 0,
+    fetchAttempts: 0,
+    segments: [],
+    skippedUuids: new Set(),
+    toastTimeout: null
+  };
+
   window.addEventListener("dextop-adshield-state", (ev) => {
-    if (ev && ev.detail && typeof ev.detail.enabled === "boolean") {
-      shieldActive = ev.detail.enabled;
+    const detail = parseEventDetail(ev);
+    if (!detail) return;
+    if (typeof detail.enabled === "boolean") {
+      shieldActive = detail.enabled;
+    }
+    if (typeof detail.sponsorBlockEnabled === "boolean") {
+      sbState.enabled = detail.sponsorBlockEnabled;
+      if (!sbState.enabled) {
+        sbState.segments = [];
+        clearSponsorBarMarkers();
+      }
+    }
+    if (shieldActive && sbState.enabled && sbState.videoId && sbState.confirmedVideoId !== sbState.videoId) {
+      sbState.fetchAttempts = 0;
+      requestSponsorBlockSegments(true);
     }
   });
 
@@ -36,13 +84,9 @@
   ]);
 
   function reportBlocked(label) {
-    try {
-      window.dispatchEvent(
-        new CustomEvent("dextop-yt-ad-blocked", {
-          detail: { host: label || "youtube-ad-scriptlet" }
-        })
-      );
-    } catch (e) {}
+    dispatchBridgeEvent("dextop-yt-ad-blocked", {
+      host: label || "youtube-ad-scriptlet"
+    });
   }
 
   function pruneAds(node, depth = 0) {
@@ -193,32 +237,43 @@
   }
 
   // 5) SponsorBlock integration (auto-skip sponsor, selfpromo, interaction, intro, outro, music_offtopic)
-  const sbState = {
-    enabled: true,
-    videoId: "",
-    segments: [],
-    skippedUuids: new Set(),
-    toastTimeout: null
-  };
+  function getActivePlayerAndVideo() {
+    const player =
+      document.querySelector("#movie_player") ||
+      document.querySelector(".html5-video-player");
+    const video =
+      (player && player.querySelector("video.html5-main-video")) ||
+      (player && player.querySelector("video")) ||
+      document.querySelector("video.html5-main-video") ||
+      document.querySelector("video");
+    return { player, video };
+  }
 
-  window.addEventListener("dextop-adshield-state", (ev) => {
-    if (ev && ev.detail && typeof ev.detail.sponsorBlockEnabled === "boolean") {
-      sbState.enabled = ev.detail.sponsorBlockEnabled;
-      if (!sbState.enabled) {
-        sbState.segments = [];
-        clearSponsorBarMarkers();
-      }
-    }
-  });
+  function requestSponsorBlockSegments(force) {
+    if (!shieldActive || !sbState.enabled || !sbState.videoId) return;
+    if (!force && sbState.confirmedVideoId === sbState.videoId) return;
+    const now = Date.now();
+    if (!force && sbState.fetchAttempts > 0 && now - sbState.lastFetchAt < 1200) return;
+    if (!force && sbState.fetchAttempts >= 6) return;
+    sbState.lastFetchAt = now;
+    sbState.fetchAttempts += 1;
+    dispatchBridgeEvent("dextop-sb-fetch", { videoId: sbState.videoId });
+  }
 
   window.addEventListener("dextop-sb-segments", (ev) => {
-    const detail = ev && ev.detail;
+    const detail = parseEventDetail(ev);
     if (!detail || !detail.videoId) return;
+    const currentUrlVid = extractYoutubeVideoId(window.location.href);
+    if (!sbState.videoId && currentUrlVid === detail.videoId) {
+      sbState.videoId = currentUrlVid;
+    }
     if (detail.videoId !== sbState.videoId) return;
+    sbState.confirmedVideoId = detail.videoId;
     sbState.enabled = detail.enabled !== false;
     sbState.segments = Array.isArray(detail.segments) ? detail.segments : [];
     sbState.skippedUuids.clear();
     renderSponsorBarMarkers();
+    sweepSponsorBlockPlayback();
   });
 
   function extractYoutubeVideoId(rawUrl) {
@@ -268,14 +323,17 @@
   }
 
   function showSponsorToast(text) {
-    const player = document.querySelector(".html5-video-player") || document.body;
-    if (!player) return;
+    const player =
+      document.querySelector("#movie_player") ||
+      document.querySelector(".html5-video-player");
+    const container = player || document.body || document.documentElement;
+    if (!container) return;
     let pill = document.getElementById("dextop-sb-toast");
     if (!pill) {
       pill = document.createElement("div");
       pill.id = "dextop-sb-toast";
       pill.style.cssText = [
-        "position:absolute",
+        player ? "position:absolute" : "position:fixed",
         "top:14px",
         "right:14px",
         "z-index:2147483647",
@@ -291,7 +349,10 @@
         "box-shadow:0 4px 12px rgba(0,0,0,0.35)",
         "transition:opacity 0.25s ease"
       ].join(";");
-      player.appendChild(pill);
+      container.appendChild(pill);
+    } else if (pill.parentNode !== container) {
+      pill.style.position = player ? "absolute" : "fixed";
+      container.appendChild(pill);
     }
     pill.textContent = text;
     pill.style.opacity = "1";
@@ -305,11 +366,18 @@
     document.querySelectorAll(".dextop-sb-marker").forEach((el) => el.remove());
   }
 
+  function getProgressBarElement() {
+    return (
+      document.querySelector(".ytp-progress-bar") ||
+      document.querySelector(".progress-bar-line")
+    );
+  }
+
   function renderSponsorBarMarkers() {
     clearSponsorBarMarkers();
     if (!shieldActive || !sbState.enabled || sbState.segments.length === 0) return;
-    const bar = document.querySelector(".ytp-progress-bar");
-    const video = document.querySelector("video.html5-main-video") || document.querySelector("video");
+    const bar = getProgressBarElement();
+    const { video } = getActivePlayerAndVideo();
     if (!bar || !video || !Number.isFinite(video.duration) || video.duration <= 0) return;
 
     const dur = video.duration;
@@ -343,6 +411,9 @@
     if (!vid) {
       if (sbState.videoId) {
         sbState.videoId = "";
+        sbState.confirmedVideoId = "";
+        sbState.lastFetchAt = 0;
+        sbState.fetchAttempts = 0;
         sbState.segments = [];
         sbState.skippedUuids.clear();
         clearSponsorBarMarkers();
@@ -351,28 +422,33 @@
     }
     if (vid !== sbState.videoId) {
       sbState.videoId = vid;
+      sbState.confirmedVideoId = "";
+      sbState.lastFetchAt = 0;
+      sbState.fetchAttempts = 0;
       sbState.segments = [];
       sbState.skippedUuids.clear();
       clearSponsorBarMarkers();
-      if (shieldActive && sbState.enabled) {
-        window.dispatchEvent(new CustomEvent("dextop-sb-fetch", { detail: { videoId: vid } }));
-      }
+      requestSponsorBlockSegments(true);
     }
   }
 
   function sweepSponsorBlockPlayback() {
     checkSponsorBlockVideoChange();
-    if (!shieldActive || !sbState.enabled || sbState.segments.length === 0) return;
+    if (!shieldActive || !sbState.enabled || !sbState.videoId) return;
 
-    const player = document.querySelector(".html5-video-player");
+    if (sbState.confirmedVideoId !== sbState.videoId) {
+      requestSponsorBlockSegments(false);
+    }
+    if (sbState.segments.length === 0) return;
+
+    const { player, video } = getActivePlayerAndVideo();
     if (player && (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting"))) {
       return;
     }
 
-    const video = document.querySelector("video.html5-main-video") || document.querySelector("video");
     if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
 
-    if (!document.querySelector(".dextop-sb-marker") && document.querySelector(".ytp-progress-bar")) {
+    if (!document.querySelector(".dextop-sb-marker") && getProgressBarElement()) {
       renderSponsorBarMarkers();
     }
 
@@ -387,7 +463,9 @@
       if (now >= start && now < end - 0.35 && !sbState.skippedUuids.has(uuid)) {
         sbState.skippedUuids.add(uuid);
         const target = Math.min(end, Math.max(0, video.duration - 0.05));
-        video.currentTime = target;
+        if (Math.abs(video.currentTime - target) > 0.25) {
+          video.currentTime = target;
+        }
         showSponsorToast(
           `AdShield • Skipped ${sbCategoryLabel(seg.category)} (${formatSbTime(start)} → ${formatSbTime(end)})`
         );

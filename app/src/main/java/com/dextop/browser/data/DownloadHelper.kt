@@ -19,15 +19,15 @@ object DownloadHelper {
             return null
         }
 
-        val contentDisposition = response.headers["content-disposition"]
-        val contentType = response.headers["content-type"] ?: "application/octet-stream"
+        val contentDisposition = headerIgnoreCase(response.headers, "content-disposition")
+        val contentType = headerIgnoreCase(response.headers, "content-type") ?: "application/octet-stream"
         val filename = URLUtil.guessFileName(uriString, contentDisposition, contentType)
             .ifBlank { "download.bin" }
 
         val headers = buildMap {
-            response.headers["cookie"]?.let { put("Cookie", it) }
-            response.headers["user-agent"]?.let { put("User-Agent", it) }
-            response.headers["referer"]?.let { put("Referer", it) }
+            headerIgnoreCase(response.headers, "cookie")?.let { put("Cookie", it) }
+            headerIgnoreCase(response.headers, "user-agent")?.let { put("User-Agent", it) }
+            headerIgnoreCase(response.headers, "referer")?.let { put("Referer", it) }
         }
 
         val app = context.applicationContext as? DextopApp ?: return null
@@ -61,4 +61,7 @@ object DownloadHelper {
             onComplete = onComplete
         )
     }
+
+    private fun headerIgnoreCase(headers: Map<String, String>, target: String): String? =
+        headers.entries.firstOrNull { it.key.equals(target, ignoreCase = true) }?.value
 }

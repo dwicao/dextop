@@ -261,10 +261,11 @@ class MultiConnectionDownloader(
 
         fun publishProgress(force: Boolean = false) {
             val now = System.currentTimeMillis()
-            if (!force && now - lastEmitTime.get() < UI_UPDATE_INTERVAL_MS) return
-            if (!force && !lastEmitTime.compareAndSet(lastEmitTime.get(), now)) {
-                lastEmitTime.set(now)
-            } else {
+            val prev = lastEmitTime.get()
+            if (!force && (now - prev < UI_UPDATE_INTERVAL_MS || !lastEmitTime.compareAndSet(prev, now))) {
+                return
+            }
+            if (force) {
                 lastEmitTime.set(now)
             }
 
