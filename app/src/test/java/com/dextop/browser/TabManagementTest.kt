@@ -166,4 +166,29 @@ class TabManagementTest {
             )
         )
     }
+
+    @Test
+    fun shouldAutoSyncTab_neverOverwritesManualDesktopOverride() {
+        org.junit.Assert.assertFalse(
+            TabManager.shouldAutoSyncTab(
+                hasManualOverride = true,
+                tabDesktopMode = true,
+                targetDesktopMode = false
+            )
+        )
+        org.junit.Assert.assertTrue(
+            TabManager.shouldAutoSyncTab(
+                hasManualOverride = false,
+                tabDesktopMode = true,
+                targetDesktopMode = false
+            )
+        )
+        org.junit.Assert.assertFalse(
+            TabManager.shouldAutoSyncTab(
+                hasManualOverride = false,
+                tabDesktopMode = true,
+                targetDesktopMode = true
+            )
+        )
+    }
 }

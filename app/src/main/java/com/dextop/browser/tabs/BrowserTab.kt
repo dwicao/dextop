@@ -16,6 +16,7 @@ data class BrowserTab(
     val session: GeckoSession,
     val isPrivate: Boolean = false,
     val isDesktopMode: Boolean = true,
+    val hasManualDesktopOverride: Boolean = false,
     val isPinned: Boolean = false,
     val title: String = if (isPrivate) "Private Tab" else "New Tab",
     val url: String = "",

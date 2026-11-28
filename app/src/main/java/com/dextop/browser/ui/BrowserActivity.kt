@@ -234,7 +234,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         tabManager.openNewTab(
             initialUrl = url,
             isPrivate = false,
-            desktopMode = dexState.effectiveDesktopUserAgent,
+            desktopMode = defaultDesktopMode(),
             select = true
         )
     }
@@ -560,12 +560,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         setupOmniboxSuggestions()
 
         binding.btnDesktopToggle.setOnClickListener {
-            val enabled = tabManager.toggleDesktopModeForActiveTab() ?: return@setOnClickListener
-            Toast.makeText(
-                this,
-                if (enabled) "Desktop site enabled" else "Mobile site enabled",
-                Toast.LENGTH_SHORT
-            ).show()
+            toggleDesktopModeFromUi()
         }
 
         binding.btnAdShield.setOnClickListener { showAdShieldDialog() }
@@ -794,7 +789,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 tabManager.openNewTab(
                     initialUrl = app.repository.homeUrl,
                     isPrivate = false,
-                    desktopMode = dexState.effectiveDesktopUserAgent
+                    desktopMode = defaultDesktopMode()
                 )
                 focusOmnibox()
             }
@@ -802,7 +797,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 tabManager.openNewTab(
                     initialUrl = app.repository.homeUrl,
                     isPrivate = true,
-                    desktopMode = dexState.effectiveDesktopUserAgent
+                    desktopMode = defaultDesktopMode()
                 )
                 focusOmnibox()
             }
@@ -1082,7 +1077,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 R.id.action_desktop_site -> {
-                    tabManager.toggleDesktopModeForActiveTab()
+                    toggleDesktopModeFromUi()
                     true
                 }
                 R.id.action_find_in_page -> handleShortcut(BrowserShortcut.FIND_IN_PAGE)
@@ -2006,12 +2001,28 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .setSingleChoiceItems(options, currentIdx) { dialog, which ->
                 app.repository.desktopModePreference = DesktopModePreference.entries[which]
                 refreshDexEnvironment()
-                tabManager.syncDesktopModeForAutoDex(dexState.effectiveDesktopUserAgent)
+                tabManager.applyPreferenceDesktopModeToAllTabs(dexState.effectiveDesktopUserAgent)
                 tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                 dialog.dismiss()
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun toggleDesktopModeFromUi() {
+        val enabled = tabManager.toggleDesktopModeForActiveTab() ?: return
+        if (enabled &&
+            app.repository.desktopModePreference == DesktopModePreference.AUTO_DEX &&
+            !dexState.effectiveDesktopUserAgent
+        ) {
+            app.repository.desktopModePreference = DesktopModePreference.ALWAYS_DESKTOP
+            refreshDexEnvironment()
+        }
+        Toast.makeText(
+            this,
+            if (enabled) "Desktop site enabled" else "Mobile site enabled",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun showSearchEngineDialog() {
@@ -2852,7 +2863,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     override fun captureViewportBitmap(): GeckoResult<Bitmap>? = binding.geckoView.capturePixels()
 
-    override fun defaultDesktopMode(): Boolean = dexState.effectiveDesktopUserAgent
+    override fun defaultDesktopMode(): Boolean = when (app.repository.desktopModePreference) {
+        DesktopModePreference.ALWAYS_DESKTOP -> true
+        DesktopModePreference.MOBILE -> false
+        DesktopModePreference.AUTO_DEX ->
+            tabManager.activeTab()?.isDesktopMode ?: dexState.effectiveDesktopUserAgent
+    }
 
     private fun showMcpServerDialog() {
         val mcpBinding = DialogMcpBinding.inflate(layoutInflater)

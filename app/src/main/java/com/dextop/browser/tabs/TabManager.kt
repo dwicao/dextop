@@ -153,12 +153,18 @@ class TabManager(
             val parsedState = record.sessionStateJson?.let { raw ->
                 runCatching { GeckoSession.SessionState.fromString(raw) }.getOrNull()
             }
-            val session = createConfiguredSession(isPrivate = false, desktopMode = record.isDesktopMode)
+            val effectiveDesktop = if (repository.desktopModePreference == com.dextop.browser.dex.DesktopModePreference.ALWAYS_DESKTOP) {
+                true
+            } else {
+                record.isDesktopMode
+            }
+            val session = createConfiguredSession(isPrivate = false, desktopMode = effectiveDesktop)
             val fallbackTitle = UrlResolver.displayHost(record.url).ifBlank { "Restored Tab" }
             val tab = BrowserTab(
                 session = session,
                 isPrivate = false,
-                isDesktopMode = record.isDesktopMode,
+                isDesktopMode = effectiveDesktop,
+                hasManualDesktopOverride = effectiveDesktop && repository.desktopModePreference == com.dextop.browser.dex.DesktopModePreference.AUTO_DEX,
                 isPinned = record.isPinned,
                 title = record.title.ifBlank { fallbackTitle },
                 url = record.url,
@@ -430,6 +436,12 @@ class TabManager(
         @Volatile
         private var hasSyncedIdentityOnce = false
 
+        fun shouldAutoSyncTab(
+            hasManualOverride: Boolean,
+            tabDesktopMode: Boolean,
+            targetDesktopMode: Boolean
+        ): Boolean = !hasManualOverride && tabDesktopMode != targetDesktopMode
+
         fun resolveDesktopViewportMode(desktopMode: Boolean, screenWidthDp: Int): Int {
             if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             // Use native 1:1 CSS pixels only when window is already wide enough for desktop breakpoints (>= 1024dp);
@@ -592,7 +604,7 @@ class TabManager(
         val next = !tab.isDesktopMode
         adblockManager.syncNativeFingerprintPrefs(next)
         applyDesktopSettings(tab.session, next)
-        updateTab(tab.id) { it.copy(isDesktopMode = next) }
+        updateTab(tab.id) { it.copy(isDesktopMode = next, hasManualDesktopOverride = true) }
         val currentUrl = tab.url
         val rewritten = if (next) DesktopUrlRewriter.rewriteToDesktopIfNeeded(currentUrl) else currentUrl
         if (rewritten != currentUrl) {
@@ -604,12 +616,22 @@ class TabManager(
     }
 
     fun syncDesktopModeForAutoDex(desktopMode: Boolean) {
-        adblockManager.syncNativeFingerprintPrefs(desktopMode)
+        val activeTab = activeTab()
+        val activeTarget = if (activeTab?.hasManualDesktopOverride == true) activeTab.isDesktopMode else desktopMode
+        adblockManager.syncNativeFingerprintPrefs(activeTarget)
         _tabs.value.forEach { tab ->
-            if (tab.isDesktopMode != desktopMode) {
+            if (shouldAutoSyncTab(tab.hasManualDesktopOverride, tab.isDesktopMode, desktopMode)) {
                 applyDesktopSettings(tab.session, desktopMode)
                 updateTab(tab.id) { it.copy(isDesktopMode = desktopMode) }
             }
+        }
+    }
+
+    fun applyPreferenceDesktopModeToAllTabs(desktopMode: Boolean) {
+        adblockManager.syncNativeFingerprintPrefs(desktopMode)
+        _tabs.value.forEach { tab ->
+            applyDesktopSettings(tab.session, desktopMode)
+            updateTab(tab.id) { it.copy(isDesktopMode = desktopMode, hasManualDesktopOverride = false) }
         }
     }
 
