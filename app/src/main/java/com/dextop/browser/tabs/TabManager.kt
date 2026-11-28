@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import com.dextop.browser.BuildConfig
 import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.adblock.FingerprintProfileEngine
+import com.dextop.browser.adblock.IdentityProfilePreset
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.SavedSessionSnapshot
@@ -108,7 +110,7 @@ class TabManager(
         _activeTabId.value = tabId
         val nextTab = _tabs.value.firstOrNull { it.id == tabId }
         if (nextTab != null) {
-            syncNativeIdentityPrefs(nextTab.isDesktopMode, adblockManager.status.value.stealthModeEnabled)
+            adblockManager.syncNativeFingerprintPrefs(nextTab.isDesktopMode)
         }
         syncActiveTabForExtensions()
         schedulePersistOpenTabs()
@@ -174,7 +176,7 @@ class TabManager(
         if (restored.isEmpty()) return false
         val ordered = restored.filter { it.isPinned } + restored.filterNot { it.isPinned }
         val activeRestored = restored[snapshot.activeIndex.coerceIn(restored.indices)]
-        syncNativeIdentityPrefs(activeRestored.isDesktopMode, adblockManager.status.value.stealthModeEnabled)
+        adblockManager.syncNativeFingerprintPrefs(activeRestored.isDesktopMode)
         _tabs.value = ordered
         _activeTabId.value = activeRestored.id
         syncActiveTabForExtensions()
@@ -448,28 +450,21 @@ class TabManager(
             desktopMode: Boolean,
             stealthModeEnabled: Boolean,
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
-            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
+            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
+            identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
         ): DesktopIdentityProfile? {
-            if (!desktopMode) return null
-            if (!stealthModeEnabled) {
-                return DesktopIdentityProfile(
-                    userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
-                    appVersion = "5.0 (Windows)",
-                    platform = "Win32",
-                    oscpu = "Windows NT 10.0; Win64; x64"
-                )
-            }
-            val abi = primaryAbi.lowercase()
-            val archToken = when {
-                abi.startsWith("arm64") -> "Linux aarch64"
-                abi.startsWith("armeabi") -> "Linux armv7l"
-                else -> "Linux x86_64"
-            }
+            val resolved = FingerprintProfileEngine.resolveDesktopIdentity(
+                desktopMode = desktopMode,
+                stealthModeEnabled = stealthModeEnabled,
+                requestedPreset = identityPreset,
+                firefoxVersion = firefoxVersion,
+                primaryAbi = primaryAbi
+            ) ?: return null
             return DesktopIdentityProfile(
-                userAgent = "Mozilla/5.0 (X11; $archToken; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
-                appVersion = "5.0 (X11)",
-                platform = archToken,
-                oscpu = archToken
+                userAgent = resolved.userAgent,
+                appVersion = resolved.appVersion,
+                platform = resolved.platform,
+                oscpu = resolved.oscpu
             )
         }
 
@@ -477,12 +472,14 @@ class TabManager(
             desktopMode: Boolean,
             stealthModeEnabled: Boolean,
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
-            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
+            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
+            identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
         ): String? = resolveDesktopIdentityProfile(
             desktopMode = desktopMode,
             stealthModeEnabled = stealthModeEnabled,
             firefoxVersion = firefoxVersion,
-            primaryAbi = primaryAbi
+            primaryAbi = primaryAbi,
+            identityPreset = identityPreset
         )?.userAgent
 
         @OptIn(ExperimentalGeckoViewApi::class)
@@ -490,13 +487,15 @@ class TabManager(
             desktopMode: Boolean,
             stealthModeEnabled: Boolean,
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
-            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
+            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
+            identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
         ) {
             val profile = resolveDesktopIdentityProfile(
                 desktopMode = desktopMode,
                 stealthModeEnabled = stealthModeEnabled,
                 firefoxVersion = firefoxVersion,
-                primaryAbi = primaryAbi
+                primaryAbi = primaryAbi,
+                identityPreset = identityPreset
             )
             if (hasSyncedIdentityOnce && lastSyncedIdentityProfile == profile) {
                 return
@@ -591,7 +590,7 @@ class TabManager(
     fun toggleDesktopModeForActiveTab(): Boolean? {
         val tab = activeTab() ?: return null
         val next = !tab.isDesktopMode
-        syncNativeIdentityPrefs(next, adblockManager.status.value.stealthModeEnabled)
+        adblockManager.syncNativeFingerprintPrefs(next)
         applyDesktopSettings(tab.session, next)
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
         val currentUrl = tab.url
@@ -605,7 +604,7 @@ class TabManager(
     }
 
     fun syncDesktopModeForAutoDex(desktopMode: Boolean) {
-        syncNativeIdentityPrefs(desktopMode, adblockManager.status.value.stealthModeEnabled)
+        adblockManager.syncNativeFingerprintPrefs(desktopMode)
         _tabs.value.forEach { tab ->
             if (tab.isDesktopMode != desktopMode) {
                 applyDesktopSettings(tab.session, desktopMode)
@@ -616,7 +615,7 @@ class TabManager(
 
     fun refreshDesktopSettingsForAllTabs() {
         val activeDesktop = activeTab()?.isDesktopMode ?: true
-        syncNativeIdentityPrefs(activeDesktop, adblockManager.status.value.stealthModeEnabled)
+        adblockManager.syncNativeFingerprintPrefs(activeDesktop)
         _tabs.value.forEach { tab ->
             applyDesktopSettings(tab.session, tab.isDesktopMode)
         }
@@ -682,10 +681,10 @@ class TabManager(
         isPrivate: Boolean,
         desktopMode: Boolean
     ): GeckoSession {
-        val stealth = adblockManager.status.value.stealthModeEnabled
+        val snap = adblockManager.status.value
         val builder = GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
-            .useTrackingProtection(adblockManager.status.value.globalEnabled)
+            .useTrackingProtection(snap.globalEnabled)
             .userAgentMode(
                 if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -694,18 +693,26 @@ class TabManager(
             .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
             .allowJavascript(true)
             .suspendMediaWhenInactive(false)
-        resolveDesktopUserAgentOverride(desktopMode, stealth)?.let { ua ->
+        resolveDesktopUserAgentOverride(
+            desktopMode = desktopMode,
+            stealthModeEnabled = snap.stealthModeEnabled,
+            identityPreset = snap.identityPreset
+        )?.let { ua ->
             builder.userAgentOverride(ua)
         }
         return GeckoSession(builder.build())
     }
 
     private fun applyDesktopSettings(session: GeckoSession, desktopMode: Boolean) {
-        val stealth = adblockManager.status.value.stealthModeEnabled
+        val snap = adblockManager.status.value
         session.settings.userAgentMode =
             if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
             else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-        session.settings.userAgentOverride = resolveDesktopUserAgentOverride(desktopMode, stealth)
+        session.settings.userAgentOverride = resolveDesktopUserAgentOverride(
+            desktopMode = desktopMode,
+            stealthModeEnabled = snap.stealthModeEnabled,
+            identityPreset = snap.identityPreset
+        )
         session.settings.viewportMode = resolveViewportMode(desktopMode)
     }
 

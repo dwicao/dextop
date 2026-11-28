@@ -1,107 +1,63 @@
 (function () {
-  // Desktop capability helper in MAIN world before page scripts run.
-  // - In True Stealth Mode (native Gecko C++ X11/Linux desktop UA), JS prototypes stay untouched;
-  //   only <meta name="viewport"> initial-scale stabilization runs.
-  // - In Desktop Compatibility Mode (stealthMode=false, Windows UA set synchronously via GeckoSessionSettings),
-  //   restores Win32/oscpu, maxTouchPoints=0, 1920x1080 screen, and fine-pointer matchMedia.
+  // Desktop viewport initial-scale stabilizer + compatibility fallback.
+  // Primary fingerprint & privacy protections run natively in Gecko C++ and, when
+  // deterministic noise / compat mode is enabled, synchronously via dynamic MAIN contentScript.
   try {
+    const SHIELD_SYM = Symbol.for("dextop.shield.v1");
     const origUa = (navigator && navigator.userAgent) || "";
     const isDesktopUa =
       origUa.length > 0 && !/Android|Mobile|iPhone|iPad|iPod/i.test(origUa);
-    if (!isDesktopUa) {
-      return;
-    }
 
-    let compatApplied = false;
-    function applyDesktopCompatibilitySpoofs() {
-      if (compatApplied) return;
-      compatApplied = true;
-
-      // appVersion, platform, and oscpu are aligned natively in C++ via GeckoPreferenceController;
-      // Compatibility Mode only patches maxTouchPoints, screen geometry, and matchMedia pointer queries.
-      const navProto = Object.getPrototypeOf(navigator);
-      const defineNavProp = (prop, getter) => {
+    if (isDesktopUa) {
+      let compatApplied = false;
+      const applyFallbackDesktopCompat = () => {
+        if (compatApplied || window[SHIELD_SYM]) return;
+        compatApplied = true;
+        const navProto = Object.getPrototypeOf(navigator);
         try {
-          Object.defineProperty(navProto, prop, {
+          Object.defineProperty(navProto, "maxTouchPoints", {
             configurable: true,
             enumerable: true,
-            get: getter
+            get: () => 0
           });
-        } catch (e) {
-          try {
-            Object.defineProperty(navigator, prop, {
-              configurable: true,
-              enumerable: true,
-              get: getter
-            });
-          } catch (ignored) {}
+        } catch (e) {}
+
+        const rawW = Number(window.screen && window.screen.width) || 0;
+        const rawH = Number(window.screen && window.screen.height) || 0;
+        if (rawW < 1280 || rawW < rawH) {
+          const targetW = Math.max(rawW, 1920);
+          const targetH = Math.max(rawH, 1080);
+          const screenProto = Object.getPrototypeOf(window.screen);
+          for (const [prop, val] of [
+            ["width", targetW],
+            ["availWidth", targetW],
+            ["height", targetH],
+            ["availHeight", targetH - 40]
+          ]) {
+            try {
+              Object.defineProperty(screenProto, prop, {
+                configurable: true,
+                enumerable: true,
+                get: () => val
+              });
+            } catch (e) {}
+          }
         }
       };
 
-      defineNavProp("maxTouchPoints", () => 0);
-
-      const rawW = Number(window.screen && window.screen.width) || 0;
-      const rawH = Number(window.screen && window.screen.height) || 0;
-      if (rawW < 1280 || rawW < rawH) {
-        const targetW = Math.max(rawW, 1920);
-        const targetH = Math.max(rawH, 1080);
-        const screenProto = Object.getPrototypeOf(window.screen);
-        const defineScreenProp = (prop, val) => {
+      if (/Windows NT/i.test(origUa)) {
+        applyFallbackDesktopCompat();
+      } else {
+        window.addEventListener("dextop-privacy-state", (ev) => {
           try {
-            Object.defineProperty(screenProto, prop, {
-              configurable: true,
-              enumerable: true,
-              get: () => val
-            });
-          } catch (e) {}
-        };
-        defineScreenProp("width", targetW);
-        defineScreenProp("availWidth", targetW);
-        defineScreenProp("height", targetH);
-        defineScreenProp("availHeight", targetH - 40);
-      }
-
-      if (typeof window.matchMedia === "function") {
-        const origMatchMedia = window.matchMedia.bind(window);
-        const desktopTrueRe = /\(\s*(pointer|any-pointer)\s*:\s*fine\s*\)|\(\s*(hover|any-hover)\s*:\s*hover\s*\)/i;
-        const desktopFalseRe = /\(\s*(pointer|any-pointer)\s*:\s*coarse\s*\)|\(\s*(hover|any-hover)\s*:\s*none\s*\)/i;
-
-        window.matchMedia = function (query) {
-          const mql = origMatchMedia(query);
-          const q = String(query || "");
-          let forcedMatch = null;
-          if (desktopFalseRe.test(q)) {
-            forcedMatch = false;
-          } else if (desktopTrueRe.test(q)) {
-            forcedMatch = true;
-          }
-          if (forcedMatch === null) {
-            return mql;
-          }
-          return new Proxy(mql, {
-            get(target, prop) {
-              if (prop === "matches") return forcedMatch;
-              const value = Reflect.get(target, prop, target);
-              return typeof value === "function" ? value.bind(target) : value;
+            const raw = ev && ev.detail;
+            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+            if (parsed && parsed.stealthMode === false) {
+              applyFallbackDesktopCompat();
             }
-          });
-        };
+          } catch (e) {}
+        });
       }
-    }
-
-    // Synchronous detection via GeckoSessionSettings.userAgentOverride when Stealth Mode is off
-    if (/Windows NT/i.test(origUa)) {
-      applyDesktopCompatibilitySpoofs();
-    } else {
-      window.addEventListener("dextop-privacy-state", (ev) => {
-        try {
-          const raw = ev && ev.detail;
-          const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-          if (parsed && parsed.stealthMode === false) {
-            applyDesktopCompatibilitySpoofs();
-          }
-        } catch (e) {}
-      });
     }
 
     // Lock responsive sites that set width=device-width without initial-scale (e.g. GitHub) to 1.0 scale

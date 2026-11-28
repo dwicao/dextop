@@ -1,4 +1,4 @@
-/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS, DEXTOP_INDONESIAN_BLOCKED_DOMAINS, DEXTOP_INDONESIAN_URL_PATTERNS */
+/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS, DEXTOP_INDONESIAN_BLOCKED_DOMAINS, DEXTOP_INDONESIAN_URL_PATTERNS, DextopPrivacyBuilder */
 
 const state = {
   enabled: true,
@@ -8,8 +8,21 @@ const state = {
   blockYoutubeShorts: false,
   stealthMode: true,
   fingerprintingMode: "STANDARD",
+  identityPreset: "NATIVE_STEALTH_LINUX",
+  deterministicNoiseEnabled: false,
+  profileSeed: "",
+  desktopUserAgent: "",
+  screenPreset: "DEVICE_DEX",
+  screenWidth: 0,
+  screenHeight: 0,
+  screenDpr: 0,
+  hardwareConcurrency: 8,
+  maxTouchPoints: 0,
   preventLanguageFingerprinting: true,
+  localeOverride: "",
+  effectiveLocaleTag: "en-US",
   reducedAcceptLanguage: "en-US,en;q=0.9",
+  timezoneOverride: "",
   engineFirefoxVersion: "161.0",
   sponsorBlockCategories: [
     "sponsor",
@@ -23,10 +36,87 @@ const state = {
   customBlockedDomains: new Set()
 };
 
+let dynamicPrivacyScriptHandle = null;
+let dynamicPrivacySyncQueue = Promise.resolve();
+
+function buildDynamicShieldSnapshot() {
+  return {
+    enabled: state.enabled,
+    stealthMode: state.stealthMode,
+    fingerprintingMode: state.fingerprintingMode,
+    deterministicNoiseEnabled: state.deterministicNoiseEnabled,
+    profileSeed: state.profileSeed,
+    screenWidth: state.screenWidth,
+    screenHeight: state.screenHeight,
+    maxTouchPoints: state.maxTouchPoints,
+    hardwareConcurrency: state.hardwareConcurrency,
+    preventLanguageFingerprinting: state.preventLanguageFingerprinting,
+    effectiveLocaleTag: state.effectiveLocaleTag
+  };
+}
+
+function syncDynamicPrivacyScript() {
+  dynamicPrivacySyncQueue = dynamicPrivacySyncQueue.then(async () => {
+    try {
+      if (dynamicPrivacyScriptHandle) {
+        await dynamicPrivacyScriptHandle.unregister();
+        dynamicPrivacyScriptHandle = null;
+      }
+      if (
+        typeof browser !== "undefined" &&
+        browser.contentScripts &&
+        typeof browser.contentScripts.register === "function" &&
+        typeof DextopPrivacyBuilder !== "undefined"
+      ) {
+        const code = DextopPrivacyBuilder.buildDynamicPrivacyCode(buildDynamicShieldSnapshot());
+        if (code) {
+          dynamicPrivacyScriptHandle = await browser.contentScripts.register({
+            matches: ["<all_urls>"],
+            js: [{ code }],
+            runAt: "document_start",
+            world: "MAIN",
+            allFrames: true,
+            matchAboutBlank: true
+          });
+        }
+      }
+    } catch (e) {
+      // Non-fatal fallback if dynamic registration is unavailable
+    }
+  });
+}
+
+function persistCachedPrivacyState() {
+  try {
+    if (browser.storage && browser.storage.local) {
+      browser.storage.local.set({ dextop_privacy_cfg: buildDynamicShieldSnapshot() }).catch(() => {});
+    }
+  } catch (e) {}
+}
+
+(function hydrateCachedPrivacyState() {
+  try {
+    if (browser.storage && browser.storage.local) {
+      browser.storage.local
+        .get("dextop_privacy_cfg")
+        .then((res) => {
+          const cached = res && res.dextop_privacy_cfg;
+          if (!cached || typeof cached !== "object") return;
+          Object.assign(state, cached);
+          syncDynamicPrivacyScript();
+        })
+        .catch(() => {});
+    }
+  } catch (e) {}
+})();
+
 const sponsorBlockCache = new Map();
 const MAX_SB_CACHE = 100;
 
 function buildDesktopUaHeader(rawUaValue) {
+  if (state.desktopUserAgent) {
+    return state.desktopUserAgent;
+  }
   const m = String(rawUaValue || "").match(/Firefox\/(\d+(?:\.\d+)?)/i);
   const detected = m ? m[1] : "";
   const ver =
@@ -281,15 +371,56 @@ function connectNativeBridge() {
         if (typeof msg.fingerprintingMode === "string") {
           state.fingerprintingMode = msg.fingerprintingMode;
         }
+        if (typeof msg.identityPreset === "string") {
+          state.identityPreset = msg.identityPreset;
+        }
+        if (typeof msg.deterministicNoiseEnabled === "boolean") {
+          state.deterministicNoiseEnabled = msg.deterministicNoiseEnabled;
+        }
+        if (typeof msg.profileSeed === "string") {
+          state.profileSeed = msg.profileSeed;
+        }
+        if (typeof msg.desktopUserAgent === "string") {
+          state.desktopUserAgent = msg.desktopUserAgent;
+        }
+        if (typeof msg.screenPreset === "string") {
+          state.screenPreset = msg.screenPreset;
+        }
+        if (typeof msg.screenWidth === "number") {
+          state.screenWidth = msg.screenWidth;
+        }
+        if (typeof msg.screenHeight === "number") {
+          state.screenHeight = msg.screenHeight;
+        }
+        if (typeof msg.screenDpr === "number") {
+          state.screenDpr = msg.screenDpr;
+        }
+        if (typeof msg.hardwareConcurrency === "number") {
+          state.hardwareConcurrency = msg.hardwareConcurrency;
+        }
+        if (typeof msg.maxTouchPoints === "number") {
+          state.maxTouchPoints = msg.maxTouchPoints;
+        }
         if (typeof msg.preventLanguageFingerprinting === "boolean") {
           state.preventLanguageFingerprinting = msg.preventLanguageFingerprinting;
+        }
+        if (typeof msg.localeOverride === "string") {
+          state.localeOverride = msg.localeOverride;
+        }
+        if (typeof msg.effectiveLocaleTag === "string" && msg.effectiveLocaleTag) {
+          state.effectiveLocaleTag = msg.effectiveLocaleTag;
         }
         if (typeof msg.reducedAcceptLanguage === "string" && msg.reducedAcceptLanguage) {
           state.reducedAcceptLanguage = msg.reducedAcceptLanguage;
         }
+        if (typeof msg.timezoneOverride === "string") {
+          state.timezoneOverride = msg.timezoneOverride;
+        }
         if (typeof msg.engineFirefoxVersion === "string" && msg.engineFirefoxVersion) {
           state.engineFirefoxVersion = msg.engineFirefoxVersion;
         }
+        persistCachedPrivacyState();
+        syncDynamicPrivacyScript();
         if (Array.isArray(msg.sponsorBlockCategories) && msg.sponsorBlockCategories.length > 0) {
           state.sponsorBlockCategories = msg.sponsorBlockCategories.map((c) => String(c));
           sponsorBlockCache.clear();
@@ -528,7 +659,10 @@ function reduceAcceptLanguageValue(rawHeaderValue) {
   if (state.fingerprintingMode === "STRICT") {
     return "en-US,en;q=0.9";
   }
-  const source = rawHeaderValue || state.reducedAcceptLanguage || "en-US";
+  if (state.reducedAcceptLanguage) {
+    return state.reducedAcceptLanguage;
+  }
+  const source = rawHeaderValue || "en-US";
   const first = String(source).split(",")[0].split(";")[0].trim().replace(/_/g, "-");
   if (!first) return "en-US,en;q=0.9";
   const parts = first.split("-").filter(Boolean);
@@ -550,8 +684,9 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       reqHost;
     const reduceLang =
       state.enabled &&
-      state.preventLanguageFingerprinting &&
-      (!state.stealthMode || state.fingerprintingMode === "STRICT") &&
+      (state.preventLanguageFingerprinting ||
+        Boolean(state.localeOverride) ||
+        state.fingerprintingMode === "STRICT") &&
       !isPageAllowlisted(pageHost);
 
     const uaHeader = headers.find((h) => h.name && h.name.toLowerCase() === "user-agent");
@@ -593,7 +728,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         modified = true;
         continue;
       }
-      if (lower === "user-agent" && !state.stealthMode) {
+      if (lower === "user-agent" && state.desktopUserAgent) {
         const nextUa = buildDesktopUaHeader(h.value);
         if (nextUa !== h.value) modified = true;
         filtered.push({ name: h.name, value: nextUa });

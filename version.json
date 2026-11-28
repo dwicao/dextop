@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.19",
-  "versionCode": 20,
-  "tag": "v1.0.19",
+  "versionName": "1.0.20",
+  "versionCode": 21,
+  "tag": "v1.0.20",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.19/Dextop-v1.0.19-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.19/Dextop-v1.0.19-release.apk.sha256",
-  "releaseNotes": "Fix file downloads from cookie/token-protected hosts like gofile.io by streaming Gecko WebResponse.body directly, routing direct/resume downloads through GeckoWebExecutor with Referer & Private mode context, and rejecting HTML error pages.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.20/Dextop-v1.0.20-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.20/Dextop-v1.0.20-release.apk.sha256",
+  "releaseNotes": "Add 13-vector Fingerprint Suite & Identity Profile engine with native Gecko C++ OS/WebGL/NetInfo/WebRTC/CPU/Storage/Locale/Timezone alignment, synchronous MAIN-world deterministic per-profile noise mode, and AdShield UI controls.",
   "publishedAt": "2026-11-28"
 }

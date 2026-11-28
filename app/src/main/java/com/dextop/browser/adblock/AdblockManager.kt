@@ -2,6 +2,10 @@ package com.dextop.browser.adblock
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import com.dextop.browser.BuildConfig
 import com.dextop.browser.crash.CrashLogger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,17 +19,22 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.WebExtension
+import java.io.File
 import java.util.Locale
+import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 enum class FingerprintingMode(val label: String) {
-    OFF("Off"),
-    STANDARD("Standard (Recommended)"),
-    STRICT("Strict");
+    OFF("Off (Identity & Network Only)"),
+    STANDARD("Zero-Tamper Native (Recommended)"),
+    NATIVE_HARDENED("Engine RFP Shield (C++ Randomization)"),
+    STRICT("Strict Tor-Style RFP");
 
     companion object {
         fun fromStored(raw: String?): FingerprintingMode =
@@ -68,6 +77,17 @@ data class AdblockStatus(
     val fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
     val stealthModeEnabled: Boolean = true,
     val preventLanguageFingerprinting: Boolean = true,
+    val identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
+    val deterministicNoiseEnabled: Boolean = false,
+    val profileSeed: String = "",
+    val screenPreset: ScreenProfilePreset = ScreenProfilePreset.DEVICE_DEX,
+    val colorSchemeOverride: ColorSchemeOverride = ColorSchemeOverride.SYSTEM,
+    val webRtcPolicy: WebRtcPolicy = WebRtcPolicy.PUBLIC_INTERFACE_ONLY,
+    val timezoneOverride: String = "",
+    val localeOverride: String = "",
+    val spoofWebGlEnabled: Boolean = true,
+    val spoofDeviceSpecsEnabled: Boolean = true,
+    val blockSensorsAndBattery: Boolean = true,
     val secureDnsMode: SecureDnsMode = SecureDnsMode.AUTOMATIC,
     val secureDnsProvider: SecureDnsProvider = SecureDnsProvider.CLOUDFLARE,
     val customDohUri: String = "",
@@ -93,6 +113,24 @@ data class AdblockStatus(
         } else {
             secureDnsProvider.dohUri
         }
+
+    fun toShieldConfig(desktopMode: Boolean): FingerprintShieldConfig = FingerprintShieldConfig(
+        desktopMode = desktopMode,
+        stealthModeEnabled = stealthModeEnabled,
+        fingerprintingMode = fingerprintingMode,
+        identityPreset = identityPreset,
+        deterministicNoiseEnabled = deterministicNoiseEnabled,
+        profileSeed = profileSeed,
+        screenPreset = screenPreset,
+        colorSchemeOverride = colorSchemeOverride,
+        webRtcPolicy = webRtcPolicy,
+        timezoneOverride = timezoneOverride,
+        localeOverride = localeOverride,
+        preventLanguageFingerprinting = preventLanguageFingerprinting,
+        spoofWebGlEnabled = spoofWebGlEnabled,
+        spoofDeviceSpecsEnabled = spoofDeviceSpecsEnabled,
+        blockSensorsAndBattery = blockSensorsAndBattery
+    )
 }
 
 data class PageBlockStats(
@@ -123,6 +161,18 @@ class AdblockManager(context: Context) {
         private const val KEY_FINGERPRINTING_MODE = "fingerprinting_mode"
         private const val KEY_STEALTH_MODE = "stealth_mode_enabled"
         private const val KEY_PREVENT_LANG_FP = "prevent_lang_fp"
+        private const val KEY_IDENTITY_PRESET = "fp_identity_preset"
+        private const val KEY_DETERMINISTIC_NOISE = "fp_deterministic_noise"
+        private const val KEY_PROFILE_SEED = "fp_profile_seed"
+        private const val KEY_SCREEN_PRESET = "fp_screen_preset"
+        private const val KEY_COLOR_SCHEME_OVERRIDE = "fp_color_scheme_override"
+        private const val KEY_WEBRTC_POLICY = "fp_webrtc_policy"
+        private const val KEY_TIMEZONE_OVERRIDE = "fp_timezone_override"
+        private const val KEY_LOCALE_OVERRIDE = "fp_locale_override"
+        private const val KEY_SPOOF_WEBGL = "fp_spoof_webgl"
+        private const val KEY_SPOOF_DEVICE_SPECS = "fp_spoof_device_specs"
+        private const val KEY_BLOCK_SENSORS_BATTERY = "fp_block_sensors_battery"
+        private const val STARTUP_PROPS_FILE = "fingerprint_startup.properties"
         private const val KEY_SECURE_DNS_MODE = "secure_dns_mode"
         private const val KEY_SECURE_DNS_PROVIDER = "secure_dns_provider"
         private const val KEY_CUSTOM_DOH_URI = "custom_doh_uri"
@@ -145,7 +195,37 @@ class AdblockManager(context: Context) {
             "outro",
             "music_offtopic"
         )
+
+        data class StartupFingerprintEnv(
+            val timezoneOverride: String = "",
+            val localeOverride: String = ""
+        )
+
+        /**
+         * Fast process-safe reader invoked in DextopApp.onCreate() before Gecko child processes fork,
+         * allowing TZ & Locale to be exported to ICU/SpiderMonkey natively across main and :tab processes.
+         */
+        fun readStartupEnv(context: Context): StartupFingerprintEnv {
+            val file = File(context.applicationContext.filesDir, STARTUP_PROPS_FILE)
+            if (!file.exists()) return StartupFingerprintEnv()
+            return runCatching {
+                val props = Properties()
+                file.inputStream().use { props.load(it) }
+                StartupFingerprintEnv(
+                    timezoneOverride = FingerprintProfileEngine.normalizeTimezoneId(
+                        props.getProperty("timezoneOverride")
+                    ),
+                    localeOverride = FingerprintProfileEngine.normalizeLocaleTag(
+                        props.getProperty("localeOverride")
+                    )
+                )
+            }.getOrDefault(StartupFingerprintEnv())
+        }
     }
+
+    private val mainLooperHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var lastDesktopModeForSync: Boolean = true
 
     private val appContext: Context = context.applicationContext
 
@@ -219,6 +299,21 @@ class AdblockManager(context: Context) {
             }
         }.getOrDefault(emptyMap())
 
+        val storedSeed = prefs.getString(KEY_PROFILE_SEED, null)
+        val profileSeed = if (FingerprintProfileEngine.isValidSeed(storedSeed)) {
+            storedSeed!!
+        } else {
+            FingerprintProfileEngine.generateProfileSeed().also { generated ->
+                prefs.edit().putString(KEY_PROFILE_SEED, generated).apply()
+            }
+        }
+        val timezoneOverride = FingerprintProfileEngine.normalizeTimezoneId(
+            prefs.getString(KEY_TIMEZONE_OVERRIDE, "")
+        )
+        val localeOverride = FingerprintProfileEngine.normalizeLocaleTag(
+            prefs.getString(KEY_LOCALE_OVERRIDE, "")
+        )
+
         return AdblockStatus(
             globalEnabled = prefs.getBoolean(KEY_GLOBAL_ENABLED, true),
             cosmeticEnabled = prefs.getBoolean(KEY_COSMETIC_ENABLED, true),
@@ -229,6 +324,17 @@ class AdblockManager(context: Context) {
             fingerprintingMode = FingerprintingMode.fromStored(prefs.getString(KEY_FINGERPRINTING_MODE, null)),
             stealthModeEnabled = prefs.getBoolean(KEY_STEALTH_MODE, true),
             preventLanguageFingerprinting = prefs.getBoolean(KEY_PREVENT_LANG_FP, true),
+            identityPreset = IdentityProfilePreset.fromStored(prefs.getString(KEY_IDENTITY_PRESET, null)),
+            deterministicNoiseEnabled = prefs.getBoolean(KEY_DETERMINISTIC_NOISE, false),
+            profileSeed = profileSeed,
+            screenPreset = ScreenProfilePreset.fromStored(prefs.getString(KEY_SCREEN_PRESET, null)),
+            colorSchemeOverride = ColorSchemeOverride.fromStored(prefs.getString(KEY_COLOR_SCHEME_OVERRIDE, null)),
+            webRtcPolicy = WebRtcPolicy.fromStored(prefs.getString(KEY_WEBRTC_POLICY, null)),
+            timezoneOverride = timezoneOverride,
+            localeOverride = localeOverride,
+            spoofWebGlEnabled = prefs.getBoolean(KEY_SPOOF_WEBGL, true),
+            spoofDeviceSpecsEnabled = prefs.getBoolean(KEY_SPOOF_DEVICE_SPECS, true),
+            blockSensorsAndBattery = prefs.getBoolean(KEY_BLOCK_SENSORS_BATTERY, true),
             secureDnsMode = SecureDnsMode.fromStored(prefs.getString(KEY_SECURE_DNS_MODE, null)),
             secureDnsProvider = SecureDnsProvider.fromStored(prefs.getString(KEY_SECURE_DNS_PROVIDER, null)),
             customDohUri = prefs.getString(KEY_CUSTOM_DOH_URI, "") ?: "",
@@ -247,19 +353,22 @@ class AdblockManager(context: Context) {
         attachedRuntime = runtime
         val snap = _status.value
         val settings = runtime.settings
+        val rfpOverrides = FingerprintProfileEngine.buildRfpOverrides(snap.fingerprintingMode)
 
         when (snap.fingerprintingMode) {
             FingerprintingMode.OFF -> {
                 settings.setBaselineFingerprintingProtection(false)
+                settings.setBaselineFingerprintingProtectionOverrides("")
                 settings.setFingerprintingProtection(false)
                 settings.setFingerprintingProtectionPrivateBrowsing(false)
+                settings.setFingerprintingProtectionOverrides("")
                 settings.setFdlibmMathEnabled(false)
             }
             FingerprintingMode.STANDARD -> {
                 if (snap.stealthModeEnabled) {
                     // True Stealth Mode: rely on network-level ContentBlocking.AntiTracking.FINGERPRINTING
-                    // and keep all JS/DOM outputs (Canvas, ScreenAvailToResolution, MaxTouchPoints, Math)
-                    // 100% genuine in both normal and private tabs so anti-tamper checks never fire.
+                    // plus coherent native C++ identity/WebGL/NetInfo/WebRTC/Storage/Locale prefs so
+                    // anti-tamper checks see zero DOM/prototype anomalies.
                     settings.setBaselineFingerprintingProtection(false)
                     settings.setBaselineFingerprintingProtectionOverrides("")
                     settings.setFingerprintingProtection(false)
@@ -274,14 +383,43 @@ class AdblockManager(context: Context) {
                 }
                 settings.setFdlibmMathEnabled(false)
             }
-            FingerprintingMode.STRICT -> {
+            FingerprintingMode.NATIVE_HARDENED -> {
+                // C++ Engine RFP Shield: enables Gecko's native CanvasRandomization, AudioContext,
+                // WebGLRenderCapability/Info/VendorSanitize, WebGPULimits, DiskStorageLimit,
+                // MediaDevices, NetworkConnection, MaxTouchPointsCollapse, ScreenAvailToResolution,
+                // FontVisibilityLangPack, and ReduceTimerPrecision with zero JS prototype hooks.
                 settings.setBaselineFingerprintingProtection(true)
-                settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                settings.setBaselineFingerprintingProtectionOverrides(rfpOverrides)
                 settings.setFingerprintingProtection(true)
                 settings.setFingerprintingProtectionPrivateBrowsing(true)
-                settings.setFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                settings.setFingerprintingProtectionOverrides(rfpOverrides)
+                settings.setFdlibmMathEnabled(false)
+            }
+            FingerprintingMode.STRICT -> {
+                settings.setBaselineFingerprintingProtection(true)
+                settings.setBaselineFingerprintingProtectionOverrides(rfpOverrides)
+                settings.setFingerprintingProtection(true)
+                settings.setFingerprintingProtectionPrivateBrowsing(true)
+                settings.setFingerprintingProtectionOverrides(rfpOverrides)
                 settings.setFdlibmMathEnabled(true)
             }
+        }
+
+        val colorScheme = when (snap.colorSchemeOverride) {
+            ColorSchemeOverride.DARK -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+            ColorSchemeOverride.LIGHT -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+            ColorSchemeOverride.SYSTEM -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+        }
+        settings.setPreferredColorScheme(colorScheme)
+
+        val shieldConfig = snap.toShieldConfig(lastDesktopModeForSync)
+        val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldConfig)
+        if (snap.localeOverride.isNotBlank() || snap.fingerprintingMode == FingerprintingMode.STRICT) {
+            runCatching { settings.setLocales(arrayOf(effectiveLocale)) }
+        } else if (snap.preventLanguageFingerprinting) {
+            runCatching { settings.setLocales(arrayOf(effectiveLocale)) }
+        } else {
+            runCatching { settings.setLocales(null) }
         }
 
         val uri = snap.activeDohUri
@@ -291,6 +429,54 @@ class AdblockManager(context: Context) {
             settings.setDefaultRecursiveResolverUri(uri)
             settings.setTrustedRecursiveResolverUri(uri)
             settings.setTrustedRecursiveResolverMode(snap.secureDnsMode.trrMode)
+        }
+
+        syncNativeFingerprintPrefs(lastDesktopModeForSync)
+    }
+
+    @OptIn(ExperimentalGeckoViewApi::class)
+    fun syncNativeFingerprintPrefs(desktopMode: Boolean = lastDesktopModeForSync) {
+        lastDesktopModeForSync = desktopMode
+        val snap = _status.value
+        val config = snap.toShieldConfig(desktopMode)
+        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config)
+
+        val applyRunnable = Runnable {
+            runCatching {
+                val branch = GeckoPreferenceController.PREF_BRANCH_USER
+                val toSet = buildList<GeckoPreferenceController.SetGeckoPreference<*>> {
+                    for (spec in specs) {
+                        when (val v = spec.value) {
+                            null -> GeckoPreferenceController.clearGeckoUserPref(spec.name)
+                            is GeckoPrefValue.Str ->
+                                add(GeckoPreferenceController.SetGeckoPreference.setStringPref(spec.name, v.value, branch))
+                            is GeckoPrefValue.Bool ->
+                                add(GeckoPreferenceController.SetGeckoPreference.setBoolPref(spec.name, v.value, branch))
+                            is GeckoPrefValue.IntVal ->
+                                add(GeckoPreferenceController.SetGeckoPreference.setIntPref(spec.name, v.value, branch))
+                        }
+                    }
+                }
+                if (toSet.isNotEmpty()) {
+                    GeckoPreferenceController.setGeckoPrefs(toSet)
+                }
+            }
+        }
+        if (Looper.myLooper() != null) {
+            applyRunnable.run()
+        } else {
+            mainLooperHandler.post(applyRunnable)
+        }
+    }
+
+    private fun persistStartupEnv(timezone: String, locale: String) {
+        runCatching {
+            val file = File(appContext.filesDir, STARTUP_PROPS_FILE)
+            val props = Properties().apply {
+                setProperty("timezoneOverride", timezone)
+                setProperty("localeOverride", locale)
+            }
+            file.outputStream().use { props.store(it, "Dextop startup fingerprint env") }
         }
     }
 
@@ -588,7 +774,94 @@ class AdblockManager(context: Context) {
     fun setPreventLanguageFingerprinting(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PREVENT_LANG_FP, enabled).apply()
         _status.value = _status.value.copy(preventLanguageFingerprinting = enabled)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
+    }
+
+    fun setIdentityPreset(preset: IdentityProfilePreset) {
+        prefs.edit().putString(KEY_IDENTITY_PRESET, preset.name).apply()
+        _status.value = _status.value.copy(identityPreset = preset)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        pushConfigToExtension()
+    }
+
+    fun setDeterministicNoiseEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DETERMINISTIC_NOISE, enabled).apply()
+        _status.value = _status.value.copy(deterministicNoiseEnabled = enabled)
+        pushConfigToExtension()
+    }
+
+    fun regenerateProfileSeed(): String {
+        val nextSeed = FingerprintProfileEngine.generateProfileSeed()
+        prefs.edit().putString(KEY_PROFILE_SEED, nextSeed).apply()
+        _status.value = _status.value.copy(profileSeed = nextSeed)
+        pushConfigToExtension()
+        return nextSeed
+    }
+
+    fun setScreenPreset(preset: ScreenProfilePreset) {
+        prefs.edit().putString(KEY_SCREEN_PRESET, preset.name).apply()
+        _status.value = _status.value.copy(screenPreset = preset)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        pushConfigToExtension()
+    }
+
+    fun setColorSchemeOverride(override: ColorSchemeOverride) {
+        prefs.edit().putString(KEY_COLOR_SCHEME_OVERRIDE, override.name).apply()
+        _status.value = _status.value.copy(colorSchemeOverride = override)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        pushConfigToExtension()
+    }
+
+    fun setWebRtcPolicy(policy: WebRtcPolicy) {
+        prefs.edit().putString(KEY_WEBRTC_POLICY, policy.name).apply()
+        _status.value = _status.value.copy(webRtcPolicy = policy)
+        syncNativeFingerprintPrefs()
+    }
+
+    fun setTimezoneOverride(rawTz: String): Boolean {
+        val trimmed = rawTz.trim()
+        val normalized = if (trimmed.isEmpty()) "" else {
+            FingerprintProfileEngine.normalizeTimezoneId(trimmed).ifEmpty { return false }
+        }
+        prefs.edit().putString(KEY_TIMEZONE_OVERRIDE, normalized).apply()
+        _status.value = _status.value.copy(timezoneOverride = normalized)
+        persistStartupEnv(normalized, _status.value.localeOverride)
+        pushConfigToExtension()
+        return true
+    }
+
+    fun setLocaleOverride(rawLocale: String): Boolean {
+        val trimmed = rawLocale.trim()
+        val normalized = if (trimmed.isEmpty()) "" else {
+            FingerprintProfileEngine.normalizeLocaleTag(trimmed).ifEmpty { return false }
+        }
+        prefs.edit().putString(KEY_LOCALE_OVERRIDE, normalized).apply()
+        _status.value = _status.value.copy(localeOverride = normalized)
+        persistStartupEnv(_status.value.timezoneOverride, normalized)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        pushConfigToExtension()
+        return true
+    }
+
+    fun setSpoofWebGlEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SPOOF_WEBGL, enabled).apply()
+        _status.value = _status.value.copy(spoofWebGlEnabled = enabled)
+        syncNativeFingerprintPrefs()
+        pushConfigToExtension()
+    }
+
+    fun setSpoofDeviceSpecsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SPOOF_DEVICE_SPECS, enabled).apply()
+        _status.value = _status.value.copy(spoofDeviceSpecsEnabled = enabled)
+        syncNativeFingerprintPrefs()
+        pushConfigToExtension()
+    }
+
+    fun setBlockSensorsAndBattery(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_SENSORS_BATTERY, enabled).apply()
+        _status.value = _status.value.copy(blockSensorsAndBattery = enabled)
+        syncNativeFingerprintPrefs()
     }
 
     fun setSecureDns(mode: SecureDnsMode, provider: SecureDnsProvider, customUri: String = _status.value.customDohUri) {
@@ -644,7 +917,14 @@ class AdblockManager(context: Context) {
     private fun pushConfigToExtension() {
         val port = activePort ?: return
         val snap = _status.value
-        val primaryLocale = Locale.getDefault().toLanguageTag()
+        val shieldConfig = snap.toShieldConfig(lastDesktopModeForSync)
+        val identity = FingerprintProfileEngine.resolveDesktopIdentity(
+            desktopMode = lastDesktopModeForSync,
+            stealthModeEnabled = snap.stealthModeEnabled,
+            requestedPreset = snap.identityPreset
+        )
+        val reducedAcceptLang = FingerprintProfileEngine.resolveAcceptLanguageHeader(shieldConfig)
+        val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldConfig)
         val payload = JSONObject().apply {
             put("type", "config")
             put("enabled", snap.globalEnabled)
@@ -654,15 +934,22 @@ class AdblockManager(context: Context) {
             put("blockYoutubeShorts", snap.blockYoutubeShortsEnabled)
             put("fingerprintingMode", snap.fingerprintingMode.name)
             put("stealthMode", snap.stealthModeEnabled)
+            put("identityPreset", snap.identityPreset.name)
+            put("deterministicNoiseEnabled", snap.deterministicNoiseEnabled)
+            put("profileSeed", snap.profileSeed)
+            put("desktopUserAgent", identity?.userAgent.orEmpty())
+            put("screenPreset", snap.screenPreset.name)
+            put("screenWidth", snap.screenPreset.width)
+            put("screenHeight", snap.screenPreset.height)
+            put("screenDpr", snap.screenPreset.dpr.toDouble())
+            put("hardwareConcurrency", if (snap.fingerprintingMode == FingerprintingMode.STRICT) 2 else (identity?.hardwareConcurrency ?: 8))
+            put("maxTouchPoints", identity?.maxTouchPoints ?: 0)
             put("preventLanguageFingerprinting", snap.preventLanguageFingerprinting)
-            put(
-                "reducedAcceptLanguage",
-                AdblockRuleMatcher.buildReducedAcceptLanguage(
-                    primaryLocale,
-                    strictEnglishOnly = snap.fingerprintingMode == FingerprintingMode.STRICT
-                )
-            )
-            put("engineFirefoxVersion", com.dextop.browser.BuildConfig.FIREFOX_VERSION)
+            put("localeOverride", snap.localeOverride)
+            put("effectiveLocaleTag", effectiveLocale)
+            put("reducedAcceptLanguage", reducedAcceptLang)
+            put("timezoneOverride", snap.timezoneOverride)
+            put("engineFirefoxVersion", BuildConfig.FIREFOX_VERSION)
             put("sponsorBlockCategories", JSONArray(DEFAULT_SPONSORBLOCK_CATEGORIES))
             put("allowlistedHosts", JSONArray(snap.allowlistedHosts.toList()))
             put("customBlockedDomains", JSONArray(snap.customBlockedDomains.toList()))

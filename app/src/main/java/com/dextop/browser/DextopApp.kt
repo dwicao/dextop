@@ -1,7 +1,13 @@
 package com.dextop.browser
 
 import android.app.Application
+import android.os.Bundle
+import android.system.Os
 import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.adblock.ColorSchemeOverride
+import com.dextop.browser.adblock.FingerprintProfileEngine
+import com.dextop.browser.adblock.FingerprintingMode
+import com.dextop.browser.adblock.ScreenProfilePreset
 import com.dextop.browser.agent.GeminiMcpBridge
 import com.dextop.browser.agent.McpCallResponse
 import com.dextop.browser.agent.McpProtocol
@@ -17,6 +23,7 @@ import com.dextop.browser.tabs.TabManager
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
+import java.util.TimeZone
 
 class DextopApp : Application() {
 
@@ -47,6 +54,15 @@ class DextopApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
+
+        // Apply profile timezone before child (:tab / :isolatedTab) processes or Gecko ICU initialize.
+        val startupEnv = AdblockManager.readStartupEnv(this)
+        if (startupEnv.timezoneOverride.isNotBlank()) {
+            runCatching {
+                Os.setenv("TZ", startupEnv.timezoneOverride, true)
+                TimeZone.setDefault(TimeZone.getTimeZone(startupEnv.timezoneOverride))
+            }
+        }
 
         // GeckoView launches :tab, :isolatedTab, :gpu, :media, and :crashhelper services in separate processes.
         // Only the main browser process must initialize GeckoRuntime, repositories, and preferences.
@@ -88,19 +104,54 @@ class DextopApp : Application() {
             .emailTrackerBlockingPrivateMode(true)
             .build()
 
+        val initialDexState = DexEnvironment.inspect(
+            context = this,
+            config = resources.configuration,
+            preference = repository.desktopModePreference
+        )
+        val initialShieldConfig = status.toShieldConfig(initialDexState.effectiveDesktopUserAgent)
+        val effectiveTz = status.timezoneOverride.ifBlank { startupEnv.timezoneOverride }
+        val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(initialShieldConfig)
+        val colorScheme = when (status.colorSchemeOverride) {
+            ColorSchemeOverride.DARK -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+            ColorSchemeOverride.LIGHT -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+            ColorSchemeOverride.SYSTEM -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+        }
+
         val runtimeSettings = GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlockingSettings)
             .extensionsProcessEnabled(true)
             .extensionsWebAPIEnabled(true)
             .globalPrivacyControlEnabled(true)
+            .useMaxScreenDepth(false)
             .trustedRecursiveResolverMode(status.secureDnsMode.trrMode)
             .apply {
                 if (status.activeDohUri.isNotBlank()) {
                     defaultRecursiveResolverUri(status.activeDohUri)
                     trustedRecursiveResolverUri(status.activeDohUri)
                 }
+                if (effectiveTz.isNotBlank()) {
+                    extras(Bundle().apply {
+                        putString("env0", "TZ=$effectiveTz")
+                    })
+                }
+                if (status.localeOverride.isNotBlank() ||
+                    status.fingerprintingMode == FingerprintingMode.STRICT ||
+                    status.preventLanguageFingerprinting
+                ) {
+                    locales(arrayOf(effectiveLocale))
+                }
+                if (status.screenPreset != ScreenProfilePreset.DEVICE_DEX &&
+                    status.screenPreset.width > 0 &&
+                    status.screenPreset.height > 0
+                ) {
+                    screenSizeOverride(status.screenPreset.width, status.screenPreset.height)
+                    if (status.screenPreset.dpr > 0f) {
+                        displayDensityOverride(status.screenPreset.dpr)
+                    }
+                }
             }
-            .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
+            .preferredColorScheme(colorScheme)
             .webManifest(true)
             .automaticFontSizeAdjustment(false)
             .fontSizeFactor(1.0f)
@@ -118,14 +169,11 @@ class DextopApp : Application() {
             )
         }
         adblockManager.installAndAttach(geckoRuntime)
-        val initialDexState = DexEnvironment.inspect(
-            context = this,
-            config = resources.configuration,
-            preference = repository.desktopModePreference
-        )
+        adblockManager.syncNativeFingerprintPrefs(initialDexState.effectiveDesktopUserAgent)
         TabManager.syncNativeIdentityPrefs(
             desktopMode = initialDexState.effectiveDesktopUserAgent,
-            stealthModeEnabled = status.stealthModeEnabled
+            stealthModeEnabled = status.stealthModeEnabled,
+            identityPreset = status.identityPreset
         )
         extensionManager.attach(geckoRuntime)
 

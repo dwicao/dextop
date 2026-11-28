@@ -48,9 +48,14 @@ import com.dextop.browser.BuildConfig
 import com.dextop.browser.DextopApp
 import com.dextop.browser.R
 import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.adblock.ColorSchemeOverride
+import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
+import com.dextop.browser.adblock.IdentityProfilePreset
+import com.dextop.browser.adblock.ScreenProfilePreset
 import com.dextop.browser.adblock.SecureDnsMode
 import com.dextop.browser.adblock.SecureDnsProvider
+import com.dextop.browser.adblock.WebRtcPolicy
 import com.dextop.browser.agent.AgentAutoRunMode
 import com.dextop.browser.crash.CrashActivity
 import com.dextop.browser.crash.CrashLogger
@@ -70,6 +75,7 @@ import com.dextop.browser.databinding.DialogGeminiAgentBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
 import com.dextop.browser.databinding.DialogEngineUpdaterBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
+import com.dextop.browser.databinding.DialogFingerprintSuiteBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.databinding.DialogMcpBinding
 import com.dextop.browser.databinding.DialogNewTabPageBinding
@@ -1174,7 +1180,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             val latest = app.adblockManager.status.value
             val fpLabel = when (latest.fingerprintingMode) {
                 FingerprintingMode.OFF -> "Off"
-                FingerprintingMode.STANDARD -> "Standard"
+                FingerprintingMode.STANDARD -> "Zero-Tamper"
+                FingerprintingMode.NATIVE_HARDENED -> "C++ RFP"
                 FingerprintingMode.STRICT -> "Strict"
             }
             val dnsLabel = when (latest.secureDnsMode) {
@@ -1184,6 +1191,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             dialogBinding.btnFingerprintingMode.text = "Fingerprinting: $fpLabel"
             dialogBinding.btnSecureDns.text = "Secure DNS: $dnsLabel"
+            dialogBinding.btnFingerprintSuite.text =
+                "13-Vector Suite · ${latest.identityPreset.shortLabel}${if (latest.deterministicNoiseEnabled) " + Noise" else ""}"
         }
         refreshShieldActionLabels()
 
@@ -1275,12 +1284,242 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             .create()
 
+        dialogBinding.btnFingerprintSuite.setOnClickListener {
+            shieldDialog.dismiss()
+            showFingerprintSuiteDialog()
+        }
+
         dialogBinding.btnViewPrivacyStats.setOnClickListener {
             shieldDialog.dismiss()
             showPrivacyStatsDialog()
         }
 
         shieldDialog.show()
+    }
+
+    private fun showFingerprintSuiteDialog() {
+        val suiteBinding = DialogFingerprintSuiteBinding.inflate(layoutInflater)
+        var reloadNeeded = false
+
+        fun renderSuite() {
+            val s = app.adblockManager.status.value
+            val activeDesktop = tabManager.activeTab()?.isDesktopMode ?: true
+            val shieldCfg = s.toShieldConfig(activeDesktop)
+            val resolved = FingerprintProfileEngine.resolveDesktopIdentity(
+                desktopMode = activeDesktop,
+                stealthModeEnabled = s.stealthModeEnabled,
+                requestedPreset = s.identityPreset
+            )
+            val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldCfg)
+            val effectiveTz = if (s.fingerprintingMode == FingerprintingMode.STRICT) {
+                "UTC (RFP)"
+            } else {
+                s.timezoneOverride.ifBlank { "System Default" }
+            }
+
+            suiteBinding.btnFpIdentityPreset.text = "Identity Profile: ${s.identityPreset.label}"
+            suiteBinding.btnFpTierMode.text = "Protection Tier: ${s.fingerprintingMode.label}"
+            suiteBinding.switchDeterministicNoise.isChecked = s.deterministicNoiseEnabled
+            suiteBinding.tvProfileSeed.text = "Seed: ${s.profileSeed.take(12)}…"
+            suiteBinding.btnFpScreenPreset.text = "Screen: ${s.screenPreset.label}"
+            suiteBinding.btnFpColorScheme.text = "Theme: ${s.colorSchemeOverride.label}"
+            suiteBinding.btnFpLocale.text =
+                "Locale: ${s.localeOverride.ifBlank { "System ($effectiveLocale)" }}"
+            suiteBinding.btnFpTimezone.text = "TZ: $effectiveTz"
+            suiteBinding.btnFpWebRtcPolicy.text = "WebRTC: ${s.webRtcPolicy.label}"
+            suiteBinding.switchSpoofWebGl.isChecked = s.spoofWebGlEnabled
+            suiteBinding.switchSpoofDeviceSpecs.isChecked = s.spoofDeviceSpecsEnabled
+            suiteBinding.switchBlockSensorsBattery.isChecked = s.blockSensorsAndBattery
+
+            val noiseModeLabel = when {
+                s.deterministicNoiseEnabled -> "Deterministic Seeded (${s.profileSeed.take(8)})"
+                s.fingerprintingMode == FingerprintingMode.NATIVE_HARDENED -> "C++ Engine Randomization"
+                s.fingerprintingMode == FingerprintingMode.STRICT -> "C++ Strict RFP"
+                else -> "Zero-Tamper Genuine Native"
+            }
+
+            suiteBinding.tvFingerprintMatrix.text = buildString {
+                append("01 Identity: ${resolved?.platform ?: "Mobile"} · ${resolved?.oscpu ?: "Android"} (C++)\n")
+                append("02 Display: ${s.screenPreset.label} · 24-bit · ${s.colorSchemeOverride.label}\n")
+                append("03 WebGL/GPU: ${if (s.spoofWebGlEnabled && resolved?.webglVendor != null) resolved.webglVendor else "Native Hardware"}\n")
+                append("04 Canvas: $noiseModeLabel\n")
+                append("05 Audio DSP: $noiseModeLabel\n")
+                append("06 Specs/Quota: ${if (s.spoofDeviceSpecsEnabled) "${resolved?.hardwareConcurrency ?: 8} cores · 10 GiB quota (C++)" else "Device native"}\n")
+                append("07 Net/Media: NetInfo=${if (activeDesktop || s.blockSensorsAndBattery) "Off" else "On"} · WebRTC=${s.webRtcPolicy.name}\n")
+                append("08 Locale/TZ: $effectiveLocale · $effectiveTz\n")
+                append("09 Headers/CH: Firefox UA · No Sec-CH-UA · Referer=origin\n")
+                append("10 Text Metrics: ${if (s.deterministicNoiseEnabled) "Deterministic Seeded" else if (s.fingerprintingMode != FingerprintingMode.STANDARD && s.fingerprintingMode != FingerprintingMode.OFF) "C++ Font Visibility" else "Zero-Tamper Native"}\n")
+                append("11 Client Rects: ${if (s.deterministicNoiseEnabled) "Deterministic Coherent" else "Zero-Tamper Native"}\n")
+                append("12 CAPTCHA Trust: ${if (!s.deterministicNoiseEnabled && s.stealthModeEnabled) "Maximum (0 JS Hooks)" else "Noise/Compat Active"}\n")
+                append("13 Audit Integrity: ${if (!s.deterministicNoiseEnabled && s.stealthModeEnabled) "Clean Native Prototypes" else "Stealth-Masked Prototypes"}")
+            }
+        }
+        renderSuite()
+
+        suiteBinding.btnFpIdentityPreset.setOnClickListener {
+            val presets = IdentityProfilePreset.entries
+            val current = app.adblockManager.status.value.identityPreset
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Select OS / Browser Identity Profile")
+                .setSingleChoiceItems(presets.map { it.label }.toTypedArray(), presets.indexOf(current).coerceAtLeast(0)) { dlg, which ->
+                    app.adblockManager.setIdentityPreset(presets[which])
+                    tabManager.refreshDesktopSettingsForAllTabs()
+                    reloadNeeded = true
+                    renderSuite()
+                    dlg.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        suiteBinding.btnFpTierMode.setOnClickListener {
+            showFingerprintingModeDialog {
+                reloadNeeded = true
+                renderSuite()
+            }
+        }
+
+        suiteBinding.switchDeterministicNoise.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setDeterministicNoiseEnabled(isChecked)
+            reloadNeeded = true
+            renderSuite()
+        }
+
+        suiteBinding.btnRegenerateSeed.setOnClickListener {
+            val newSeed = app.adblockManager.regenerateProfileSeed()
+            reloadNeeded = true
+            renderSuite()
+            Toast.makeText(this, "Generated new profile seed: ${newSeed.take(12)}…", Toast.LENGTH_SHORT).show()
+        }
+
+        suiteBinding.btnFpScreenPreset.setOnClickListener {
+            val presets = ScreenProfilePreset.entries
+            val current = app.adblockManager.status.value.screenPreset
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Screen & Display Model (restart for native dimensions)")
+                .setSingleChoiceItems(presets.map { it.label }.toTypedArray(), presets.indexOf(current).coerceAtLeast(0)) { dlg, which ->
+                    app.adblockManager.setScreenPreset(presets[which])
+                    reloadNeeded = true
+                    renderSuite()
+                    Toast.makeText(this, "Screen profile updated (restart app for native window size)", Toast.LENGTH_SHORT).show()
+                    dlg.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        suiteBinding.btnFpColorScheme.setOnClickListener {
+            val schemes = ColorSchemeOverride.entries
+            val current = app.adblockManager.status.value.colorSchemeOverride
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Color Scheme Override")
+                .setSingleChoiceItems(schemes.map { it.label }.toTypedArray(), schemes.indexOf(current).coerceAtLeast(0)) { dlg, which ->
+                    app.adblockManager.setColorSchemeOverride(schemes[which])
+                    reloadNeeded = true
+                    renderSuite()
+                    dlg.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        suiteBinding.btnFpLocale.setOnClickListener {
+            val locales = FingerprintProfileEngine.COMMON_LOCALES
+            val current = app.adblockManager.status.value.localeOverride
+            val idx = locales.indexOfFirst { it.first.equals(current, ignoreCase = true) }.coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Profile Locale & Accept-Language")
+                .setSingleChoiceItems(locales.map { it.second }.toTypedArray(), idx) { dlg, which ->
+                    app.adblockManager.setLocaleOverride(locales[which].first)
+                    reloadNeeded = true
+                    renderSuite()
+                    dlg.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        suiteBinding.btnFpTimezone.setOnClickListener {
+            val zones = FingerprintProfileEngine.COMMON_TIMEZONES
+            val current = app.adblockManager.status.value.timezoneOverride
+            val idx = zones.indexOfFirst { it.first.equals(current, ignoreCase = true) }.coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Profile Timezone (applied at engine startup)")
+                .setSingleChoiceItems(zones.map { it.second }.toTypedArray(), idx) { dlg, which ->
+                    app.adblockManager.setTimezoneOverride(zones[which].first)
+                    renderSuite()
+                    Toast.makeText(this, "Timezone saved — restart Dextop to apply to all Gecko workers", Toast.LENGTH_LONG).show()
+                    dlg.dismiss()
+                }
+                .setNeutralButton("Custom IANA") { dlg, _ ->
+                    dlg.dismiss()
+                    val input = EditText(this).apply {
+                        hint = "e.g. Europe/Paris or Asia/Tokyo"
+                        setText(current)
+                        setSingleLine(true)
+                    }
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Custom IANA Timezone")
+                        .setView(input)
+                        .setPositiveButton("Apply") { _, _ ->
+                            val raw = input.text?.toString().orEmpty()
+                            if (app.adblockManager.setTimezoneOverride(raw)) {
+                                renderSuite()
+                                Toast.makeText(this, "Timezone saved — restart Dextop to apply", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(this, "Invalid IANA timezone ID", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        suiteBinding.btnFpWebRtcPolicy.setOnClickListener {
+            val policies = WebRtcPolicy.entries
+            val current = app.adblockManager.status.value.webRtcPolicy
+            MaterialAlertDialogBuilder(this)
+                .setTitle("WebRTC IP Leak Protection")
+                .setSingleChoiceItems(policies.map { it.label }.toTypedArray(), policies.indexOf(current).coerceAtLeast(0)) { dlg, which ->
+                    app.adblockManager.setWebRtcPolicy(policies[which])
+                    reloadNeeded = true
+                    renderSuite()
+                    dlg.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        suiteBinding.switchSpoofWebGl.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setSpoofWebGlEnabled(isChecked)
+            reloadNeeded = true
+            renderSuite()
+        }
+
+        suiteBinding.switchSpoofDeviceSpecs.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setSpoofDeviceSpecsEnabled(isChecked)
+            reloadNeeded = true
+            renderSuite()
+        }
+
+        suiteBinding.switchBlockSensorsBattery.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setBlockSensorsAndBattery(isChecked)
+            reloadNeeded = true
+            renderSuite()
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("13-Vector Fingerprint Suite")
+            .setView(suiteBinding.root)
+            .setPositiveButton("Done", null)
+            .setOnDismissListener {
+                if (reloadNeeded) {
+                    tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                }
+            }
+            .show()
     }
 
     private fun showFingerprintingModeDialog(onSelected: () -> Unit = {}) {
@@ -1395,9 +1634,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             statsBinding.tvStatProtectionsSummary.text = buildString {
                 append("• AdShield Blocker: ${if (s.globalEnabled) "Active" else "Paused"}\n")
+                append("• Identity Profile: ${s.identityPreset.label}\n")
                 append("• True Stealth Mode: ${if (s.stealthModeEnabled) "Active (native C++ shield, zero JS tampering)" else "Off (JS compatibility overrides)"}\n")
                 append("• Block Fingerprinting: ${s.fingerprintingMode.label}\n")
-                append("• Language Privacy: ${if (s.preventLanguageFingerprinting) "Active (reduced HTTP Accept-Language)" else "Off"}\n")
+                append("• Deterministic Noise: ${if (s.deterministicNoiseEnabled) "Active (Seed ${s.profileSeed.take(8)}…)" else "Off"}\n")
+                append("• WebRTC IP Policy: ${s.webRtcPolicy.label}\n")
+                append("• Locale / Timezone: ${s.localeOverride.ifBlank { "System" }} / ${s.timezoneOverride.ifBlank { "System" }}\n")
+                append("• Language Privacy: ${if (s.preventLanguageFingerprinting) "Active (synced HTTP Accept-Language)" else "Off"}\n")
                 append("• YouTube Shorts Filter: ${if (s.blockYoutubeShortsEnabled) "Active" else "Off"}\n")
                 append("• Secure DNS (DoH): $dnsSummary")
             }
