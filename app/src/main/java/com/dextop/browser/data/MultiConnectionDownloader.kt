@@ -43,6 +43,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Multi-connection HTTP Range download engine with Gecko session stream support and persisted pause/resume state.
@@ -697,12 +698,11 @@ class MultiConnectionDownloader(
         }
 
         val deferred = CompletableDeferred<WebResponse>()
-        @Volatile
-        var completedResp: WebResponse? = null
+        val completedResp = AtomicReference<WebResponse?>(null)
         executor.fetch(reqBuilder.build(), flags).accept(
             { resp ->
                 if (resp != null) {
-                    completedResp = resp
+                    completedResp.set(resp)
                     if (!deferred.complete(resp)) {
                         runCatching { resp.body?.close() }
                     }
@@ -718,7 +718,7 @@ class MultiConnectionDownloader(
         val webResponse = try {
             deferred.await()
         } catch (ce: CancellationException) {
-            runCatching { completedResp?.body?.close() }
+            runCatching { completedResp.get()?.body?.close() }
             throw ce
         }
 
