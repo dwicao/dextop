@@ -106,7 +106,12 @@ class ExtensionManager(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var runtime: GeckoRuntime? = null
-    private var uiHost: UiHost? = null
+    private val uiHosts = mutableListOf<java.lang.ref.WeakReference<UiHost>>()
+    private val uiHost: UiHost?
+        get() {
+            uiHosts.removeAll { it.get() == null }
+            return uiHosts.lastOrNull()?.get()
+        }
     private var lastProcessRespawnAt = 0L
 
     private val _extensions = MutableStateFlow<List<WebExtension>>(emptyList())
@@ -122,7 +127,13 @@ class ExtensionManager(context: Context) {
     val actions: StateFlow<Map<String, WebExtension.Action>> = _actions.asStateFlow()
 
     fun setUiHost(host: UiHost?) {
-        uiHost = host
+        if (host == null) return
+        uiHosts.removeAll { it.get() == null || it.get() === host }
+        uiHosts.add(java.lang.ref.WeakReference(host))
+    }
+
+    fun detachUiHost(host: UiHost) {
+        uiHosts.removeAll { it.get() == null || it.get() === host }
     }
 
     fun attach(geckoRuntime: GeckoRuntime) {

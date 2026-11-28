@@ -45,22 +45,54 @@
     return false;
   }
 
+  function extractBalancedJsonObject(text, startIndex) {
+    if (startIndex >= text.length || text[startIndex] !== "{") return null;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = startIndex; i < text.length; i++) {
+      const ch = text[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (inString) {
+        if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) return text.slice(startIndex, i + 1);
+      }
+    }
+    return null;
+  }
+
   function extractToolCalls(text) {
     if (!text) return [];
     const results = [];
-    const patterns = [
-      /<mcp_call>\s*(\{[\s\S]*?\})\s*<\/mcp_call>/gi,
-      /```(?:mcp_call|mcp)\s*\r?\n(\{[\s\S]*?\})\s*```/gi
+    const seenStarts = new Set();
+    const openPatterns = [
+      /(?:<|&lt;)(?:mcp_call|tool_call)(?:>|&gt;)\s*/gi,
+      /```(?:mcp_call|tool_call|mcp)\s*\r?\n/gi
     ];
-    for (const re of patterns) {
+    for (const re of openPatterns) {
       let m;
       while ((m = re.exec(text)) !== null) {
+        const jsonStart = m.index + m[0].length;
+        if (seenStarts.has(jsonStart)) continue;
+        const jsonStr = extractBalancedJsonObject(text, jsonStart);
+        if (!jsonStr) continue;
         try {
-          const parsed = JSON.parse(m[1].trim());
+          const parsed = JSON.parse(jsonStr);
           const tool = String(parsed.tool || parsed.name || "").trim();
           if (!tool) continue;
           const args = parsed.arguments || parsed.args || {};
-          results.push({ tool, arguments: args, raw: m[1].trim() });
+          seenStarts.add(jsonStart);
+          results.push({ tool, arguments: args, raw: jsonStr });
         } catch (e) {}
       }
     }
@@ -114,18 +146,39 @@
     return false;
   }
 
+  function extractCleanNodeText(node) {
+    if (!node) return "";
+    try {
+      const clone = node.cloneNode(true);
+      clone
+        .querySelectorAll('.code-block-decoration, .code-execution-status, button, [aria-label*="Copy" i]')
+        .forEach((el) => el.remove());
+      clone.querySelectorAll("pre").forEach((pre) => {
+        const codeEl = pre.querySelector("code");
+        const cls = (codeEl && codeEl.className) || pre.className || "";
+        const m = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+        const lang = m ? m[1] : "";
+        const body = ((codeEl && codeEl.textContent) || pre.textContent || "").replace(/\n$/, "");
+        pre.replaceWith(document.createTextNode(`\n\`\`\`${lang}\n${body}\n\`\`\`\n`));
+      });
+      return (clone.innerText || clone.textContent || "").trim();
+    } catch (e) {
+      return (node.innerText || node.textContent || "").trim();
+    }
+  }
+
   function getLatestResponseBlock() {
     const candidates = document.querySelectorAll(
       "model-response message-content, model-response .model-response-text, .response-container-content .markdown"
     );
     if (candidates.length > 0) {
       const last = candidates[candidates.length - 1];
-      return { index: candidates.length - 1, text: (last.innerText || last.textContent || "").trim() };
+      return { index: candidates.length - 1, text: extractCleanNodeText(last) };
     }
     const turns = document.querySelectorAll("model-response");
     if (turns.length > 0) {
       const last = turns[turns.length - 1];
-      return { index: turns.length - 1, text: (last.innerText || last.textContent || "").trim() };
+      return { index: turns.length - 1, text: extractCleanNodeText(last) };
     }
     return null;
   }
@@ -299,7 +352,11 @@
     }
   }
 
+  let lastCheckAt = 0;
   function scheduleStabilityCheck() {
+    const now = Date.now();
+    if (now - lastCheckAt < 180) return;
+    lastCheckAt = now;
     const latest = getLatestResponseBlock();
     const currentText = latest ? latest.text : "";
     if (currentText !== state.lastObservedText) {

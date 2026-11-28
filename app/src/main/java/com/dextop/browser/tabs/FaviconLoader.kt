@@ -4,11 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 /**
  * Fetches, decodes (including PNG-in-ICO), and caches website favicons in memory per host/icon URL.
@@ -19,12 +22,20 @@ object FaviconLoader {
     private const val TARGET_ICON_PX = 64
     private const val MAX_ICON_BYTES = 512 * 1024
     private const val TIMEOUT_MS = 5_000
+    private const val FAILED_TTL_MS = 5 * 60 * 1000L
     private val PNG_MAGIC = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
     )
-    private val PNG_IEND = byteArrayOf(0x49, 0x45, 0x4E, 0x44)
+    // Full 12-byte PNG IEND chunk: length(0) + "IEND" + CRC32(AE 42 60 82)
+    private val PNG_IEND_CHUNK = byteArrayOf(
+        0x00, 0x00, 0x00, 0x00,
+        0x49, 0x45, 0x4E, 0x44,
+        0xAE.toByte(), 0x42, 0x60, 0x82.toByte()
+    )
 
     private val bitmapCache = object : LruCache<String, Bitmap>(MAX_CACHED_ICONS) {}
+    private val failedUrlTimestamps = ConcurrentHashMap<String, Long>()
+    private val inFlightFetches = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
     fun normalizeOriginKey(rawUrl: String?): String? {
         if (rawUrl.isNullOrBlank()) return null
@@ -43,7 +54,8 @@ object FaviconLoader {
         return runCatching { URI(rawUrl).host?.lowercase() }.getOrNull()
     }
 
-    fun getCachedForPage(pageUrl: String?): Bitmap? {
+    fun getCachedForPage(pageUrl: String?, isPrivate: Boolean = false): Bitmap? {
+        if (isPrivate) return null
         val origin = normalizeOriginKey(pageUrl) ?: return null
         return bitmapCache.get(origin)
     }
@@ -51,42 +63,49 @@ object FaviconLoader {
     suspend fun loadFavicon(
         pageUrl: String?,
         iconHintUrl: String?,
-        isPrivate: Boolean
+        isPrivate: Boolean,
+        allowThirdPartyFallback: Boolean = false
     ): Bitmap? = withContext(Dispatchers.IO) {
         val originKey = normalizeOriginKey(pageUrl) ?: return@withContext null
         val host = hostOf(pageUrl)
 
         if (!iconHintUrl.isNullOrBlank()) {
-            bitmapCache.get(iconHintUrl)?.let { cached ->
-                bitmapCache.put(originKey, cached)
-                return@withContext cached
+            if (!isPrivate) {
+                bitmapCache.get(iconHintUrl)?.let { cached ->
+                    bitmapCache.put(originKey, cached)
+                    return@withContext cached
+                }
             }
-            val fromHint = decodeIconFromUrl(iconHintUrl)
+            val fromHint = decodeIconFromUrlDedup(iconHintUrl, isPrivate)
             if (fromHint != null) {
                 if (!isPrivate) {
                     bitmapCache.put(iconHintUrl, fromHint)
+                    bitmapCache.put(originKey, fromHint)
                 }
-                bitmapCache.put(originKey, fromHint)
                 return@withContext fromHint
             }
         }
 
-        bitmapCache.get(originKey)?.let { return@withContext it }
+        if (!isPrivate) {
+            bitmapCache.get(originKey)?.let { return@withContext it }
+        }
 
         val defaultIcoUrl = "$originKey/favicon.ico"
-        val directIco = decodeIconFromUrl(defaultIcoUrl)
+        val directIco = decodeIconFromUrlDedup(defaultIcoUrl, isPrivate)
         if (directIco != null) {
-            bitmapCache.put(originKey, directIco)
+            if (!isPrivate) {
+                bitmapCache.put(originKey, directIco)
+            }
             return@withContext directIco
         }
 
-        if (!isPrivate && !host.isNullOrBlank()) {
+        if (!isPrivate && allowThirdPartyFallback && !host.isNullOrBlank()) {
             val fallbackCandidates = listOf(
                 "https://icons.duckduckgo.com/ip3/$host.ico",
                 "https://www.google.com/s2/favicons?domain=$host&sz=64"
             )
             for (candidate in fallbackCandidates) {
-                val bmp = decodeIconFromUrl(candidate)
+                val bmp = decodeIconFromUrlDedup(candidate, isPrivate = false)
                 if (bmp != null) {
                     bitmapCache.put(originKey, bmp)
                     return@withContext bmp
@@ -94,6 +113,40 @@ object FaviconLoader {
             }
         }
         null
+    }
+
+    private suspend fun decodeIconFromUrlDedup(rawUrl: String, isPrivate: Boolean): Bitmap? {
+        if (!isPrivate) {
+            val failedAt = failedUrlTimestamps[rawUrl]
+            if (failedAt != null && (System.currentTimeMillis() - failedAt) < FAILED_TTL_MS) {
+                return null
+            }
+        }
+        val inflightKey = if (isPrivate) "priv:$rawUrl" else rawUrl
+        inFlightFetches[inflightKey]?.let { existing ->
+            return runCatching { existing.await() }.getOrNull()
+        }
+        val deferred = CompletableDeferred<Bitmap?>()
+        val prev = inFlightFetches.putIfAbsent(inflightKey, deferred)
+        if (prev != null) {
+            return runCatching { prev.await() }.getOrNull()
+        }
+        return try {
+            val bmp = decodeIconFromUrl(rawUrl)
+            if (bmp == null && !isPrivate) {
+                failedUrlTimestamps[rawUrl] = System.currentTimeMillis()
+                if (failedUrlTimestamps.size > 256) {
+                    failedUrlTimestamps.clear()
+                }
+            }
+            deferred.complete(bmp)
+            bmp
+        } catch (err: Throwable) {
+            deferred.complete(null)
+            null
+        } finally {
+            inFlightFetches.remove(inflightKey, deferred)
+        }
     }
 
     private fun decodeIconFromUrl(rawUrl: String): Bitmap? {
@@ -155,10 +208,55 @@ object FaviconLoader {
     }
 
     private fun decodeEmbeddedPngFromIco(bytes: ByteArray): Bitmap? {
+        // First parse ICO directory entries cleanly (header 6B + N * 16B entries)
+        if (bytes.size >= 22 && bytes[0] == 0.toByte() && bytes[1] == 0.toByte() &&
+            (bytes[2] == 1.toByte() || bytes[2] == 2.toByte()) && bytes[3] == 0.toByte()
+        ) {
+            val count = ((bytes[5].toInt() and 0xFF) shl 8) or (bytes[4].toInt() and 0xFF)
+            if (count in 1..64 && bytes.size >= 6 + count * 16) {
+                var bestOffset = -1
+                var bestSize = -1
+                for (i in 0 until count) {
+                    val base = 6 + i * 16
+                    val size = (bytes[base + 8].toInt() and 0xFF) or
+                        ((bytes[base + 9].toInt() and 0xFF) shl 8) or
+                        ((bytes[base + 10].toInt() and 0xFF) shl 16) or
+                        ((bytes[base + 11].toInt() and 0xFF) shl 24)
+                    val offset = (bytes[base + 12].toInt() and 0xFF) or
+                        ((bytes[base + 13].toInt() and 0xFF) shl 8) or
+                        ((bytes[base + 14].toInt() and 0xFF) shl 16) or
+                        ((bytes[base + 15].toInt() and 0xFF) shl 24)
+                    if (offset >= 0 && size > PNG_MAGIC.size && offset.toLong() + size.toLong() <= bytes.size) {
+                        var matchesPng = true
+                        for (j in PNG_MAGIC.indices) {
+                            if (bytes[offset + j] != PNG_MAGIC[j]) {
+                                matchesPng = false
+                                break
+                            }
+                        }
+                        if (matchesPng && size > bestSize) {
+                            bestSize = size
+                            bestOffset = offset
+                        }
+                    }
+                }
+                if (bestOffset >= 0 && bestSize > 0) {
+                    val bmp = runCatching {
+                        BitmapFactory.decodeByteArray(bytes, bestOffset, bestSize)
+                    }.getOrNull()
+                    if (bmp != null) return bmp
+                }
+            }
+        }
+
         val start = indexOfSequence(bytes, PNG_MAGIC, 0)
         if (start < 0) return null
-        val iendPos = indexOfSequence(bytes, PNG_IEND, start + PNG_MAGIC.size)
-        val end = if (iendPos > start && iendPos + 8 <= bytes.size) iendPos + 8 else bytes.size
+        val iendPos = indexOfSequence(bytes, PNG_IEND_CHUNK, start + PNG_MAGIC.size)
+        val end = if (iendPos > start && iendPos + PNG_IEND_CHUNK.size <= bytes.size) {
+            iendPos + PNG_IEND_CHUNK.size
+        } else {
+            bytes.size
+        }
         return runCatching {
             BitmapFactory.decodeByteArray(bytes, start, end - start)
         }.getOrNull()
@@ -177,8 +275,18 @@ object FaviconLoader {
 
     private fun scaleDownIfNeeded(bmp: Bitmap): Bitmap {
         if (bmp.width <= TARGET_ICON_PX && bmp.height <= TARGET_ICON_PX) return bmp
+        val ratio = minOf(
+            TARGET_ICON_PX.toFloat() / bmp.width.coerceAtLeast(1),
+            TARGET_ICON_PX.toFloat() / bmp.height.coerceAtLeast(1)
+        )
+        val outW = (bmp.width * ratio).roundToInt().coerceIn(1, TARGET_ICON_PX)
+        val outH = (bmp.height * ratio).roundToInt().coerceIn(1, TARGET_ICON_PX)
         return runCatching {
-            Bitmap.createScaledBitmap(bmp, TARGET_ICON_PX, TARGET_ICON_PX, true)
+            val scaled = Bitmap.createScaledBitmap(bmp, outW, outH, true)
+            if (scaled !== bmp) {
+                bmp.recycle()
+            }
+            scaled
         }.getOrDefault(bmp)
     }
 }

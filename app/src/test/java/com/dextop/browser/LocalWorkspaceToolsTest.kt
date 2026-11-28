@@ -57,5 +57,18 @@ class LocalWorkspaceToolsTest {
         )
         assertFalse(escapeRes.ok)
         assertTrue(escapeRes.output.contains("escapes workspace root"))
+
+        val binFile = java.io.File(root, "blob.bin")
+        binFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x00, 0x04))
+        val binRes = tools.execute("workspace_read_file", JSONObject().put("path", "blob.bin"))
+        assertFalse(binRes.ok)
+        assertTrue(binRes.output.contains("Binary file skipped"))
+
+        val badCmd = tools.execute(
+            "workspace_run_command",
+            JSONObject().put("command", ":(){ :|:& };:")
+        )
+        assertFalse(badCmd.ok)
+        assertTrue(badCmd.output.contains("Blocked destructive command"))
     }
 }

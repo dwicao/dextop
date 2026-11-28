@@ -2,6 +2,9 @@ package com.dextop.browser.agent
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,7 +15,13 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyStore
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 data class GeminiAgentConfig(
     val enabled: Boolean = true,
@@ -43,10 +52,27 @@ class GeminiMcpBridge(context: Context) {
         private const val KEY_ENABLED = "agent_enabled"
         private const val KEY_MCP_URL = "mcp_url"
         private const val KEY_MCP_BEARER = "mcp_bearer_token"
+        private const val KEY_MCP_BEARER_ENC = "mcp_bearer_token_enc"
         private const val KEY_WORKSPACE_ROOT = "workspace_root"
         private const val KEY_BUILTIN_TOOLS = "builtin_tools_enabled"
         private const val KEY_AUTORUN_MODE = "autorun_mode"
+        private const val KEYSTORE_ALIAS = "dextop_mcp_bearer_aes_v1"
         private const val TIMEOUT_MS = 20_000
+
+        fun isSafeMcpEndpointUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return true
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            if (scheme == "https") return true
+            if (scheme != "http") return false
+            return host == "127.0.0.1" ||
+                host == "localhost" ||
+                host == "::1" ||
+                host.startsWith("192.168.") ||
+                host.startsWith("10.")
+        }
     }
 
     private val prefs: SharedPreferences =
@@ -84,7 +110,7 @@ class GeminiMcpBridge(context: Context) {
         return GeminiAgentConfig(
             enabled = prefs.getBoolean(KEY_ENABLED, true),
             mcpUrl = prefs.getString(KEY_MCP_URL, "") ?: "",
-            mcpBearerToken = prefs.getString(KEY_MCP_BEARER, "") ?: "",
+            mcpBearerToken = readStoredToken(),
             workspaceRoot = prefs.getString(KEY_WORKSPACE_ROOT, "/sdcard/Projects") ?: "/sdcard/Projects",
             builtInToolsEnabled = prefs.getBoolean(KEY_BUILTIN_TOOLS, true),
             autoRunMode = mode
@@ -93,14 +119,14 @@ class GeminiMcpBridge(context: Context) {
 
     fun updateConfig(transform: (GeminiAgentConfig) -> GeminiAgentConfig) {
         val next = transform(_status.value.config)
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
             .putString(KEY_MCP_URL, next.mcpUrl.trim())
-            .putString(KEY_MCP_BEARER, next.mcpBearerToken.trim())
             .putString(KEY_WORKSPACE_ROOT, next.workspaceRoot.trim().ifBlank { "/sdcard/Projects" })
             .putBoolean(KEY_BUILTIN_TOOLS, next.builtInToolsEnabled)
             .putString(KEY_AUTORUN_MODE, next.autoRunMode.name)
-            .apply()
+        writeStoredToken(editor, next.mcpBearerToken.trim())
+        editor.apply()
         if (next.mcpUrl != _status.value.config.mcpUrl || next.mcpBearerToken != _status.value.config.mcpBearerToken) {
             mcpSessionId = null
         }
@@ -283,8 +309,12 @@ class GeminiMcpBridge(context: Context) {
         payload: JSONObject,
         expectResponse: Boolean = true
     ): JSONObject? {
+        if (!isSafeMcpEndpointUrl(cfg.mcpUrl)) {
+            throw SecurityException("Insecure MCP endpoint blocked (use https:// for remote hosts or http:// only on localhost/LAN)")
+        }
         val url = URL(cfg.mcpUrl.trim())
         val conn = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
             requestMethod = "POST"
@@ -309,7 +339,8 @@ class GeminiMcpBridge(context: Context) {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw IOException("HTTP $code: ${body.take(300)}")
+                val cleanBody = body.replace(Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE), "Bearer ••••")
+                throw IOException("HTTP $code: ${cleanBody.take(300)}")
             }
             if (!expectResponse || body.isBlank()) return null
             return McpProtocol.extractJsonRpcObject(body)
@@ -317,4 +348,73 @@ class GeminiMcpBridge(context: Context) {
             conn.disconnect()
         }
     }
+
+    private fun readStoredToken(): String {
+        val enc = prefs.getString(KEY_MCP_BEARER_ENC, null)
+        if (!enc.isNullOrBlank()) {
+            decryptWithKeystore(enc)?.let { return it }
+        }
+        val legacy = prefs.getString(KEY_MCP_BEARER, "") ?: ""
+        if (legacy.isNotBlank()) {
+            val encrypted = encryptWithKeystore(legacy)
+            if (encrypted != null) {
+                prefs.edit().putString(KEY_MCP_BEARER_ENC, encrypted).remove(KEY_MCP_BEARER).apply()
+            }
+        }
+        return legacy
+    }
+
+    private fun writeStoredToken(editor: SharedPreferences.Editor, token: String) {
+        if (token.isEmpty()) {
+            editor.remove(KEY_MCP_BEARER_ENC).remove(KEY_MCP_BEARER)
+            return
+        }
+        val encrypted = encryptWithKeystore(token)
+        if (encrypted != null) {
+            editor.putString(KEY_MCP_BEARER_ENC, encrypted).remove(KEY_MCP_BEARER)
+        } else {
+            editor.putString(KEY_MCP_BEARER, token)
+        }
+    }
+
+    private fun getOrCreateKeystoreKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey) ?: run {
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            gen.init(
+                KeyGenParameterSpec.Builder(
+                    KEYSTORE_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            gen.generateKey()
+        }
+    }.getOrNull()
+
+    private fun encryptWithKeystore(plain: String): String? = runCatching {
+        val key = getOrCreateKeystoreKey() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, key)
+        }
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+        "$ivB64:$ctB64"
+    }.getOrNull()
+
+    private fun decryptWithKeystore(packed: String): String? = runCatching {
+        val parts = packed.split(':', limit = 2)
+        if (parts.size != 2) return null
+        val key = getOrCreateKeystoreKey() ?: return null
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        }
+        String(cipher.doFinal(ct), Charsets.UTF_8)
+    }.getOrNull()
 }

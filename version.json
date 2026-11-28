@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.23",
-  "versionCode": 24,
-  "tag": "v1.0.23",
+  "versionName": "1.0.24",
+  "versionCode": 25,
+  "tag": "v1.0.24",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.23/Dextop-v1.0.23-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.23/Dextop-v1.0.23-release.apk.sha256",
-  "releaseNotes": "Clear stale crash/error reports across app upgrades so logs always match the installed version, isolate external MediaStore crash export from blocking CrashActivity, and harden download Resume against coroutine/GeckoResult/HttpURLConnection edge cases.",
-  "publishedAt": "2026-11-28"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.24/Dextop-v1.0.24-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.24/Dextop-v1.0.24-release.apk.sha256",
+  "releaseNotes": "Hardening update: DNS-rebinding & Origin CSRF shield + constant-time Bearer & bounded thread pool on MCP server, Android Keystore AES-GCM Bearer encryption, pipe-deadlock & binary-file guards in workspace tools, private-tab isolation for Gemini Web MCP, and balanced-brace JSON parsing.",
+  "publishedAt": "2026-11-29"
 }

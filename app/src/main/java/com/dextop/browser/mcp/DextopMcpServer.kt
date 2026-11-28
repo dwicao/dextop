@@ -14,9 +14,13 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 data class McpServerState(
     val enabled: Boolean = true,
@@ -493,11 +497,47 @@ class DextopMcpServer(
             SecureRandom().nextBytes(bytes)
             return bytes.joinToString("") { "%02x".format(it) }
         }
+
+        fun isLoopbackHostHeader(hostHeader: String?): Boolean {
+            if (hostHeader.isNullOrBlank()) return true
+            val cleaned = hostHeader.trim().lowercase(Locale.ROOT)
+            val bare = if (cleaned.startsWith("[")) {
+                cleaned.substringBefore("]").removePrefix("[")
+            } else {
+                cleaned.substringBefore(":")
+            }
+            return bare == "127.0.0.1" || bare == "localhost" || bare == "::1"
+        }
+
+        fun isAllowedOriginHeader(originHeader: String?): Boolean {
+            if (originHeader.isNullOrBlank()) return true
+            val lower = originHeader.trim().lowercase(Locale.ROOT)
+            if (lower == "null") return false
+            if (lower.startsWith("moz-extension://") || lower.startsWith("chrome-extension://")) {
+                return true
+            }
+            val uri = runCatching { java.net.URI(lower) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            return host == "127.0.0.1" || host == "localhost" || host == "::1"
+        }
+
+        fun constantTimeBearerMatches(authHeader: String?, expectedToken: String): Boolean {
+            if (authHeader.isNullOrBlank() || expectedToken.isBlank()) return false
+            val expectedBytes = "Bearer $expectedToken".toByteArray(Charsets.UTF_8)
+            val actualBytes = authHeader.toByteArray(Charsets.UTF_8)
+            return MessageDigest.isEqual(expectedBytes, actualBytes)
+        }
     }
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = ThreadPoolExecutor(
+        2,
+        16,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(32)
+    )
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -552,7 +592,14 @@ class DextopMcpServer(
             while (!sock.isClosed) {
                 try {
                     val client = sock.accept()
-                    executor.submit { handleClient(client) }
+                    try {
+                        executor.execute { handleClient(client) }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        runCatching {
+                            writeHttpResponse(client, "503 Service Unavailable", null)
+                        }
+                        runCatching { client.close() }
+                    }
                 } catch (_: Throwable) {
                     break
                 }
@@ -603,6 +650,8 @@ class DextopMcpServer(
             var contentLen = -1
             var isChunked = false
             var authHeader: String? = null
+            var hostHeader: String? = null
+            var originHeader: String? = null
             while (true) {
                 val line = readAsciiLine(input) ?: break
                 if (line.isEmpty()) break
@@ -617,7 +666,22 @@ class DextopMcpServer(
                     lower.startsWith("authorization:") -> {
                         authHeader = line.substringAfter(":").trim()
                     }
+                    lower.startsWith("host:") -> {
+                        hostHeader = line.substringAfter(":").trim()
+                    }
+                    lower.startsWith("origin:") -> {
+                        originHeader = line.substringAfter(":").trim()
+                    }
                 }
+            }
+
+            if (!isLoopbackHostHeader(hostHeader) || !isAllowedOriginHeader(originHeader)) {
+                writeJsonResponse(
+                    sock,
+                    "403 Forbidden",
+                    JSONObject().put("error", "Cross-origin or non-loopback Host rejected")
+                )
+                return
             }
 
             if (httpMethod == "GET" && reqPath == "/health") {
@@ -636,7 +700,9 @@ class DextopMcpServer(
             }
 
             val snap = _state.value
-            if (snap.requireAuth && snap.authToken.isNotBlank() && authHeader != "Bearer ${snap.authToken}") {
+            if (snap.requireAuth && snap.authToken.isNotBlank() &&
+                !constantTimeBearerMatches(authHeader, snap.authToken)
+            ) {
                 writeJsonResponse(
                     sock,
                     "401 Unauthorized",
@@ -713,6 +779,8 @@ class DextopMcpServer(
                 sb.append("Content-Type: application/json\r\n")
             }
             sb.append("Content-Length: ").append(bytes.size).append("\r\n")
+            sb.append("X-Content-Type-Options: nosniff\r\n")
+            sb.append("Cache-Control: no-store\r\n")
             extraHeaders.forEach { (k, v) ->
                 sb.append(k).append(": ").append(v).append("\r\n")
             }
@@ -763,6 +831,7 @@ class DextopMcpServer(
             val sizeLine = readAsciiLine(input) ?: break
             val sizeHex = sizeLine.substringBefore(";").trim()
             val chunkSize = sizeHex.toIntOrNull(16) ?: break
+            if (chunkSize < 0) throw PayloadTooLargeException()
             if (chunkSize == 0) {
                 while (true) {
                     val trailer = readAsciiLine(input) ?: break

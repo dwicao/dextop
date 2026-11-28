@@ -239,22 +239,44 @@ class AdblockManager(context: Context) {
     private val topDomainCounts = ConcurrentHashMap<String, Int>(_status.value.topBlockedDomains)
     private val hostFaviconHints = ConcurrentHashMap<String, String>()
     private val pendingMcpEvals = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
-    private var faviconListener: ((String, String) -> Unit)? = null
-    private var openTabListener: ((String, Boolean) -> Unit)? = null
+    private val faviconListeners = mutableListOf<java.lang.ref.WeakReference<(String, String) -> Unit>>()
+    private val openTabListeners = mutableListOf<java.lang.ref.WeakReference<(String, Boolean) -> Unit>>()
     private var activePort: WebExtension.Port? = null
     private var attachedRuntime: GeckoRuntime? = null
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var lastSyncedNativePrefSpecs: List<GeckoPrefSpec>? = null
 
     var geminiMcpHandler: (suspend (JSONObject) -> JSONObject)? = null
     @Volatile
     private var lastStatsFlushAt = 0L
 
     fun setFaviconListener(listener: ((pageUrl: String, iconUrl: String) -> Unit)?) {
-        faviconListener = listener
+        if (listener == null) return
+        synchronized(faviconListeners) {
+            faviconListeners.removeAll { it.get() == null || it.get() === listener }
+            faviconListeners.add(java.lang.ref.WeakReference(listener))
+        }
+    }
+
+    fun removeFaviconListener(listener: (pageUrl: String, iconUrl: String) -> Unit) {
+        synchronized(faviconListeners) {
+            faviconListeners.removeAll { it.get() == null || it.get() === listener }
+        }
     }
 
     fun setOpenTabListener(listener: ((url: String, select: Boolean) -> Unit)?) {
-        openTabListener = listener
+        if (listener == null) return
+        synchronized(openTabListeners) {
+            openTabListeners.removeAll { it.get() == null || it.get() === listener }
+            openTabListeners.add(java.lang.ref.WeakReference(listener))
+        }
+    }
+
+    fun removeOpenTabListener(listener: (url: String, select: Boolean) -> Unit) {
+        synchronized(openTabListeners) {
+            openTabListeners.removeAll { it.get() == null || it.get() === listener }
+        }
     }
 
     fun executeScriptInTab(targetUrl: String?, code: String, timeoutMs: Long = 10_000L): JSONObject {
@@ -440,6 +462,9 @@ class AdblockManager(context: Context) {
         val snap = _status.value
         val config = snap.toShieldConfig(desktopMode)
         val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config)
+        if (specs == lastSyncedNativePrefSpecs) {
+            return
+        }
 
         val applyRunnable = Runnable {
             runCatching {
@@ -460,9 +485,10 @@ class AdblockManager(context: Context) {
                 if (toSet.isNotEmpty()) {
                     GeckoPreferenceController.setGeckoPrefs(toSet)
                 }
+                lastSyncedNativePrefSpecs = specs
             }
         }
-        if (Looper.myLooper() != null) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             applyRunnable.run()
         } else {
             mainLooperHandler.post(applyRunnable)
@@ -523,31 +549,44 @@ class AdblockManager(context: Context) {
         val json = message as? JSONObject ?: return
         when (json.optString("type")) {
             "blocked" -> {
+                if (json.optBoolean("isPrivate", false)) return
                 val pageHost = AdblockRuleMatcher.normalizeHost(json.optString("pageHost")) ?: "global"
                 val blockedHost = json.optString("blockedHost").ifBlank { "tracker" }
                 val resourceType = json.optString("resourceType").ifBlank { "other" }
                 recordBlockedHit(pageHost, blockedHost, resourceType, isTracker = false, isFingerprinting = false)
             }
             "fingerprintingBlocked" -> {
+                if (json.optBoolean("isPrivate", false)) return
                 val pageHost = AdblockRuleMatcher.normalizeHost(json.optString("pageHost")) ?: "global"
                 val vector = json.optString("vector").ifBlank { "fp-shield" }
                 recordBlockedHit(pageHost, vector, "fingerprinting", isTracker = true, isFingerprinting = true)
             }
             "favicon" -> {
+                if (json.optBoolean("isPrivate", false)) return
                 val pageUrl = json.optString("pageUrl")
                 val iconUrl = json.optString("iconUrl")
                 if (pageUrl.isNotBlank() && iconUrl.isNotBlank()) {
                     AdblockRuleMatcher.normalizeHost(pageUrl)?.let { host ->
                         hostFaviconHints[host] = iconUrl
                     }
-                    faviconListener?.invoke(pageUrl, iconUrl)
+                    val targetListener = synchronized(faviconListeners) {
+                        faviconListeners.removeAll { it.get() == null }
+                        faviconListeners.lastOrNull()?.get()
+                    }
+                    targetListener?.invoke(pageUrl, iconUrl)
                 }
             }
             "openInNewTab" -> {
                 val url = json.optString("url")
                 val active = json.optBoolean("active", false)
-                if (url.isNotBlank()) {
-                    openTabListener?.invoke(url, active)
+                if (url.startsWith("http://", ignoreCase = true) ||
+                    url.startsWith("https://", ignoreCase = true)
+                ) {
+                    val targetListener = synchronized(openTabListeners) {
+                        openTabListeners.removeAll { it.get() == null }
+                        openTabListeners.lastOrNull()?.get()
+                    }
+                    targetListener?.invoke(url, active)
                 }
             }
             "mcpExecResult" -> {

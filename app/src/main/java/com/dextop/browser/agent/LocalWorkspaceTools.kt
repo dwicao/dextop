@@ -17,11 +17,27 @@ class LocalWorkspaceTools(
         private const val COMMAND_TIMEOUT_SEC = 25L
 
         private val DESTRUCTIVE_PATTERNS = listOf(
-            Regex("""rm\s+-rf\s+/(\s|$)"""),
+            Regex("""rm\s+-[^\s]*r[^\s]*\s+/(\s|$)"""),
             Regex("""mkfs\."""),
             Regex("""\bdd\s+if=.*of=/dev/"""),
-            Regex(""">:\s*/dev/""")
+            Regex(""">:\s*/dev/"""),
+            Regex(""":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;"""),
+            Regex("""chmod\s+-R\s+777\s+/(\s|$)"""),
+            Regex("""\bwipefs\b""")
         )
+
+        private fun isLikelyBinary(file: File): Boolean {
+            return runCatching {
+                file.inputStream().use { input ->
+                    val buf = ByteArray(512)
+                    val read = input.read(buf)
+                    for (i in 0 until read) {
+                        if (buf[i].toInt() == 0) return@use true
+                    }
+                    false
+                }
+            }.getOrDefault(false)
+        }
 
         val BUILT_IN_TOOL_INFOS = listOf(
             McpToolInfo(
@@ -139,6 +155,9 @@ class LocalWorkspaceTools(
         if (file.length() > 2 * 1024 * 1024) {
             return McpCallResponse(false, "File too large (${file.length()} bytes); inspect specific range or command.")
         }
+        if (isLikelyBinary(file)) {
+            return McpCallResponse(false, "Binary file skipped: ${file.path} (${file.length()} bytes)")
+        }
 
         val lines = file.readLines()
         val total = lines.size
@@ -211,7 +230,7 @@ class LocalWorkspaceTools(
                 target.listFiles()?.forEach { scan(it) }
                 return
             }
-            if (!target.isFile || target.length() > 512_000) return
+            if (!target.isFile || target.length() > 512_000 || isLikelyBinary(target)) return
             filesScanned++
             val lines = runCatching { target.readLines() }.getOrNull() ?: return
             for (idx in lines.indices) {
@@ -240,13 +259,40 @@ class LocalWorkspaceTools(
         val pb = ProcessBuilder("/system/bin/sh", "-c", cmd)
             .directory(cwd)
             .redirectErrorStream(true)
+        pb.environment().apply {
+            remove("LD_PRELOAD")
+            remove("LD_LIBRARY_PATH")
+        }
         val proc = pb.start()
+        val maxCapture = MAX_OUTPUT_CHARS * 4
+        val sb = StringBuilder()
+        val readerThread = Thread {
+            runCatching {
+                proc.inputStream.bufferedReader().use { reader ->
+                    val buf = CharArray(2048)
+                    while (true) {
+                        val n = reader.read(buf)
+                        if (n < 0) break
+                        if (sb.length < maxCapture) {
+                            val remain = maxCapture - sb.length
+                            sb.append(buf, 0, minOf(n, remain))
+                        }
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
         val finished = proc.waitFor(COMMAND_TIMEOUT_SEC, TimeUnit.SECONDS)
-        val output = runCatching { proc.inputStream.bufferedReader().readText() }.getOrDefault("")
         if (!finished) {
             proc.destroyForcibly()
-            return McpCallResponse(false, capOutput("Timed out after ${COMMAND_TIMEOUT_SEC}s\n$output"))
+            readerThread.join(600L)
+            return McpCallResponse(false, capOutput("Timed out after ${COMMAND_TIMEOUT_SEC}s\n$sb"))
         }
+        readerThread.join(1000L)
+        val output = sb.toString()
         val code = proc.exitValue()
         val formatted = "[exit=$code]\n${output.ifBlank { "(no output)" }}"
         return McpCallResponse(ok = code == 0, output = capOutput(formatted))

@@ -31,10 +31,10 @@ data class McpCallResponse(
  */
 object McpProtocol {
 
-    private val MCP_TAG_REGEX =
-        Regex("<mcp_call>\\s*(\\{[\\s\\S]*?\\})\\s*</mcp_call>", RegexOption.IGNORE_CASE)
-    private val MCP_FENCE_REGEX =
-        Regex("```(?:mcp_call|mcp)\\s*\\r?\\n(\\{[\\s\\S]*?\\})\\s*```", RegexOption.IGNORE_CASE)
+    private val TAG_OPEN_REGEX =
+        Regex("(?:<|&lt;)(?:mcp_call|tool_call)(?:>|&gt;)\\s*", RegexOption.IGNORE_CASE)
+    private val FENCE_OPEN_REGEX =
+        Regex("```(?:mcp_call|tool_call|mcp)\\s*\\r?\\n", RegexOption.IGNORE_CASE)
 
     private val READ_ONLY_TOOL_NAMES = setOf(
         "workspace_list_dir",
@@ -179,19 +179,61 @@ object McpProtocol {
         return McpCallResponse(ok = !isError, output = text)
     }
 
+    /**
+     * Linear-time balanced-brace JSON extractor so nested `{}` in edited code never triggers ReDoS or truncation.
+     */
+    private fun extractBalancedJsonObject(text: String, startIndex: Int): String? {
+        if (startIndex >= text.length || text[startIndex] != '{') return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in startIndex until text.length) {
+            val ch = text[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (inString) {
+                if (ch == '\\') escaped = true
+                else if (ch == '"') inString = false
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return text.substring(startIndex, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     fun extractToolCalls(responseText: String): List<McpCallRequest> {
         if (responseText.isBlank()) return emptyList()
         val found = mutableListOf<McpCallRequest>()
-        for (regex in listOf(MCP_TAG_REGEX, MCP_FENCE_REGEX)) {
+        val usedSpans = mutableListOf<IntRange>()
+
+        fun collect(regex: Regex) {
             for (match in regex.findAll(responseText)) {
-                val jsonStr = match.groupValues[1].trim()
+                val jsonStart = match.range.last + 1
+                if (jsonStart >= responseText.length || responseText[jsonStart] != '{') continue
+                if (usedSpans.any { jsonStart in it }) continue
+                val jsonStr = extractBalancedJsonObject(responseText, jsonStart) ?: continue
                 val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
                 val tool = obj.optString("tool").ifBlank { obj.optString("name") }.trim()
                 if (tool.isEmpty()) continue
                 val args = obj.optJSONObject("arguments") ?: obj.optJSONObject("args") ?: JSONObject()
                 found.add(McpCallRequest(tool = tool, arguments = args))
+                usedSpans.add(jsonStart until (jsonStart + jsonStr.length))
             }
         }
+
+        collect(TAG_OPEN_REGEX)
+        collect(FENCE_OPEN_REGEX)
         return found
     }
 

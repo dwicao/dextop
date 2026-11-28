@@ -33,12 +33,27 @@ class DextopMcpBridge(private val app: DextopApp) {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val hostLock = Any()
+    private val hosts = mutableListOf<java.lang.ref.WeakReference<Host>>()
 
-    @Volatile
-    private var activeHost: Host? = null
+    private val activeHost: Host?
+        get() = synchronized(hostLock) {
+            hosts.removeAll { it.get() == null }
+            hosts.lastOrNull()?.get()
+        }
 
     fun attachHost(host: Host?) {
-        activeHost = host
+        if (host == null) return
+        synchronized(hostLock) {
+            hosts.removeAll { it.get() == null || it.get() === host }
+            hosts.add(java.lang.ref.WeakReference(host))
+        }
+    }
+
+    fun detachHost(host: Host) {
+        synchronized(hostLock) {
+            hosts.removeAll { it.get() == null || it.get() === host }
+        }
     }
 
     fun executeTool(name: String, args: JSONObject): DextopMcpServer.ToolExecutionResult {
@@ -514,10 +529,10 @@ class DextopMcpBridge(private val app: DextopApp) {
     ): BrowserTab? {
         val tm = host.browserTabManager()
         val active = tm.activeTab()
-        val existing = if (active != null && isGeminiWebUrl(active.url)) {
+        val existing = if (active != null && !active.isPrivate && isGeminiWebUrl(active.url)) {
             active
         } else {
-            tm.tabs.value.lastOrNull { isGeminiWebUrl(it.url) }
+            tm.tabs.value.lastOrNull { !it.isPrivate && isGeminiWebUrl(it.url) }
         }
 
         if (existing != null) {
@@ -548,7 +563,7 @@ class DextopMcpBridge(private val app: DextopApp) {
 
     private fun isGeminiWebUrl(url: String?): Boolean {
         val u = url?.lowercase().orEmpty()
-        return u.startsWith("https://gemini.google.com") || u.startsWith("http://gemini.google.com")
+        return u.startsWith("https://gemini.google.com")
     }
 
     private fun isFreshGeminiAppUrl(url: String?): Boolean {
@@ -671,6 +686,14 @@ class DextopMcpBridge(private val app: DextopApp) {
             val curCount = snap.optInt("responseCount", 0)
             val curText = snap.optString("text", "")
             val streaming = snap.optBoolean("streaming", false)
+            val pageErr = snap.optString("pageError", "").trim()
+
+            if (!streaming && pageErr.isNotEmpty() && !sawNewResponse) {
+                return DextopMcpServer.ToolExecutionResult.json(
+                    JSONObject().put("ok", false).put("error", "Gemini Web error: $pageErr"),
+                    isError = true
+                )
+            }
 
             if (curCount > prevCount || (curText.isNotBlank() && curText != prevText)) {
                 sawNewResponse = true
@@ -833,6 +856,10 @@ class DextopMcpBridge(private val app: DextopApp) {
                 var text = '';
                 if (responseCount > 0) {
                   var clone = blocks[responseCount - 1].cloneNode(true);
+                  var junk = clone.querySelectorAll('.code-block-decoration, .code-execution-status, button, [aria-label*="Copy" i], [aria-label*="Salin" i]');
+                  for (var k = 0; k < junk.length; k++) {
+                    if (junk[k] && junk[k].parentNode) junk[k].parentNode.removeChild(junk[k]);
+                  }
                   var pres = clone.querySelectorAll('pre');
                   for (var p = 0; p < pres.length; p++) {
                     var codeEl = pres[p].querySelector('code');
@@ -846,6 +873,12 @@ class DextopMcpBridge(private val app: DextopApp) {
                   text = (clone.innerText || clone.textContent || '').trim();
                 }
 
+                var pageError = '';
+                var errEl = document.querySelector('.error-message, [data-test-id="error-banner"]');
+                if (errEl && errEl.offsetParent !== null) {
+                  pageError = (errEl.innerText || errEl.textContent || '').trim().slice(0, 240);
+                }
+
                 return JSON.stringify({
                   ok: true,
                   url: href,
@@ -853,7 +886,8 @@ class DextopMcpBridge(private val app: DextopApp) {
                   composerReady: composerReady,
                   streaming: streaming,
                   responseCount: responseCount,
-                  text: text
+                  text: text,
+                  pageError: pageError
                 });
               } catch (e) {
                 return JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e) });

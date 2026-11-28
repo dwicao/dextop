@@ -40,6 +40,13 @@ object DesktopUrlRewriter {
     private val WIKIMEDIA_MOBILE_HOST_REGEX =
         Regex("^([a-z0-9-]+)\\.m\\.(wikipedia|wikibooks|wiktionary|wikiquote|wikisource|wikinews|wikiversity|wikivoyage)\\.org$")
 
+    private val NON_MOBILE_M_PREFIXES = setOf(
+        "m.media-amazon.com",
+        "m.ssl-images-amazon.com",
+        "m.stripe.network",
+        "m.imgur.com"
+    )
+
     fun rewriteToDesktopIfNeeded(rawUrl: String): String {
         if (!rawUrl.startsWith("http://", ignoreCase = true) &&
             !rawUrl.startsWith("https://", ignoreCase = true)
@@ -54,7 +61,13 @@ object DesktopUrlRewriter {
             HOST_OVERRIDES.containsKey(host) -> HOST_OVERRIDES[host]
             WIKIMEDIA_MOBILE_HOST_REGEX.matches(host) ->
                 host.replaceFirst(".m.", ".")
-            host.startsWith("m.") && host.count { it == '.' } >= 2 ->
+            host.startsWith("m.") &&
+                host.count { it == '.' } >= 2 &&
+                !NON_MOBILE_M_PREFIXES.contains(host) &&
+                !host.startsWith("m.cdn.") &&
+                !host.startsWith("m.static.") &&
+                !host.startsWith("m.assets.") &&
+                !host.startsWith("m.api.") ->
                 "www.${host.removePrefix("m.")}"
             else -> null
         }
@@ -73,16 +86,28 @@ object DesktopUrlRewriter {
             return rawUrl
         }
 
-        return runCatching {
-            URI(
-                parsed.scheme,
-                parsed.rawUserInfo,
-                newHost ?: parsed.host,
-                parsed.port,
-                parsed.rawPath,
-                cleanedQuery,
-                parsed.rawFragment
-            ).toASCIIString()
-        }.getOrDefault(rawUrl)
+        return buildString {
+            append(parsed.scheme)
+            append("://")
+            parsed.rawUserInfo?.takeIf { it.isNotEmpty() }?.let {
+                append(it).append('@')
+            }
+            val effectiveHost = newHost ?: parsed.host
+            if (effectiveHost.contains(':') && !effectiveHost.startsWith("[")) {
+                append('[').append(effectiveHost).append(']')
+            } else {
+                append(effectiveHost)
+            }
+            if (parsed.port > 0) {
+                append(':').append(parsed.port)
+            }
+            append(parsed.rawPath.orEmpty())
+            if (!cleanedQuery.isNullOrEmpty()) {
+                append('?').append(cleanedQuery)
+            }
+            parsed.rawFragment?.let {
+                append('#').append(it)
+            }
+        }
     }
 }

@@ -15,7 +15,7 @@ object AdblockRuleMatcher {
             runCatching { URI(trimmed).host }.getOrNull()
                 ?: extractHostFallback(trimmed)
         } else {
-            trimmed.substringBefore('/').substringBefore(':').substringBefore('?')
+            trimmed.substringAfter('@').substringBefore('/').substringBefore(':').substringBefore('?')
         }
         val clean = candidate.trimStart('.').trimEnd('.')
         if (clean.isEmpty() || clean.contains(' ') || !clean.contains('.')) {
@@ -26,7 +26,8 @@ object AdblockRuleMatcher {
 
     private fun extractHostFallback(url: String): String {
         val afterScheme = url.substringAfter("://", url)
-        return afterScheme.substringBefore('/').substringBefore(':').substringBefore('?')
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        return authority.substringAfter('@').substringBefore(':')
     }
 
     fun matchesDomainSet(host: String?, domainSet: Set<String>): Boolean {

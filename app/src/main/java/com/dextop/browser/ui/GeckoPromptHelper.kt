@@ -69,11 +69,17 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
 
     private fun createPromptDelegate(): GeckoSession.PromptDelegate =
         object : GeckoSession.PromptDelegate {
+            private fun canShowDialog(): Boolean = !activity.isFinishing && !activity.isDestroyed
+
             override fun onAlertPrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.AlertPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                if (!canShowDialog()) {
+                    res.complete(prompt.dismiss())
+                    return res
+                }
                 MaterialAlertDialogBuilder(activity)
                     .setTitle(prompt.title ?: "Page Alert")
                     .setMessage(prompt.message.orEmpty())
@@ -88,6 +94,10 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 prompt: GeckoSession.PromptDelegate.ButtonPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                if (!canShowDialog()) {
+                    res.complete(prompt.dismiss())
+                    return res
+                }
                 MaterialAlertDialogBuilder(activity)
                     .setTitle(prompt.title ?: "Confirm")
                     .setMessage(prompt.message.orEmpty())
@@ -107,6 +117,10 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 prompt: GeckoSession.PromptDelegate.TextPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                if (!canShowDialog()) {
+                    res.complete(prompt.dismiss())
+                    return res
+                }
                 val input = EditText(activity).apply {
                     setText(prompt.defaultValue.orEmpty())
                 }
@@ -132,6 +146,10 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 prompt: GeckoSession.PromptDelegate.AuthPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                if (!canShowDialog()) {
+                    res.complete(prompt.dismiss())
+                    return res
+                }
                 val userField = EditText(activity).apply {
                     hint = "Username"
                     setText(prompt.authOptions.username.orEmpty())
@@ -178,6 +196,10 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 prompt: GeckoSession.PromptDelegate.ChoicePrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                if (!canShowDialog()) {
+                    res.complete(prompt.dismiss())
+                    return res
+                }
                 val items = prompt.choices
                 val labels = items.map { it.label }.toTypedArray()
                 if (prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE) {
@@ -214,6 +236,10 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                if (!canShowDialog()) {
+                    res.complete(prompt.confirm(AllowOrDeny.ALLOW))
+                    return res
+                }
                 MaterialAlertDialogBuilder(activity)
                     .setTitle("Leave site?")
                     .setMessage("Changes you made may not be saved.")
@@ -229,13 +255,28 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 prompt: GeckoSession.PromptDelegate.FilePrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val prevPrompt = pendingFilePrompt
+                val prevResult = pendingFileResult
+                if (prevPrompt != null && prevResult != null) {
+                    runCatching { prevResult.complete(prevPrompt.dismiss()) }
+                }
+                if (!canShowDialog()) {
+                    res.complete(prompt.dismiss())
+                    return res
+                }
                 pendingFilePrompt = prompt
                 pendingFileResult = res
                 val mimeTypes = prompt.mimeTypes?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
-                if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
-                    openMultipleFilesLauncher.launch(mimeTypes)
-                } else {
-                    openFileLauncher.launch(mimeTypes)
+                runCatching {
+                    if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                        openMultipleFilesLauncher.launch(mimeTypes)
+                    } else {
+                        openFileLauncher.launch(mimeTypes)
+                    }
+                }.onFailure {
+                    pendingFilePrompt = null
+                    pendingFileResult = null
+                    res.complete(prompt.dismiss())
                 }
                 return res
             }
@@ -282,6 +323,10 @@ class GeckoPromptHelper(private val activity: ComponentActivity) {
                 }
 
                 val result = GeckoResult<Int>()
+                if (activity.isFinishing || activity.isDestroyed) {
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                    return result
+                }
                 MaterialAlertDialogBuilder(activity)
                     .setTitle("Site Permission")
                     .setMessage("${perm.uri} wants to $label.")

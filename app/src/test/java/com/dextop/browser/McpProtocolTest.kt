@@ -1,5 +1,6 @@
 package com.dextop.browser
 
+import com.dextop.browser.agent.GeminiMcpBridge
 import com.dextop.browser.agent.McpProtocol
 import com.dextop.browser.mcp.DextopMcpServer
 import org.json.JSONObject
@@ -72,5 +73,38 @@ class McpProtocolTest {
         assertTrue(names.contains("gemini_web_prompt"))
         assertTrue(names.contains("workspace_read_file"))
         assertTrue(names.contains("workspace_edit_file"))
+    }
+
+    @Test
+    fun securityGuards_blockDnsRebindingWebOriginCleartextAndMatchConstantTime() {
+        assertTrue(DextopMcpServer.isLoopbackHostHeader("127.0.0.1:38901"))
+        assertTrue(DextopMcpServer.isLoopbackHostHeader("localhost:38901"))
+        assertTrue(DextopMcpServer.isLoopbackHostHeader("[::1]:38901"))
+        assertFalse(DextopMcpServer.isLoopbackHostHeader("evil.com:38901"))
+        assertFalse(DextopMcpServer.isLoopbackHostHeader("127.0.0.1.attacker.com"))
+
+        assertTrue(DextopMcpServer.isAllowedOriginHeader(null))
+        assertTrue(DextopMcpServer.isAllowedOriginHeader("moz-extension://uuid-123"))
+        assertFalse(DextopMcpServer.isAllowedOriginHeader("https://evil.com"))
+        assertFalse(DextopMcpServer.isAllowedOriginHeader("null"))
+
+        assertTrue(DextopMcpServer.constantTimeBearerMatches("Bearer abc123", "abc123"))
+        assertFalse(DextopMcpServer.constantTimeBearerMatches("Bearer wrong", "abc123"))
+
+        assertTrue(GeminiMcpBridge.isSafeMcpEndpointUrl("http://127.0.0.1:38901/mcp"))
+        assertTrue(GeminiMcpBridge.isSafeMcpEndpointUrl("https://mcp.example.com/mcp"))
+        assertFalse(GeminiMcpBridge.isSafeMcpEndpointUrl("http://public.example.com/mcp"))
+        assertFalse(GeminiMcpBridge.isSafeMcpEndpointUrl("file:///etc/passwd"))
+    }
+
+    @Test
+    fun extractToolCalls_handlesNestedBracesAndHtmlEntities() {
+        val nested = """
+            &lt;mcp_call&gt;{"tool":"workspace_edit_file","arguments":{"path":"A.kt","old_text":"fun a() { return }","new_text":"fun a() { println(\"ok\"); }"}}&lt;/mcp_call&gt;
+        """.trimIndent()
+        val calls = McpProtocol.extractToolCalls(nested)
+        assertEquals(1, calls.size)
+        assertEquals("workspace_edit_file", calls[0].tool)
+        assertTrue(calls[0].arguments.getString("new_text").contains("println"))
     }
 }
