@@ -8,10 +8,13 @@
     "workspace_read_file",
     "workspace_search_files",
     "browser_list_tabs",
+    "browser_get_page_snapshot",
     "browser_snapshot",
     "browser_read_page",
     "browser_adshield_status",
     "browser_extensions_list",
+    "gemini_web_status",
+    "gemini_web_poll",
     "var_inspect",
     "phone_device_info",
     "phone_screen_tree",
@@ -279,35 +282,45 @@
     renderHud();
   }
 
-  async function runToolCallAndReply(callObj, key) {
-    if (state.runningTool) return;
-    state.executedKeys.add(key);
+  async function runToolBatchAndReply(items) {
+    if (state.runningTool || !items || items.length === 0) return;
     state.pendingCall = null;
     state.runningTool = true;
-    state.statusMessage = `Running ${callObj.tool}…`;
-    renderHud();
+    const blocks = [];
 
-    let resultPayload;
-    try {
-      resultPayload = await browser.runtime.sendMessage({
-        type: "geminiMcpAction",
-        action: "callTool",
-        tool: callObj.tool,
-        arguments: callObj.arguments || {}
-      });
-    } catch (e) {
-      resultPayload = { ok: false, output: String(e && e.message ? e.message : e) };
+    for (let idx = 0; idx < items.length; idx++) {
+      const { call, key } = items[idx];
+      state.executedKeys.add(key);
+      state.statusMessage = items.length > 1
+        ? `Running ${call.tool} (${idx + 1}/${items.length})…`
+        : `Running ${call.tool}…`;
+      renderHud();
+
+      let resultPayload;
+      try {
+        resultPayload = await browser.runtime.sendMessage({
+          type: "geminiMcpAction",
+          action: "callTool",
+          tool: call.tool,
+          arguments: call.arguments || {}
+        });
+      } catch (e) {
+        resultPayload = { ok: false, output: String(e && e.message ? e.message : e) };
+      }
+
+      const ok = Boolean(resultPayload && resultPayload.ok);
+      const outText = String((resultPayload && resultPayload.output) || "(empty output)");
+      state.statusMessage = `${call.tool}: ${ok ? "OK" : "Error"} (${outText.length} chars)`;
+      blocks.push(
+        `<mcp_result tool="${call.tool}" ok="${ok}">\n` +
+        `${outText}\n` +
+        `</mcp_result>`
+      );
     }
 
     state.runningTool = false;
-    const ok = Boolean(resultPayload && resultPayload.ok);
-    const outText = String((resultPayload && resultPayload.output) || "(empty output)");
-    state.statusMessage = `${callObj.tool}: ${ok ? "OK" : "Error"} (${outText.length} chars)`;
-
     const replyMessage =
-      `<mcp_result tool="${callObj.tool}" ok="${ok}">\n` +
-      `${outText}\n` +
-      `</mcp_result>\n` +
+      `${blocks.join("\n")}\n` +
       `Continue toward finishing the user's coding task. Emit the next <mcp_call> if needed, or summarize your completed verified work.`;
 
     if (setComposerText(replyMessage)) {
@@ -331,24 +344,37 @@
     const calls = extractToolCalls(latest.text);
     if (calls.length === 0) return;
 
+    const unexecuted = [];
     for (let i = 0; i < calls.length; i++) {
       const c = calls[i];
       const key = `${latest.index}:${i}:${c.raw}`;
-      if (state.executedKeys.has(key)) continue;
-
-      const shouldAuto =
-        state.autoRunMode === "FULL_AUTO" ||
-        (state.autoRunMode === "SAFE_READ" && isReadOnly(c.tool, c.arguments));
-
-      if (shouldAuto && state.autoStepsUsed < MAX_AUTO_STEPS) {
-        runToolCallAndReply(c, key);
-      } else {
-        state.pendingCall = { call: c, key };
-        state.collapsed = false;
-        state.statusMessage = `Awaiting approval: ${c.tool}`;
-        renderHud();
+      if (!state.executedKeys.has(key)) {
+        unexecuted.push({ call: c, key });
       }
-      return;
+    }
+    if (unexecuted.length === 0) return;
+
+    const first = unexecuted[0];
+    const firstShouldAuto =
+      state.autoRunMode === "FULL_AUTO" ||
+      (state.autoRunMode === "SAFE_READ" && isReadOnly(first.call.tool, first.call.arguments));
+
+    if (firstShouldAuto && state.autoStepsUsed < MAX_AUTO_STEPS) {
+      if (isReadOnly(first.call.tool, first.call.arguments)) {
+        const readBatch = [];
+        for (const item of unexecuted) {
+          if (!isReadOnly(item.call.tool, item.call.arguments)) break;
+          readBatch.push(item);
+        }
+        runToolBatchAndReply(readBatch);
+      } else {
+        runToolBatchAndReply([first]);
+      }
+    } else {
+      state.pendingCall = first;
+      state.collapsed = false;
+      state.statusMessage = `Awaiting approval: ${first.call.tool}`;
+      renderHud();
     }
   }
 
@@ -504,7 +530,7 @@
     if (state.pendingCall) {
       root.getElementById("btnApprove").onclick = () => {
         const pending = state.pendingCall;
-        if (pending) runToolCallAndReply(pending.call, pending.key);
+        if (pending) runToolBatchAndReply([pending]);
       };
       root.getElementById("btnSkip").onclick = () => {
         if (state.pendingCall) {

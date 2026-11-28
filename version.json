@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.25",
-  "versionCode": 26,
-  "tag": "v1.0.25",
+  "versionName": "1.0.26",
+  "versionCode": 27,
+  "tag": "v1.0.26",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.25/Dextop-v1.0.25-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.25/Dextop-v1.0.25-release.apk.sha256",
-  "releaseNotes": "Comprehensive stability, DeX/web compatibility, security, privacy, and performance upgrade: multi-window DeX host lifecycle safety, zero double-encoding URL rewrites, fail-closed GitHub APK update verification, hardened intent/MCP/workspace controls, strict Private Browsing isolation + HTTPS-Only PBM, origin-scoped fingerprint noise, and background tab/history persistence.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.26/Dextop-v1.0.26-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.26/Dextop-v1.0.26-release.apk.sha256",
+  "releaseNotes": "Second-pass stability, compatibility, security, privacy, and performance polish: safer background MCP foreground-service lifecycle, external private-display filtering, AltGr/Shift shortcut guards, decoupled tab-strip and omnibox diffing, debounced search/find bars, page security details + AdShield custom rule removal, APK install/download fallback hardening, and private-mode state cleanup.",
   "publishedAt": "2026-11-29"
 }

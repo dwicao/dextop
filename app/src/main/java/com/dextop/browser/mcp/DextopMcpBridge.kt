@@ -524,6 +524,10 @@ class DextopMcpBridge(private val app: DextopApp) {
 
             "gemini_web_prompt" -> executeGeminiWebPrompt(host, args)
 
+            "gemini_web_poll" -> executeGeminiWebPoll(host, args)
+
+            "gemini_web_stop" -> executeGeminiWebStop(host, args)
+
             else -> DextopMcpServer.ToolExecutionResult.text("Unknown tool: $name", true)
         }
     }
@@ -531,14 +535,24 @@ class DextopMcpBridge(private val app: DextopApp) {
     private fun resolveOrOpenGeminiTab(
         host: Host,
         openIfMissing: Boolean,
-        navigateFreshApp: Boolean
+        navigateFreshApp: Boolean,
+        preferredTabId: String = ""
     ): BrowserTab? {
         val tm = host.browserTabManager()
-        val active = tm.activeTab()
-        val existing = if (active != null && !active.isPrivate && isGeminiWebUrl(active.url)) {
-            active
+        val pinned = if (preferredTabId.isNotBlank()) {
+            tm.tabs.value.firstOrNull {
+                it.id == preferredTabId && !it.isPrivate && isGeminiWebUrl(it.url)
+            }
         } else {
+            null
+        }
+        val active = tm.activeTab()
+        val existing = pinned ?: if (preferredTabId.isBlank() && active != null && !active.isPrivate && isGeminiWebUrl(active.url)) {
+            active
+        } else if (preferredTabId.isBlank()) {
             tm.tabs.value.lastOrNull { !it.isPrivate && isGeminiWebUrl(it.url) }
+        } else {
+            null
         }
 
         if (existing != null) {
@@ -583,10 +597,12 @@ class DextopMcpBridge(private val app: DextopApp) {
     ): DextopMcpServer.ToolExecutionResult {
         if (host == null) return noUiError()
         val openIfMissing = args.optBoolean("openIfMissing", false)
+        val preferredTabId = args.optString("tabId", "").trim()
         val tab = resolveOrOpenGeminiTab(
             host = host,
             openIfMissing = openIfMissing,
-            navigateFreshApp = false
+            navigateFreshApp = false,
+            preferredTabId = preferredTabId
         ) ?: return DextopMcpServer.ToolExecutionResult.json(
             JSONObject()
                 .put("ok", true)
@@ -597,11 +613,13 @@ class DextopMcpBridge(private val app: DextopApp) {
         )
 
         val statusRes = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 10_000L)
+        val resolvedUrl = statusRes.optString("url", tab.url)
         val payload = JSONObject()
             .put("ok", statusRes.optBoolean("ok", true))
             .put("tabFound", true)
             .put("tabId", tab.id)
-            .put("url", statusRes.optString("url", tab.url))
+            .put("url", resolvedUrl)
+            .put("isFreshChat", isFreshGeminiAppUrl(resolvedUrl))
             .put("loggedIn", !statusRes.optBoolean("needsSignIn", false))
             .put("composerReady", statusRes.optBoolean("composerReady", false))
             .put("streaming", statusRes.optBoolean("streaming", false))
@@ -618,14 +636,17 @@ class DextopMcpBridge(private val app: DextopApp) {
         if (prompt.isBlank()) {
             return DextopMcpServer.ToolExecutionResult.text("Missing required argument: prompt", true)
         }
+        val preferredTabId = args.optString("tabId", "").trim()
         val newChat = args.optBoolean("newChat", false)
         val openIfMissing = args.optBoolean("openIfMissing", true)
+        val asyncMode = args.optBoolean("async", false)
         val timeoutMs = args.optLong("timeoutMs", 120_000L).coerceIn(5_000L, 140_000L)
 
         val tab = resolveOrOpenGeminiTab(
             host = host,
             openIfMissing = openIfMissing,
-            navigateFreshApp = newChat
+            navigateFreshApp = newChat,
+            preferredTabId = preferredTabId
         ) ?: return DextopMcpServer.ToolExecutionResult.text(
             "Unable to locate or open gemini.google.com in Dextop",
             isError = true
@@ -674,6 +695,18 @@ class DextopMcpBridge(private val app: DextopApp) {
 
         val prevCount = submitRes.optInt("prevResponseCount", 0)
         val prevText = submitRes.optString("prevLastText", "")
+
+        if (asyncMode) {
+            return DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", true)
+                    .put("submitted", true)
+                    .put("tabId", tab.id)
+                    .put("url", readyCheck.optString("url", tab.url))
+                    .put("prevResponseCount", prevCount)
+                    .put("prevLastText", prevText)
+            )
+        }
 
         var latestText = ""
         var sawNewResponse = false
@@ -746,6 +779,91 @@ class DextopMcpBridge(private val app: DextopApp) {
                 isError = true
             )
         }
+    }
+
+    private fun executeGeminiWebPoll(
+        host: Host?,
+        args: JSONObject
+    ): DextopMcpServer.ToolExecutionResult {
+        if (host == null) return noUiError()
+        val preferredTabId = args.optString("tabId", "").trim()
+        val tab = resolveOrOpenGeminiTab(
+            host = host,
+            openIfMissing = false,
+            navigateFreshApp = false,
+            preferredTabId = preferredTabId
+        ) ?: return DextopMcpServer.ToolExecutionResult.json(
+            JSONObject()
+                .put("ok", false)
+                .put("error", "Gemini Web tab not found"),
+            isError = true
+        )
+
+        val snap = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 8_000L)
+        if (snap.optBoolean("needsSignIn", false)) {
+            return DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", "Session redirected to sign-in."),
+                isError = true
+            )
+        }
+        val curCount = snap.optInt("responseCount", 0)
+        val curText = snap.optString("text", "")
+        val streaming = snap.optBoolean("streaming", false)
+        val pageError = snap.optString("pageError", "").trim()
+        val prevCount = args.optInt("prevResponseCount", -1)
+        val prevText = args.optString("prevLastText", "")
+        val sawNewResponse = if (prevCount >= 0) {
+            curCount > prevCount || (curText.isNotBlank() && curText != prevText)
+        } else {
+            curText.isNotBlank()
+        }
+        if (!streaming && pageError.isNotEmpty() && !sawNewResponse) {
+            return DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", "Gemini Web error: $pageError"),
+                isError = true
+            )
+        }
+        return DextopMcpServer.ToolExecutionResult.json(
+            JSONObject()
+                .put("ok", true)
+                .put("tabId", tab.id)
+                .put("url", snap.optString("url", tab.url))
+                .put("responseCount", curCount)
+                .put("streaming", streaming)
+                .put("sawNewResponse", sawNewResponse)
+                .put("streamingComplete", sawNewResponse && !streaming && curText.isNotBlank())
+                .put("replyText", if (sawNewResponse) curText else "")
+                .put("pageError", pageError)
+        )
+    }
+
+    private fun executeGeminiWebStop(
+        host: Host?,
+        args: JSONObject
+    ): DextopMcpServer.ToolExecutionResult {
+        if (host == null) return noUiError()
+        val preferredTabId = args.optString("tabId", "").trim()
+        val tab = resolveOrOpenGeminiTab(
+            host = host,
+            openIfMissing = false,
+            navigateFreshApp = false,
+            preferredTabId = preferredTabId
+        ) ?: return DextopMcpServer.ToolExecutionResult.json(
+            JSONObject().put("ok", false).put("stopped", false).put("error", "Gemini Web tab not found"),
+            isError = true
+        )
+        val res = app.adblockManager.executeScriptInTab(tab.url, GEMINI_STOP_JS, 5_000L)
+        return DextopMcpServer.ToolExecutionResult.json(
+            JSONObject()
+                .put("ok", res.optBoolean("ok", true))
+                .put("stopped", res.optBoolean("stopped", false))
+                .put("tabId", tab.id)
+                .put("url", tab.url)
+        )
     }
 
     private fun buildGeminiSubmitJs(prompt: String): String {
@@ -822,6 +940,34 @@ class DextopMcpBridge(private val app: DextopApp) {
     }
 
     companion object {
+        private val GEMINI_STOP_JS = """
+            (function () {
+              try {
+                var stopSelectors = [
+                  'button[aria-label*="Stop" i]',
+                  'button[aria-label*="Hentikan" i]',
+                  'button.stop-button',
+                  '[data-test-id="stop-button"]'
+                ];
+                for (var j = 0; j < stopSelectors.length; j++) {
+                  var s = document.querySelector(stopSelectors[j]);
+                  if (s && s.offsetParent !== null) {
+                    s.click();
+                    return JSON.stringify({ ok: true, stopped: true });
+                  }
+                }
+                var icon = document.querySelector('mat-icon[fonticon="stop"]');
+                if (icon && icon.closest('button')) {
+                  icon.closest('button').click();
+                  return JSON.stringify({ ok: true, stopped: true });
+                }
+                return JSON.stringify({ ok: true, stopped: false });
+              } catch (e) {
+                return JSON.stringify({ ok: false, stopped: false, error: String(e && e.message ? e.message : e) });
+              }
+            })();
+        """.trimIndent()
+
         private val GEMINI_SNAPSHOT_JS = """
             (function () {
               try {

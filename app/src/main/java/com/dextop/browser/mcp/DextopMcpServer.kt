@@ -352,20 +352,45 @@ class DextopMcpServer(
                         schema(
                             JSONObject()
                                 .put("openIfMissing", boolProp("Open gemini.google.com/app if no Gemini tab is open (default false)"))
+                                .put("tabId", strProp("Optional Gemini Web tab ID to inspect"))
                         )
                     )
                 )
                 .put(
                     tool(
                         "gemini_web_prompt",
-                        "Submit a prompt to logged-in Gemini Web (gemini.google.com) inside Dextop, wait until streaming finishes, and return the Markdown reply.",
+                        "Submit a prompt to logged-in Gemini Web (gemini.google.com) inside Dextop. Supports blocking completion or async=true for live polling via gemini_web_poll.",
                         schema(
                             JSONObject()
                                 .put("prompt", strProp("Prompt text to send to Gemini Web"))
+                                .put("tabId", strProp("Optional existing Gemini Web tab ID to continue"))
                                 .put("newChat", boolProp("Start a fresh Gemini conversation at gemini.google.com/app before sending (default false)"))
                                 .put("openIfMissing", boolProp("Open Gemini tab automatically if not open (default true)"))
-                                .put("timeoutMs", intProp("Max wait in ms for full response (default 120000)")),
+                                .put("async", boolProp("Return immediately after submitting prompt so client can stream via gemini_web_poll (default false)"))
+                                .put("timeoutMs", intProp("Max wait in ms for full response when async=false (default 120000)")),
                             listOf("prompt")
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "gemini_web_poll",
+                        "Poll live streaming response state and latest Markdown text from an active Gemini Web tab.",
+                        schema(
+                            JSONObject()
+                                .put("tabId", strProp("Optional Gemini Web tab ID to poll"))
+                                .put("prevResponseCount", intProp("Previous response block count captured on submit"))
+                                .put("prevLastText", strProp("Previous last response text captured on submit"))
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "gemini_web_stop",
+                        "Stop active response generation on a Gemini Web tab by clicking Gemini's Stop button.",
+                        schema(
+                            JSONObject()
+                                .put("tabId", strProp("Optional Gemini Web tab ID to stop"))
                         )
                     )
                 )

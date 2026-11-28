@@ -99,8 +99,16 @@ import com.dextop.browser.tabs.BrowserTab
 import com.dextop.browser.tabs.TabManager
 import com.dextop.browser.tabs.TabSessionCallbacks
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -128,9 +136,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var currentZoomFactor = 1.0f
     private var activeExtensionPopupDialog: androidx.appcompat.app.AlertDialog? = null
     private var lastScrolledActiveTabId: String? = null
+    private var lastObservedActiveTabId: String? = null
     private var isSyncingOmniboxText = false
     private var omniboxSuggestionsPopup: PopupWindow? = null
     private var omniboxSuggestionsAdapter: OmniboxSuggestionAdapter? = null
+    private var omniboxDebounceJob: Job? = null
+    private var findDebounceJob: Job? = null
+    private var findGeneration = 0L
     private var isPrimaryTaskWindow = true
     private var attachedFaviconListener: ((String, String) -> Unit)? = null
     private var attachedOpenTabListener: ((String, Boolean) -> Unit)? = null
@@ -413,6 +425,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         app.mcpBridge.attachHost(this)
         attachedFaviconListener?.let { app.adblockManager.setFaviconListener(it) }
         attachedOpenTabListener?.let { app.adblockManager.setOpenTabListener(it) }
+        syncZoomBadgeFromRuntime()
     }
 
     override fun onPause() {
@@ -425,6 +438,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     override fun onDestroy() {
+        omniboxDebounceJob?.cancel()
+        findDebounceJob?.cancel()
         dismissOmniboxSuggestions()
         runCatching { activeExtensionPopupDialog?.dismiss() }
         activeExtensionPopupDialog = null
@@ -587,6 +602,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         setupOmniboxSuggestions()
 
+        binding.ivSecurityIcon.setOnClickListener { showPageSecurityDialog() }
+
         binding.btnDesktopToggle.setOnClickListener {
             toggleDesktopModeFromUi()
         }
@@ -610,7 +627,15 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
                 val query = s?.toString().orEmpty()
-                performFind(query, backwards = false)
+                findDebounceJob?.cancel()
+                if (query.isEmpty()) {
+                    performFind("", backwards = false)
+                } else {
+                    findDebounceJob = lifecycleScope.launch {
+                        delay(150L)
+                        performFind(query, backwards = false)
+                    }
+                }
             }
         })
 
@@ -618,7 +643,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             if (actionId == EditorInfo.IME_ACTION_SEARCH ||
                 (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             ) {
-                performFind(binding.etFindInput.text?.toString().orEmpty(), backwards = false)
+                findDebounceJob?.cancel()
+                val backwards = event?.isShiftPressed == true
+                performFind(binding.etFindInput.text?.toString().orEmpty(), backwards = backwards)
                 true
             } else {
                 false
@@ -636,6 +663,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun performFind(query: String, backwards: Boolean) {
         val session = tabManager.activeTab()?.session ?: return
+        val gen = ++findGeneration
         if (query.isEmpty()) {
             session.finder.clear()
             binding.tvFindCount.text = "0/0"
@@ -645,6 +673,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
         session.finder.find(query, flags).accept(
             { result ->
+                if (gen != findGeneration || tabManager.activeTab()?.session !== session) return@accept
                 if (result != null) {
                     binding.tvFindCount.text = "${result.current}/${result.total}"
                 }
@@ -663,6 +692,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     private fun closeFindBar() {
+        findDebounceJob?.cancel()
+        ++findGeneration
         binding.findBarContainer.visibility = View.GONE
         binding.etFindInput.setText("")
         tabManager.activeTab()?.session?.finder?.clear()
@@ -673,6 +704,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    omniboxSuggestionsPopup?.isShowing == true || binding.etOmnibox.hasFocus() -> {
+                        dismissOmniboxSuggestions()
+                        blurOmnibox()
+                    }
                     binding.findBarContainer.visibility == View.VISIBLE -> closeFindBar()
                     isFullscreen -> setFullscreen(false)
                     tabManager.activeTab()?.canGoBack == true -> tabManager.activeTab()?.session?.goBack()
@@ -696,29 +731,44 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 launch {
                     combine(
                         tabManager.tabs,
-                        tabManager.activeTabId,
-                        app.adblockManager.status
-                    ) { tabs, activeId, adStatus ->
-                        Triple(tabs, activeId, adStatus)
-                    }.collect { (tabs, activeId, adStatus) ->
-                        tabStripAdapter.submitList(TabStripAdapter.fromTabs(tabs, activeId)) {
+                        tabManager.activeTabId
+                    ) { tabs, activeId ->
+                        TabStripAdapter.fromTabs(tabs, activeId) to activeId
+                    }.distinctUntilChanged().collect { (stripItems, activeId) ->
+                        tabStripAdapter.submitList(stripItems) {
                             binding.tabStripRecycler.post {
                                 updateCaptionExclusionRects()
                                 updateTabStripScrollButtons()
                                 if (activeId != null && activeId != lastScrolledActiveTabId) {
                                     lastScrolledActiveTabId = activeId
-                                    val activePos = tabs.indexOfFirst { it.id == activeId }
-                                    if (activePos in tabs.indices) {
+                                    val activePos = stripItems.indexOfFirst { it.id == activeId }
+                                    if (activePos in stripItems.indices) {
                                         binding.tabStripRecycler.smoothScrollToPosition(activePos)
                                     }
                                 }
                             }
                         }
                         applyDexChromeLayout()
-
-                        val activeTab = tabs.firstOrNull { it.id == activeId }
+                    }
+                }
+                launch {
+                    combine(
+                        tabManager.tabs,
+                        tabManager.activeTabId,
+                        app.adblockManager.status
+                    ) { tabs, activeId, adStatus ->
+                        Triple(tabs.firstOrNull { it.id == activeId }, adStatus.globalEnabled, adStatus.allowlistedHosts)
+                    }.distinctUntilChanged().collect { (activeTab, globalEnabled, allowlistedHosts) ->
                         if (activeTab != null) {
-                            renderActiveTab(activeTab, adStatus.globalEnabled, adStatus.allowlistedHosts)
+                            if (activeTab.id != lastObservedActiveTabId) {
+                                lastObservedActiveTabId = activeTab.id
+                                if (binding.findBarContainer.visibility == View.VISIBLE) {
+                                    findDebounceJob?.cancel()
+                                    ++findGeneration
+                                    binding.tvFindCount.text = "0/0"
+                                }
+                            }
+                            renderActiveTab(activeTab, globalEnabled, allowlistedHosts)
                         }
                     }
                 }
@@ -754,6 +804,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.progressBar.visibility = if (tab.isLoading) View.VISIBLE else View.GONE
         binding.progressBar.progress = tab.progress
 
+        val isPlainHttp = tab.url.startsWith("http://", ignoreCase = true)
         binding.ivSecurityIcon.setImageResource(
             when {
                 tab.isPrivate -> R.drawable.ic_incognito
@@ -761,6 +812,19 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 else -> R.drawable.ic_globe
             }
         )
+        if (isPlainHttp) {
+            binding.ivSecurityIcon.setColorFilter(
+                ContextCompat.getColor(this, R.color.dextop_shield_paused)
+            )
+            binding.ivSecurityIcon.contentDescription = "Not secure (HTTP)"
+        } else {
+            binding.ivSecurityIcon.clearColorFilter()
+            binding.ivSecurityIcon.contentDescription = when {
+                tab.isPrivate -> "Private browsing"
+                tab.isSecure -> "Connection is secure (HTTPS)"
+                else -> "Site information"
+            }
+        }
 
         binding.btnDesktopToggle.setImageResource(
             if (tab.isDesktopMode) R.drawable.ic_desktop else R.drawable.ic_phone
@@ -798,7 +862,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val shortcut = ShortcutDispatcher.resolve(
                 keyCode = event.keyCode,
                 isCtrl = event.isCtrlPressed,
@@ -917,7 +981,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
                 if (isSyncingOmniboxText || !binding.etOmnibox.hasFocus()) return
-                refreshOmniboxSuggestions(s?.toString().orEmpty())
+                val query = s?.toString().orEmpty()
+                omniboxDebounceJob?.cancel()
+                omniboxDebounceJob = lifecycleScope.launch {
+                    delay(90L)
+                    refreshOmniboxSuggestions(query)
+                }
             }
         })
 
@@ -1016,9 +1085,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 elevation = dpToPx(8).toFloat()
             }.also { omniboxSuggestionsPopup = it }
         }
-        popup.width = maxOf(anchor.width, dpToPx(320))
+        val popupWidth = maxOf(anchor.width, dpToPx(320))
         if (!popup.isShowing) {
+            popup.width = popupWidth
             popup.showAsDropDown(anchor, 0, dpToPx(4))
+        } else {
+            popup.update(anchor, 0, dpToPx(4), popupWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -1038,16 +1110,52 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private fun adjustZoom(delta: Float) {
         currentZoomFactor = (currentZoomFactor + delta).coerceIn(0.5f, 2.0f)
         app.geckoRuntime.settings.fontSizeFactor = currentZoomFactor
-        val pct = (currentZoomFactor * 100f).roundToInt()
-        binding.btnZoomBadge.text = "$pct%"
-        binding.btnZoomBadge.visibility = if (pct == 100) View.GONE else View.VISIBLE
+        syncZoomBadgeFromRuntime()
     }
 
     private fun resetZoom() {
         currentZoomFactor = 1.0f
         app.geckoRuntime.settings.fontSizeFactor = 1.0f
-        binding.btnZoomBadge.text = "100%"
-        binding.btnZoomBadge.visibility = View.GONE
+        syncZoomBadgeFromRuntime()
+    }
+
+    private fun syncZoomBadgeFromRuntime() {
+        currentZoomFactor = app.geckoRuntime.settings.fontSizeFactor.coerceIn(0.5f, 2.0f)
+        val pct = (currentZoomFactor * 100f).roundToInt()
+        binding.btnZoomBadge.text = "$pct%"
+        binding.btnZoomBadge.visibility = if (pct == 100) View.GONE else View.VISIBLE
+    }
+
+    private fun showPageSecurityDialog() {
+        val tab = tabManager.activeTab() ?: return
+        val isInternal = tab.url.startsWith("about:", ignoreCase = true) ||
+            tab.url.startsWith("moz-extension://", ignoreCase = true)
+        val connectionLine = when {
+            isInternal -> "Internal Browser Page"
+            tab.isSecure -> "Connection is secure (HTTPS / TLS)"
+            else -> "Not secure (Plain HTTP / Unencrypted)"
+        }
+        val host = tab.securityHost.ifBlank { UrlResolver.extractHost(tab.url).ifBlank { "—" } }
+        val adShieldLine = when {
+            app.adblockManager.isHostAllowlisted(tab.url) -> "Paused on this site"
+            app.adblockManager.status.value.globalEnabled -> "Active"
+            else -> "Globally off"
+        }
+        val details = buildString {
+            append(connectionLine)
+            append("\n\nHost: ").append(host)
+            if (tab.securityOrigin.isNotBlank()) {
+                append("\nOrigin: ").append(tab.securityOrigin)
+            }
+            append("\nPrivate Mode: ").append(if (tab.isPrivate) "Yes (HTTPS-Only enforced)" else "No")
+            append("\nAdShield: ").append(adShieldLine)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Page Security")
+            .setMessage(details)
+            .setNeutralButton("AdShield Settings") { _, _ -> showAdShieldDialog() }
+            .setPositiveButton("Close", null)
+            .show()
     }
 
     private fun setFullscreen(fullscreen: Boolean) {
@@ -1287,20 +1395,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
         }
 
-        dialogBinding.btnAddCustomDomain.setOnClickListener {
-            val raw = dialogBinding.etCustomDomain.text?.toString().orEmpty()
-            if (app.adblockManager.addCustomBlockedDomain(raw)) {
-                dialogBinding.etCustomDomain.setText("")
-                reloadNeeded = true
-                Toast.makeText(this, "Added block rule", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, "Enter a valid domain (e.g. ads.site.com)", Toast.LENGTH_SHORT).show()
-            }
-        }
-
+        val customRuleCount = app.adblockManager.status.value.customBlockedDomains.size
         val shieldDialog = MaterialAlertDialogBuilder(this)
             .setTitle("Dextop AdShield")
             .setView(dialogBinding.root)
+            .setNeutralButton("Custom Rules ($customRuleCount)", null)
             .setPositiveButton("Done", null)
             .setOnDismissListener {
                 if (reloadNeeded) {
@@ -1308,6 +1407,19 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
             }
             .create()
+
+        dialogBinding.btnAddCustomDomain.setOnClickListener {
+            val raw = dialogBinding.etCustomDomain.text?.toString().orEmpty()
+            if (app.adblockManager.addCustomBlockedDomain(raw)) {
+                dialogBinding.etCustomDomain.setText("")
+                reloadNeeded = true
+                shieldDialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)?.text =
+                    "Custom Rules (${app.adblockManager.status.value.customBlockedDomains.size})"
+                Toast.makeText(this, "Added block rule", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Enter a valid domain (e.g. ads.site.com)", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         dialogBinding.btnFingerprintSuite.setOnClickListener {
             shieldDialog.dismiss()
@@ -1320,6 +1432,41 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
 
         shieldDialog.show()
+        shieldDialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            showCustomBlocklistDialog {
+                reloadNeeded = true
+                shieldDialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)?.text =
+                    "Custom Rules (${app.adblockManager.status.value.customBlockedDomains.size})"
+            }
+        }
+    }
+
+    private fun showCustomBlocklistDialog(onChanged: () -> Unit) {
+        val domains = app.adblockManager.status.value.customBlockedDomains.sorted()
+        if (domains.isEmpty()) {
+            Toast.makeText(this, "No custom blocked domains yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val selected = BooleanArray(domains.size)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Custom Blocked Domains")
+            .setMultiChoiceItems(domains.toTypedArray(), selected) { _, which, isChecked ->
+                selected[which] = isChecked
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove Selected") { _, _ ->
+                var removedAny = false
+                domains.forEachIndexed { idx, domain ->
+                    if (selected[idx] && app.adblockManager.removeCustomBlockedDomain(domain)) {
+                        removedAny = true
+                    }
+                }
+                if (removedAny) {
+                    Toast.makeText(this, "Removed selected domain rules", Toast.LENGTH_SHORT).show()
+                    onChanged()
+                }
+            }
+            .show()
     }
 
     private fun showFingerprintSuiteDialog() {
@@ -1823,6 +1970,31 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             return
         }
+        val isApk = record.filename.endsWith(".apk", ignoreCase = true) ||
+            record.mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+        if (isApk && !target.startsWith("content://")) {
+            val file = File(target)
+            if (file.exists()) {
+                promptInstallApk(file)
+                return
+            }
+        }
+        if (isApk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(
+                this,
+                "Allow install unknown apps for Dextop, then tap Open again",
+                Toast.LENGTH_LONG
+            ).show()
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+            return
+        }
         runCatching {
             val uri = if (target.startsWith("content://")) {
                 Uri.parse(target)
@@ -1939,9 +2111,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     private fun showUpdateAvailableDialog(info: RemoteVersionInfo) {
+        val latestLabel = if (info.versionCode > 0) {
+            "v${info.versionName} (${info.versionCode})"
+        } else {
+            "v${info.versionName}"
+        }
         val message = buildString {
             append("Current: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
-            append("Latest: v${info.versionName} (${info.versionCode})\n\n")
+            append("Latest: $latestLabel\n\n")
             if (info.releaseNotes.isNotBlank()) {
                 append(info.releaseNotes)
             } else {
@@ -1961,32 +2138,53 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private fun startUpdateDownload(info: RemoteVersionInfo) {
         Toast.makeText(this, "Downloading Dextop ${info.tag}…", Toast.LENGTH_SHORT).show()
         val filename = "Dextop-${info.tag}-release.apk"
+        val appCtx = applicationContext
         app.downloader.enqueue(
             url = info.apkUrl,
             filename = filename,
             mimeType = "application/vnd.android.package-archive"
         ) { completed ->
-            lifecycleScope.launch {
-                if (isFinishing || isDestroyed) return@launch
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 val apkFile = File(completed.savedPathOrUri)
                 if (!apkFile.exists()) {
-                    Toast.makeText(
-                        this@BrowserActivity,
-                        "Update downloaded to Downloads: ${completed.filename}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            appCtx,
+                            "Update downloaded to Downloads: ${completed.filename}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     return@launch
                 }
                 val valid = UpdateChecker.verifyDownloadedApk(apkFile, info.sha256Url)
                 if (!valid) {
-                    Toast.makeText(
-                        this@BrowserActivity,
-                        "APK checksum verification failed!",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    runCatching { apkFile.delete() }
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            appCtx,
+                            "APK checksum verification failed!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                     return@launch
                 }
-                promptInstallApk(apkFile)
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed) {
+                        promptInstallApk(apkFile)
+                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        appCtx.packageManager.canRequestPackageInstalls()
+                    ) {
+                        runCatching {
+                            appCtx.startActivity(UpdateChecker.buildApkInstallIntent(appCtx, apkFile))
+                        }
+                    } else {
+                        Toast.makeText(
+                            appCtx,
+                            "Verified update ready in Downloads: ${completed.filename}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
             }
         }
         showDownloadsDialog()

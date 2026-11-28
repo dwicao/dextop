@@ -3,6 +3,9 @@
     <external-files-path
         name="downloads_packages"
         path="Download/dextop_dl/packages/" />
+    <external-path
+        name="public_downloads"
+        path="Download/" />
     <files-path
         name="internal_updates"
         path="updates/" />

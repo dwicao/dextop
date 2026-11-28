@@ -1,8 +1,11 @@
 package com.dextop.browser.ui
 
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.R
 import com.dextop.browser.data.OmniboxSuggestion
@@ -11,29 +14,38 @@ import com.dextop.browser.databinding.ItemOmniboxSuggestionBinding
 
 class OmniboxSuggestionAdapter(
     private val onSelect: (OmniboxSuggestion) -> Unit
-) : RecyclerView.Adapter<OmniboxSuggestionAdapter.SuggestionViewHolder>() {
+) : ListAdapter<OmniboxSuggestion, OmniboxSuggestionAdapter.SuggestionViewHolder>(DIFF_CALLBACK) {
 
-    private var items: List<OmniboxSuggestion> = emptyList()
     private var selectedIndex: Int = -1
 
     fun submit(newItems: List<OmniboxSuggestion>) {
-        items = newItems
+        val oldSelected = selectedIndex
         selectedIndex = -1
-        notifyDataSetChanged()
+        if (oldSelected in 0 until currentList.size) {
+            notifyItemChanged(oldSelected)
+        }
+        submitList(newItems)
     }
 
     fun moveSelection(delta: Int): OmniboxSuggestion? {
+        val items = currentList
         if (items.isEmpty()) return null
-        selectedIndex = when {
-            selectedIndex < 0 -> if (delta >= 0) 0 else items.lastIndex
-            else -> (selectedIndex + delta).coerceIn(0, items.lastIndex)
+        val prev = selectedIndex
+        val next = when {
+            prev < 0 -> if (delta >= 0) 0 else items.lastIndex
+            prev == 0 && delta < 0 -> -1
+            else -> (prev + delta).coerceIn(0, items.lastIndex)
         }
-        notifyDataSetChanged()
-        return items[selectedIndex]
+        selectedIndex = next
+        if (prev != next) {
+            if (prev in items.indices) notifyItemChanged(prev)
+            if (next in items.indices) notifyItemChanged(next)
+        }
+        return items.getOrNull(selectedIndex)
     }
 
     fun currentSelected(): OmniboxSuggestion? =
-        items.getOrNull(selectedIndex)
+        currentList.getOrNull(selectedIndex)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SuggestionViewHolder {
         val binding = ItemOmniboxSuggestionBinding.inflate(
@@ -45,16 +57,35 @@ class OmniboxSuggestionAdapter(
     }
 
     override fun onBindViewHolder(holder: SuggestionViewHolder, position: Int) {
-        holder.bind(items[position], position == selectedIndex)
+        holder.bind(getItem(position), position == selectedIndex)
     }
-
-    override fun getItemCount(): Int = items.size
 
     inner class SuggestionViewHolder(private val binding: ItemOmniboxSuggestionBinding) :
         RecyclerView.ViewHolder(binding.root) {
 
+        private val selectableBgResId: Int = TypedValue().also { outValue ->
+            binding.root.context.theme.resolveAttribute(
+                android.R.attr.selectableItemBackground,
+                outValue,
+                true
+            )
+        }.resourceId
+
+        private val highlightedBgColor: Int = ContextCompat.getColor(
+            binding.root.context,
+            R.color.dextop_accent_soft
+        )
+
+        init {
+            binding.suggestionRowRoot.setOnClickListener {
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    onSelect(getItem(pos))
+                }
+            }
+        }
+
         fun bind(item: OmniboxSuggestion, isHighlighted: Boolean) {
-            val ctx = binding.root.context
             binding.tvSuggestionTitle.text = item.title
             binding.tvSuggestionUrl.text = item.url
 
@@ -67,16 +98,20 @@ class OmniboxSuggestionAdapter(
             binding.tvSuggestionBadge.text = badgeText
 
             if (isHighlighted) {
-                binding.suggestionRowRoot.setBackgroundColor(
-                    ContextCompat.getColor(ctx, R.color.dextop_accent_soft)
-                )
+                binding.suggestionRowRoot.setBackgroundColor(highlightedBgColor)
             } else {
-                val outValue = android.util.TypedValue()
-                ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
-                binding.suggestionRowRoot.setBackgroundResource(outValue.resourceId)
+                binding.suggestionRowRoot.setBackgroundResource(selectableBgResId)
             }
+        }
+    }
 
-            binding.suggestionRowRoot.setOnClickListener { onSelect(item) }
+    companion object {
+        private val DIFF_CALLBACK = object : DiffUtil.ItemCallback<OmniboxSuggestion>() {
+            override fun areItemsTheSame(oldItem: OmniboxSuggestion, newItem: OmniboxSuggestion): Boolean =
+                oldItem.source == newItem.source && oldItem.url == newItem.url
+
+            override fun areContentsTheSame(oldItem: OmniboxSuggestion, newItem: OmniboxSuggestion): Boolean =
+                oldItem == newItem
         }
     }
 }

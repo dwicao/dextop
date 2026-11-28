@@ -57,6 +57,9 @@ class McpProtocolTest {
     fun isReadOnlyTool_distinguishesSafeReadAndMutatingTools() {
         assertTrue(McpProtocol.isReadOnlyTool("workspace_read_file"))
         assertTrue(McpProtocol.isReadOnlyTool("workspace_search_files"))
+        assertTrue(McpProtocol.isReadOnlyTool("browser_list_tabs"))
+        assertTrue(McpProtocol.isReadOnlyTool("browser_get_page_snapshot"))
+        assertTrue(McpProtocol.isReadOnlyTool("gemini_web_status"))
         assertFalse(McpProtocol.isReadOnlyTool("workspace_edit_file"))
         assertFalse(McpProtocol.isReadOnlyTool("workspace_run_command"))
     }
@@ -71,6 +74,8 @@ class McpProtocolTest {
         }
         assertTrue(names.contains("gemini_web_status"))
         assertTrue(names.contains("gemini_web_prompt"))
+        assertTrue(names.contains("gemini_web_poll"))
+        assertTrue(names.contains("gemini_web_stop"))
         assertTrue(names.contains("workspace_read_file"))
         assertTrue(names.contains("workspace_edit_file"))
     }

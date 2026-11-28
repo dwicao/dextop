@@ -45,13 +45,15 @@ object DexEnvironment {
 
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         val hasExternalDisplay = displayManager?.displays?.any { display ->
-            display.displayId != Display.DEFAULT_DISPLAY && display.state != Display.STATE_OFF
+            display.displayId != Display.DEFAULT_DISPLAY &&
+                display.state != Display.STATE_OFF &&
+                (display.flags and Display.FLAG_PRIVATE) == 0
         } == true
 
         val hasHardwareInput = hasMouseOrKeyboardAttached()
         val isWide = config.screenWidthDp >= WIDE_VIEWPORT_DP
 
-        val isDesktopEnv = samsungDex || deskUiMode || (hasExternalDisplay && isWide) || (isWide && hasHardwareInput)
+        val isDesktopEnv = samsungDex || deskUiMode || hasExternalDisplay || (isWide && hasHardwareInput)
 
         val effectiveLayout = when (preference) {
             DesktopModePreference.ALWAYS_DESKTOP -> true

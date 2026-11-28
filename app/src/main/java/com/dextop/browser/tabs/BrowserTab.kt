@@ -26,6 +26,9 @@ data class BrowserTab(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isSecure: Boolean = false,
+    val securityHost: String = "",
+    val securityOrigin: String = "",
+    val securityMode: Int = 0,
     val nativeBlockedCount: Int = 0,
     val sessionState: GeckoSession.SessionState? = null
 )

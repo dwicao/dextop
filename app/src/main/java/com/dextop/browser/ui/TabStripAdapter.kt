@@ -5,7 +5,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -26,8 +25,7 @@ class TabStripAdapter(
         val favicon: Bitmap?,
         val isPrivate: Boolean,
         val isPinned: Boolean,
-        val isActive: Boolean,
-        val isLoading: Boolean
+        val isActive: Boolean
     )
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TabViewHolder {
@@ -42,9 +40,56 @@ class TabStripAdapter(
     inner class TabViewHolder(private val binding: ItemTabBinding) :
         RecyclerView.ViewHolder(binding.root) {
 
+        private val density: Float = binding.root.resources.displayMetrics.density
+
+        init {
+            binding.tabItemRoot.setOnClickListener {
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    onSelectTab(getItem(pos).id)
+                }
+            }
+            binding.btnCloseTab.setOnClickListener {
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    val tab = getItem(pos)
+                    if (!tab.isPinned) {
+                        onCloseTab(tab.id)
+                    }
+                }
+            }
+            binding.tabItemRoot.setOnLongClickListener {
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) {
+                    onTabContextMenu(getItem(pos).id, binding.tabItemRoot)
+                    true
+                } else {
+                    false
+                }
+            }
+            // Desktop mouse middle-click closes unpinned tab; right-click opens tab context menu
+            binding.tabItemRoot.setOnGenericMotionListener { _, event ->
+                if (event.action != MotionEvent.ACTION_BUTTON_PRESS) return@setOnGenericMotionListener false
+                val pos = bindingAdapterPosition
+                if (pos == RecyclerView.NO_POSITION) return@setOnGenericMotionListener false
+                val tab = getItem(pos)
+                when {
+                    event.isButtonPressed(MotionEvent.BUTTON_TERTIARY) -> {
+                        if (!tab.isPinned) {
+                            onCloseTab(tab.id)
+                        }
+                        true
+                    }
+                    event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) -> {
+                        onTabContextMenu(tab.id, binding.tabItemRoot)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
         fun bind(item: TabUiItem) {
-            val ctx = binding.root.context
-            val density = ctx.resources.displayMetrics.density
             val targetWidth = ((if (item.isPinned) 124 else 172) * density).roundToInt()
             if (binding.tabItemRoot.layoutParams.width != targetWidth) {
                 binding.tabItemRoot.layoutParams = binding.tabItemRoot.layoutParams.apply {
@@ -65,48 +110,16 @@ class TabStripAdapter(
                 )
             }
 
-            when {
-                item.isActive && item.isPrivate -> {
-                    binding.tabItemRoot.setBackgroundColor(
-                        ContextCompat.getColor(ctx, R.color.dextop_tab_private)
-                    )
+            binding.tabItemRoot.setBackgroundResource(
+                when {
+                    item.isActive && item.isPrivate -> R.drawable.bg_tab_active_private
+                    item.isActive -> R.drawable.bg_tab_active
+                    else -> R.drawable.bg_tab_inactive
                 }
-                item.isActive -> {
-                    binding.tabItemRoot.setBackgroundResource(R.drawable.bg_tab_active)
-                }
-                else -> {
-                    binding.tabItemRoot.setBackgroundResource(R.drawable.bg_tab_inactive)
-                }
-            }
+            )
 
             binding.tvTabTitle.alpha = if (item.isActive) 1.0f else 0.78f
             binding.btnCloseTab.alpha = if (item.isActive) 1.0f else 0.7f
-
-            binding.tabItemRoot.setOnClickListener { onSelectTab(item.id) }
-            binding.btnCloseTab.setOnClickListener { onCloseTab(item.id) }
-            binding.tabItemRoot.setOnLongClickListener {
-                onTabContextMenu(item.id, binding.tabItemRoot)
-                true
-            }
-
-            // Desktop mouse middle-click closes tab; right-click opens tab context menu
-            binding.tabItemRoot.setOnGenericMotionListener { _, event ->
-                if (event.action == MotionEvent.ACTION_BUTTON_PRESS) {
-                    when {
-                        event.isButtonPressed(MotionEvent.BUTTON_TERTIARY) -> {
-                            onCloseTab(item.id)
-                            true
-                        }
-                        event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) -> {
-                            onTabContextMenu(item.id, binding.tabItemRoot)
-                            true
-                        }
-                        else -> false
-                    }
-                } else {
-                    false
-                }
-            }
         }
     }
 
@@ -119,8 +132,7 @@ class TabStripAdapter(
                     favicon = it.favicon,
                     isPrivate = it.isPrivate,
                     isPinned = it.isPinned,
-                    isActive = it.id == activeTabId,
-                    isLoading = it.isLoading
+                    isActive = it.id == activeTabId
                 )
             }
 

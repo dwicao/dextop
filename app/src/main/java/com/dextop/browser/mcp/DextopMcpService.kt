@@ -28,13 +28,15 @@ class DextopMcpService : Service() {
             val appCtx = context.applicationContext
             if (state.enabled && state.keepAliveBackground) {
                 val intent = Intent(appCtx, DextopMcpService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    appCtx.startForegroundService(intent)
-                } else {
-                    appCtx.startService(intent)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        appCtx.startForegroundService(intent)
+                    } else {
+                        appCtx.startService(intent)
+                    }
                 }
             } else {
-                appCtx.stopService(Intent(appCtx, DextopMcpService::class.java))
+                runCatching { appCtx.stopService(Intent(appCtx, DextopMcpService::class.java)) }
             }
         }
     }
@@ -43,13 +45,28 @@ class DextopMcpService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as DextopApp
-        val port = app.mcpServer.startIfEnabled() ?: DextopMcpServer.DEFAULT_PORT
+        val state = app.mcpServer.state.value
+        if (!state.enabled || !state.keepAliveBackground) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val port = app.mcpServer.startIfEnabled()
+        if (port == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         ensureChannel()
 
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, BrowserActivity::class.java),
+            Intent(this, BrowserActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -61,10 +78,16 @@ class DextopMcpService : Service() {
             .setContentIntent(openIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIF_ID, notification)
+        val startedFg = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        }.isSuccess
+        if (!startedFg) {
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }

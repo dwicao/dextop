@@ -20,6 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -76,6 +77,7 @@ class TabManager(
     private val closedTabStack = ArrayDeque<ClosedTabRecord>()
     private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
     private var lastNotifiedActiveSession: GeckoSession? = null
+    private var lastNotifiedWasOpen = false
     private val persistHandler = Handler(Looper.getMainLooper())
     private val persistRunnable = Runnable { persistOpenTabsNow() }
     var persistSessionEnabled: Boolean = true
@@ -129,7 +131,11 @@ class TabManager(
         val currentTabs = _tabs.value
         if (currentTabs.isEmpty()) return
         val nonPrivateTabs = currentTabs.filterNot { it.isPrivate }
-        if (nonPrivateTabs.isEmpty()) return
+        if (nonPrivateTabs.isEmpty()) {
+            // Clear saved non-private session if only private tabs remain open.
+            repository.saveOpenTabsSession(SavedSessionSnapshot(tabs = emptyList(), activeIndex = 0))
+            return
+        }
         val activeId = _activeTabId.value
         val activeIndex = nonPrivateTabs.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
         val savedRecords = nonPrivateTabs.map { tab ->
@@ -196,15 +202,18 @@ class TabManager(
     private fun syncActiveTabForExtensions() {
         val next = activeTab()?.session
         val prev = lastNotifiedActiveSession
-        if (prev === next) {
+        if (prev === next && (next == null || lastNotifiedWasOpen == next.isOpen)) {
             return
         }
-        if (prev != null && prev.isOpen) {
+        if (prev != null && prev !== next && prev.isOpen) {
             runCatching { runtime.webExtensionController.setTabActive(prev, false) }
         }
         lastNotifiedActiveSession = next
         if (next != null && next.isOpen) {
+            lastNotifiedWasOpen = true
             runCatching { runtime.webExtensionController.setTabActive(next, true) }
+        } else {
+            lastNotifiedWasOpen = false
         }
     }
 
@@ -215,12 +224,14 @@ class TabManager(
         select: Boolean = true,
         openAdjacent: Boolean = false
     ): BrowserTab {
+        val resolvedUrl = initialUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { UrlResolver.resolveInput(it, repository.searchEngine) }
         val session = createConfiguredSession(isPrivate = isPrivate, desktopMode = desktopMode)
         val tab = BrowserTab(
             session = session,
             isPrivate = isPrivate,
             isDesktopMode = desktopMode,
-            url = initialUrl.orEmpty()
+            url = resolvedUrl.orEmpty()
         )
         wireSessionDelegates(tab.id, session)
         session.open(runtime)
@@ -237,8 +248,8 @@ class TabManager(
         if (select || _activeTabId.value == null) {
             setActiveTabInternal(tab.id)
         }
-        if (!initialUrl.isNullOrBlank()) {
-            session.loadUri(initialUrl)
+        if (!resolvedUrl.isNullOrBlank()) {
+            session.loadUri(resolvedUrl)
         }
         return tab
     }
@@ -261,7 +272,7 @@ class TabManager(
             session.open(runtime)
         }
         _tabs.value = _tabs.value + tab
-        if (select) {
+        if (select || _activeTabId.value == null) {
             setActiveTabInternal(tab.id)
         }
         return tab
@@ -344,6 +355,7 @@ class TabManager(
         }
 
         val updated = list.filterNot { it.id == tabId }
+        recentDesktopRewrites.remove(tabId)
         if (updated.isEmpty()) {
             callbacks.onSessionClosed(closing.session)
             closing.session.close()
@@ -364,6 +376,7 @@ class TabManager(
             setActiveTabInternal(updated[nextIdx].id)
         } else {
             _tabs.value = updated
+            schedulePersistOpenTabs()
         }
         callbacks.onSessionClosed(closing.session)
         closing.session.close()
@@ -415,6 +428,8 @@ class TabManager(
             }
         }
         _tabs.value = current.filterNot { it.id in closingIds }
+        closingIds.forEach { recentDesktopRewrites.remove(it) }
+        schedulePersistOpenTabs()
         toClose.forEach { closing ->
             callbacks.onSessionClosed(closing.session)
             closing.session.close()
@@ -756,12 +771,11 @@ class TabManager(
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
-        val current = _tabs.value
-        val idx = current.indexOfFirst { it.id == tabId }
-        if (idx < 0) return
-        val mutable = current.toMutableList()
-        mutable[idx] = transform(mutable[idx])
-        _tabs.value = mutable
+        _tabs.update { current ->
+            val idx = current.indexOfFirst { it.id == tabId }
+            if (idx < 0) current
+            else current.toMutableList().apply { this[idx] = transform(this[idx]) }
+        }
     }
 
     private fun findTab(tabId: String): BrowserTab? = _tabs.value.firstOrNull { it.id == tabId }
@@ -855,10 +869,12 @@ class TabManager(
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 ensureActiveSessionNotified(session)
-                adblockManager.clearPageStats(url)
-                session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(url)
                 val tabSnapshot = findTab(tabId)
                 val isPriv = tabSnapshot?.isPrivate == true
+                if (!isPriv) {
+                    adblockManager.clearPageStats(url)
+                }
+                session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(url)
                 val nextOrigin = FaviconLoader.normalizeOriginKey(url)
                 val prevOrigin = FaviconLoader.normalizeOriginKey(tabSnapshot?.url)
                 val cached = FaviconLoader.getCachedForPage(url, isPriv)
@@ -869,6 +885,10 @@ class TabManager(
                         favicon = if (keepExisting) it.favicon else cached,
                         isLoading = true,
                         progress = 10,
+                        isSecure = false,
+                        securityHost = "",
+                        securityOrigin = "",
+                        securityMode = 0,
                         nativeBlockedCount = 0
                     )
                 }
@@ -908,7 +928,14 @@ class TabManager(
                 session: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
             ) {
-                updateTab(tabId) { it.copy(isSecure = securityInfo.isSecure) }
+                updateTab(tabId) {
+                    it.copy(
+                        isSecure = securityInfo.isSecure,
+                        securityHost = securityInfo.host.orEmpty(),
+                        securityOrigin = securityInfo.origin.orEmpty(),
+                        securityMode = securityInfo.securityMode
+                    )
+                }
             }
 
             override fun onSessionStateChange(

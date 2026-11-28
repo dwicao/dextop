@@ -40,6 +40,12 @@ object McpProtocol {
         "workspace_list_dir",
         "workspace_read_file",
         "workspace_search_files",
+        "browser_list_tabs",
+        "browser_get_page_snapshot",
+        "browser_adshield_status",
+        "browser_extensions_list",
+        "gemini_web_status",
+        "gemini_web_poll",
         "var_inspect",
         "phone_device_info",
         "phone_screen_tree",
@@ -263,7 +269,7 @@ object McpProtocol {
             Protocol:
             1. Think concisely, then invoke a tool by outputting ONLY valid JSON inside:
             <mcp_call>{"tool":"TOOL_NAME","arguments":{...}}</mcp_call>
-            2. Emit ONE <mcp_call> when you need inspection/edits, wait for <mcp_result>, then continue step-by-step until the task is complete and verified.
+            2. You may batch multiple read-only inspection calls (e.g. `workspace_read_file`, `workspace_list_dir`, `workspace_search_files`, `browser_get_page_snapshot`) in a single response; for edits or shell commands, emit ONE <mcp_call>, wait for <mcp_result>, and verify step-by-step.
             3. Prefer targeted `workspace_read_file` (with startLine/endLine) and `workspace_edit_file` over overwriting whole files. If `phone_shizuku_exec` is present, you can also run shell/build commands via Shizuku.
             </dextop_agent_system>
         """.trimIndent()

@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -241,6 +242,7 @@ class AdblockManager(context: Context) {
     private val pendingMcpEvals = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val faviconListeners = mutableListOf<java.lang.ref.WeakReference<(String, String) -> Unit>>()
     private val openTabListeners = mutableListOf<java.lang.ref.WeakReference<(String, Boolean) -> Unit>>()
+    @Volatile
     private var activePort: WebExtension.Port? = null
     private var attachedRuntime: GeckoRuntime? = null
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -458,11 +460,16 @@ class AdblockManager(context: Context) {
 
     @OptIn(ExperimentalGeckoViewApi::class)
     fun syncNativeFingerprintPrefs(desktopMode: Boolean = lastDesktopModeForSync) {
+        val desktopChanged = lastDesktopModeForSync != desktopMode
         lastDesktopModeForSync = desktopMode
         val snap = _status.value
         val config = snap.toShieldConfig(desktopMode)
         val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config)
-        if (specs == lastSyncedNativePrefSpecs) {
+        val prefsUnchanged = specs == lastSyncedNativePrefSpecs
+        if (desktopChanged) {
+            pushConfigToExtension()
+        }
+        if (prefsUnchanged) {
             return
         }
 
@@ -668,35 +675,44 @@ class AdblockManager(context: Context) {
         val deltaBytes = AdblockRuleMatcher.estimateBytesSaved(resourceType)
         val deltaTimeMs = AdblockRuleMatcher.estimateTimeSavedMs(resourceType)
 
-        val snap = _status.value
-        val nextAds = snap.lifetimeAdsBlocked + if (!isTracker) 1L else 0L
-        val nextTrackers = snap.lifetimeTrackersBlocked + if (isTracker) 1L else 0L
-        val nextFp = snap.lifetimeFingerprintingBlocked + if (isFingerprinting) 1L else 0L
-        val nextBytes = snap.lifetimeBytesSaved + deltaBytes
-        val nextTimeMs = snap.lifetimeTimeSavedMs + deltaTimeMs
-
         val sortedTop = topDomainCounts.entries
             .sortedByDescending { it.value }
             .take(MAX_TOP_DOMAINS)
             .associate { it.key to it.value }
+        val pageMapSnapshot = pageStatsMap.toMap()
 
-        _status.value = snap.copy(
-            totalBlockedSession = snap.totalBlockedSession + 1L,
-            sessionBytesSaved = snap.sessionBytesSaved + deltaBytes,
-            sessionTimeSavedMs = snap.sessionTimeSavedMs + deltaTimeMs,
-            lifetimeAdsBlocked = nextAds,
-            lifetimeTrackersBlocked = nextTrackers,
-            lifetimeFingerprintingBlocked = nextFp,
-            lifetimeBytesSaved = nextBytes,
-            lifetimeTimeSavedMs = nextTimeMs,
-            topBlockedDomains = sortedTop,
-            blockedByPageHost = pageStatsMap.toMap()
-        )
+        var updatedSnap = _status.value
+        _status.update { snap ->
+            val nextAds = snap.lifetimeAdsBlocked + if (!isTracker) 1L else 0L
+            val nextTrackers = snap.lifetimeTrackersBlocked + if (isTracker) 1L else 0L
+            val nextFp = snap.lifetimeFingerprintingBlocked + if (isFingerprinting) 1L else 0L
+            val nextBytes = snap.lifetimeBytesSaved + deltaBytes
+            val nextTimeMs = snap.lifetimeTimeSavedMs + deltaTimeMs
+            snap.copy(
+                totalBlockedSession = snap.totalBlockedSession + 1L,
+                sessionBytesSaved = snap.sessionBytesSaved + deltaBytes,
+                sessionTimeSavedMs = snap.sessionTimeSavedMs + deltaTimeMs,
+                lifetimeAdsBlocked = nextAds,
+                lifetimeTrackersBlocked = nextTrackers,
+                lifetimeFingerprintingBlocked = nextFp,
+                lifetimeBytesSaved = nextBytes,
+                lifetimeTimeSavedMs = nextTimeMs,
+                topBlockedDomains = sortedTop,
+                blockedByPageHost = pageMapSnapshot
+            ).also { updatedSnap = it }
+        }
 
         val now = System.currentTimeMillis()
         if (now - lastStatsFlushAt > 1500L) {
             lastStatsFlushAt = now
-            persistLifetimeStats(nextAds, nextTrackers, nextFp, nextBytes, nextTimeMs, sortedTop)
+            persistLifetimeStats(
+                updatedSnap.lifetimeAdsBlocked,
+                updatedSnap.lifetimeTrackersBlocked,
+                updatedSnap.lifetimeFingerprintingBlocked,
+                updatedSnap.lifetimeBytesSaved,
+                updatedSnap.lifetimeTimeSavedMs,
+                sortedTop
+            )
         }
     }
 
@@ -748,7 +764,7 @@ class AdblockManager(context: Context) {
     fun clearPageStats(url: String?) {
         val host = AdblockRuleMatcher.normalizeHost(url) ?: return
         pageStatsMap.remove(host)
-        _status.value = _status.value.copy(blockedByPageHost = pageStatsMap.toMap())
+        _status.update { it.copy(blockedByPageHost = pageStatsMap.toMap()) }
     }
 
     fun statsForUrl(url: String?): PageBlockStats {
@@ -936,21 +952,42 @@ class AdblockManager(context: Context) {
 
     fun addCustomBlockedDomain(rawDomain: String): Boolean {
         val normalized = AdblockRuleMatcher.normalizeHost(rawDomain) ?: return false
-        val current = _status.value.customBlockedDomains.toMutableSet()
-        if (!current.add(normalized)) return false
-        prefs.edit().putStringSet(KEY_CUSTOM_RULES, current).apply()
-        _status.value = _status.value.copy(customBlockedDomains = current.toSet())
-        pushConfigToExtension()
-        return true
-    }
-
-    fun removeCustomBlockedDomain(domain: String) {
-        val current = _status.value.customBlockedDomains.toMutableSet()
-        if (current.remove(domain)) {
-            prefs.edit().putStringSet(KEY_CUSTOM_RULES, current).apply()
-            _status.value = _status.value.copy(customBlockedDomains = current.toSet())
+        var added = false
+        _status.update { snap ->
+            val current = snap.customBlockedDomains.toMutableSet()
+            if (current.add(normalized)) {
+                added = true
+                prefs.edit().putStringSet(KEY_CUSTOM_RULES, current).apply()
+                snap.copy(customBlockedDomains = current.toSet())
+            } else {
+                snap
+            }
+        }
+        if (added) {
             pushConfigToExtension()
         }
+        return added
+    }
+
+    fun removeCustomBlockedDomain(domain: String): Boolean {
+        val normalized = AdblockRuleMatcher.normalizeHost(domain)
+            ?: domain.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() }
+            ?: return false
+        var removed = false
+        _status.update { snap ->
+            val current = snap.customBlockedDomains.toMutableSet()
+            if (current.remove(normalized) || current.remove(domain)) {
+                removed = true
+                prefs.edit().putStringSet(KEY_CUSTOM_RULES, current).apply()
+                snap.copy(customBlockedDomains = current.toSet())
+            } else {
+                snap
+            }
+        }
+        if (removed) {
+            pushConfigToExtension()
+        }
+        return removed
     }
 
     private fun pushConfigToExtension() {
