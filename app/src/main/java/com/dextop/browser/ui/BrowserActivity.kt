@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -56,7 +57,11 @@ import com.dextop.browser.databinding.ActivityBrowserBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
+import com.dextop.browser.databinding.DialogMcpBinding
 import com.dextop.browser.extensions.ExtensionManager
+import com.dextop.browser.mcp.DextopMcpBridge
+import com.dextop.browser.mcp.DextopMcpServer
+import com.dextop.browser.mcp.DextopMcpService
 import com.dextop.browser.dex.BrowserShortcut
 import com.dextop.browser.dex.DesktopModePreference
 import com.dextop.browser.dex.DexEnvironment
@@ -76,7 +81,7 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
 import kotlin.math.roundToInt
 
-class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManager.UiHost {
+class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManager.UiHost, DextopMcpBridge.Host {
 
     private lateinit var binding: ActivityBrowserBinding
     private lateinit var app: DextopApp
@@ -119,8 +124,21 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         app = application as DextopApp
         app.extensionManager.setUiHost(this)
+        app.mcpBridge.attachHost(this)
         app.adblockManager.setFaviconListener { pageUrl, iconUrl ->
             runOnUiThread { tabManager.onFaviconDiscovered(pageUrl, iconUrl) }
+        }
+        app.adblockManager.setOpenTabListener { url, select ->
+            runOnUiThread {
+                val active = tabManager.activeTab()
+                tabManager.openNewTab(
+                    initialUrl = url,
+                    isPrivate = active?.isPrivate ?: false,
+                    desktopMode = active?.isDesktopMode ?: dexState.effectiveDesktopUserAgent,
+                    select = select,
+                    openAdjacent = true
+                )
+            }
         }
         promptHelper = GeckoPromptHelper(this)
         dexState = DexEnvironment.inspect(
@@ -306,8 +324,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).roundToInt()
 
     override fun onDestroy() {
+        app.mcpBridge.attachHost(null)
         app.extensionManager.setUiHost(null)
         app.adblockManager.setFaviconListener(null)
+        app.adblockManager.setOpenTabListener(null)
         binding.geckoView.releaseSession()
         tabManager.closeAllSessions()
         super.onDestroy()
@@ -329,6 +349,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         if (app.repository.desktopModePreference == DesktopModePreference.AUTO_DEX) {
             tabManager.syncDesktopModeForAutoDex(dexState.effectiveDesktopUserAgent)
         }
+        tabManager.refreshViewportMode(config.screenWidthDp)
         applyDexChromeLayout()
     }
 
@@ -815,6 +836,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 R.id.action_downloads -> handleShortcut(BrowserShortcut.OPEN_DOWNLOADS)
                 R.id.action_extensions -> {
                     showExtensionsDialog()
+                    true
+                }
+                R.id.action_mcp_server -> {
+                    showMcpServerDialog()
                     true
                 }
                 R.id.action_adshield -> {
@@ -1540,6 +1565,82 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     override fun notifyExtensionEvent(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    override fun browserTabManager(): TabManager = tabManager
+
+    override fun captureViewportBitmap(): GeckoResult<Bitmap>? = binding.geckoView.capturePixels()
+
+    override fun defaultDesktopMode(): Boolean = dexState.effectiveDesktopUserAgent
+
+    private fun showMcpServerDialog() {
+        val mcpBinding = DialogMcpBinding.inflate(layoutInflater)
+
+        fun renderMcpState() {
+            val s = app.mcpServer.state.value
+            mcpBinding.tvMcpStatus.text = if (s.running) {
+                "Running on ${s.endpointUrl}"
+            } else {
+                "MCP Server stopped"
+            }
+            mcpBinding.switchMcpEnabled.setOnCheckedChangeListener(null)
+            mcpBinding.switchMcpEnabled.isChecked = s.running
+            mcpBinding.switchMcpEnabled.setOnCheckedChangeListener { _, isChecked ->
+                if (isChecked) {
+                    app.mcpServer.start()
+                } else {
+                    app.mcpServer.stop(disablePref = true)
+                }
+                DextopMcpService.syncServiceState(this, app.mcpServer.state.value)
+                renderMcpState()
+            }
+
+            mcpBinding.switchMcpAuth.setOnCheckedChangeListener(null)
+            mcpBinding.switchMcpAuth.isChecked = s.requireAuth
+            mcpBinding.switchMcpAuth.setOnCheckedChangeListener { _, isChecked ->
+                app.mcpServer.setRequireAuth(isChecked)
+                renderMcpState()
+            }
+
+            mcpBinding.switchMcpKeepAlive.setOnCheckedChangeListener(null)
+            mcpBinding.switchMcpKeepAlive.isChecked = s.keepAliveBackground
+            mcpBinding.switchMcpKeepAlive.setOnCheckedChangeListener { _, isChecked ->
+                app.mcpServer.setKeepAliveBackground(isChecked)
+                DextopMcpService.syncServiceState(this, app.mcpServer.state.value)
+                renderMcpState()
+            }
+
+            mcpBinding.tvMcpConfigPreview.text = DextopMcpServer.buildAntigravityConfigSnippet(s)
+        }
+
+        renderMcpState()
+
+        mcpBinding.btnMcpCopyUrl.setOnClickListener {
+            copyToClipboard("Dextop MCP URL", app.mcpServer.state.value.endpointUrl)
+        }
+        mcpBinding.btnMcpCopyAuth.setOnClickListener {
+            val s = app.mcpServer.state.value
+            if (!s.requireAuth || s.authToken.isBlank()) {
+                Toast.makeText(this, "Bearer auth is disabled", Toast.LENGTH_SHORT).show()
+            } else {
+                copyToClipboard("MCP Auth Header", "Bearer ${s.authToken}")
+            }
+        }
+        mcpBinding.btnMcpCopyJson.setOnClickListener {
+            val snippet = DextopMcpServer.buildAntigravityConfigSnippet(app.mcpServer.state.value)
+            copyToClipboard("mcp_config.json", snippet)
+        }
+        mcpBinding.btnMcpRegenToken.setOnClickListener {
+            app.mcpServer.regenerateToken()
+            renderMcpState()
+            Toast.makeText(this, "Generated new Bearer token", Toast.LENGTH_SHORT).show()
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Antigravity Go MCP Server")
+            .setView(mcpBinding.root)
+            .setPositiveButton("Done", null)
+            .show()
     }
 
     override fun onContextMenuRequested(

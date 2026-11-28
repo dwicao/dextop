@@ -36,6 +36,9 @@
         android:id="@+id/action_extensions"
         android:title="Firefox Extensions (Add-ons)" />
     <item
+        android:id="@+id/action_mcp_server"
+        android:title="Antigravity MCP Server" />
+    <item
         android:id="@+id/action_adshield"
         android:title="AdShield Settings" />
     <item

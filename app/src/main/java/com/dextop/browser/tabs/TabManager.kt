@@ -66,7 +66,8 @@ class TabManager(
         initialUrl: String? = repository.homeUrl,
         isPrivate: Boolean = false,
         desktopMode: Boolean = true,
-        select: Boolean = true
+        select: Boolean = true,
+        openAdjacent: Boolean = false
     ): BrowserTab {
         val session = createConfiguredSession(isPrivate = isPrivate, desktopMode = desktopMode)
         val tab = BrowserTab(
@@ -78,7 +79,13 @@ class TabManager(
         wireSessionDelegates(tab.id, session)
         session.open(runtime)
 
-        _tabs.value = _tabs.value + tab
+        val current = _tabs.value
+        val activeIdx = current.indexOfFirst { it.id == _activeTabId.value }
+        _tabs.value = if (openAdjacent && activeIdx >= 0) {
+            current.toMutableList().apply { add(activeIdx + 1, tab) }
+        } else {
+            current + tab
+        }
         if (select || _activeTabId.value == null) {
             _activeTabId.value = tab.id
         }
@@ -246,6 +253,26 @@ class TabManager(
         }
     }
 
+    fun refreshViewportMode(screenWidthDp: Int = appContext.resources.configuration.screenWidthDp) {
+        _tabs.value.forEach { tab ->
+            tab.session.settings.viewportMode = resolveViewportMode(tab.isDesktopMode, screenWidthDp)
+        }
+    }
+
+    private fun resolveViewportMode(
+        desktopMode: Boolean,
+        screenWidthDp: Int = appContext.resources.configuration.screenWidthDp
+    ): Int {
+        if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        // On Samsung DeX / wide windows (>= 720dp), render at native 1:1 CSS pixels (VIEWPORT_MODE_MOBILE)
+        // so responsive sites like GitHub profiles never shrink-to-fit tiny when nested blocks overflow.
+        return if (screenWidthDp >= 720) {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        }
+    }
+
     fun refreshTrackingProtectionForUrl(url: String?) {
         val protected = adblockManager.isProtectedForUrl(url)
         activeTab()?.let { tab ->
@@ -297,10 +324,7 @@ class TabManager(
                 if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
             )
-            .viewportMode(
-                if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-            )
+            .viewportMode(resolveViewportMode(desktopMode))
             .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
             .allowJavascript(true)
             .suspendMediaWhenInactive(false)
@@ -312,9 +336,7 @@ class TabManager(
         session.settings.userAgentMode =
             if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
             else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
-        session.settings.viewportMode =
-            if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        session.settings.viewportMode = resolveViewportMode(desktopMode)
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {

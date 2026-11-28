@@ -120,28 +120,6 @@
         });
       };
     }
-
-    // Ensure viewport meta doesn't collapse desktop width to narrow device-width
-    const normalizeViewport = () => {
-      try {
-        if (!document.head || (document.contentType && !document.contentType.includes("html"))) {
-          return;
-        }
-        const meta = document.querySelector('meta[name="viewport"]');
-        if (meta) {
-          const content = meta.getAttribute("content") || "";
-          if (/width\s*=\s*device-width/i.test(content)) {
-            meta.setAttribute("content", content.replace(/width\s*=\s*device-width/i, "width=1280"));
-          }
-        }
-      } catch (e) {}
-    };
-
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", normalizeViewport, { once: true });
-    } else {
-      normalizeViewport();
-    }
   } catch (e) {
     // Non-fatal safeguard
   }

@@ -6,6 +6,9 @@ import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.MultiConnectionDownloader
 import com.dextop.browser.extensions.ExtensionManager
+import com.dextop.browser.mcp.DextopMcpBridge
+import com.dextop.browser.mcp.DextopMcpServer
+import com.dextop.browser.mcp.DextopMcpService
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -25,6 +28,12 @@ class DextopApp : Application() {
         private set
 
     lateinit var extensionManager: ExtensionManager
+        private set
+
+    lateinit var mcpBridge: DextopMcpBridge
+        private set
+
+    lateinit var mcpServer: DextopMcpServer
         private set
 
     override fun onCreate() {
@@ -89,5 +98,12 @@ class DextopApp : Application() {
         }
         adblockManager.installAndAttach(geckoRuntime)
         extensionManager.attach(geckoRuntime)
+
+        mcpBridge = DextopMcpBridge(this)
+        mcpServer = DextopMcpServer(this) { toolName, args ->
+            mcpBridge.executeTool(toolName, args)
+        }
+        mcpServer.startIfEnabled()
+        DextopMcpService.syncServiceState(this, mcpServer.state.value)
     }
 }

@@ -1,9 +1,9 @@
 {
-  "versionName": "1.0.5",
-  "versionCode": 6,
-  "tag": "v1.0.5",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.5/Dextop-v1.0.5-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.5/Dextop-v1.0.5-release.apk.sha256",
-  "releaseNotes": "Display real website favicons in browser tabs and add full Firefox WebExtension support (.xpi file/URL install, addons.mozilla.org store, extension popups, options, enable/disable & private browsing controls).",
+  "versionName": "1.0.6",
+  "versionCode": 7,
+  "tag": "v1.0.6",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.6/Dextop-v1.0.6-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.6/Dextop-v1.0.6-release.apk.sha256",
+  "releaseNotes": "Fix tiny nested desktop viewport zoom-out on responsive sites like GitHub profiles, add middle-click & Ctrl+Click to open links in new tabs, and add built-in Antigravity Go Streamable HTTP MCP Server.",
   "publishedAt": "2026-11-28"
 }

@@ -3,13 +3,17 @@ package com.dextop.browser.adblock
 import android.content.Context
 import android.content.SharedPreferences
 import com.dextop.browser.crash.CrashLogger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 data class AdblockStatus(
@@ -71,11 +75,42 @@ class AdblockManager(context: Context) {
 
     private val pageStatsMap = ConcurrentHashMap<String, PageBlockStats>()
     private val hostFaviconHints = ConcurrentHashMap<String, String>()
+    private val pendingMcpEvals = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private var faviconListener: ((String, String) -> Unit)? = null
+    private var openTabListener: ((String, Boolean) -> Unit)? = null
     private var activePort: WebExtension.Port? = null
 
     fun setFaviconListener(listener: ((pageUrl: String, iconUrl: String) -> Unit)?) {
         faviconListener = listener
+    }
+
+    fun setOpenTabListener(listener: ((url: String, select: Boolean) -> Unit)?) {
+        openTabListener = listener
+    }
+
+    fun executeScriptInTab(targetUrl: String?, code: String, timeoutMs: Long = 10_000L): JSONObject {
+        val port = activePort ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "WebExtension bridge not connected yet")
+        val requestId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<JSONObject>()
+        pendingMcpEvals[requestId] = deferred
+        return try {
+            val payload = JSONObject()
+                .put("type", "mcpExec")
+                .put("requestId", requestId)
+                .put("targetUrl", targetUrl.orEmpty())
+                .put("code", code)
+            port.postMessage(payload)
+            runBlocking {
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+                    ?: JSONObject().put("ok", false).put("error", "Script execution timed out")
+            }
+        } catch (err: Throwable) {
+            JSONObject().put("ok", false).put("error", err.message ?: "Script execution failed")
+        } finally {
+            pendingMcpEvals.remove(requestId)
+        }
     }
 
     fun getFaviconHint(pageUrl: String?): String? {
@@ -150,6 +185,30 @@ class AdblockManager(context: Context) {
                     }
                     faviconListener?.invoke(pageUrl, iconUrl)
                 }
+            }
+            "openInNewTab" -> {
+                val url = json.optString("url")
+                val active = json.optBoolean("active", false)
+                if (url.isNotBlank()) {
+                    openTabListener?.invoke(url, active)
+                }
+            }
+            "mcpExecResult" -> {
+                val requestId = json.optString("requestId")
+                val deferred = pendingMcpEvals.remove(requestId) ?: return
+                if (!json.optBoolean("ok", false)) {
+                    deferred.complete(
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", json.optString("error", "Script evaluation failed"))
+                    )
+                    return
+                }
+                val rawResult = json.optString("resultJson", "")
+                val parsed = runCatching { JSONObject(rawResult) }.getOrElse {
+                    JSONObject().put("ok", true).put("value", rawResult)
+                }
+                deferred.complete(parsed)
             }
         }
     }

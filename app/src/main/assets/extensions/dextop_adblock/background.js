@@ -270,6 +270,17 @@ function connectNativeBridge() {
             msg.customBlockedDomains.map((h) => String(h).toLowerCase())
           );
         }
+      } else if (msg.type === "mcpExec" && msg.requestId) {
+        const requestId = String(msg.requestId);
+        const targetUrl = String(msg.targetUrl || "");
+        const code = String(msg.code || "null");
+        runMcpExec(targetUrl, code).then((res) => {
+          if (nativePort) {
+            try {
+              nativePort.postMessage(Object.assign({ type: "mcpExecResult", requestId }, res));
+            } catch (e) {}
+          }
+        });
       }
     });
     nativePort.onDisconnect.addListener(() => {
@@ -278,6 +289,35 @@ function connectNativeBridge() {
     });
   } catch (e) {
     nativePort = null;
+  }
+}
+
+async function runMcpExec(targetUrl, code) {
+  try {
+    const tabs = await browser.tabs.query({});
+    const target =
+      (targetUrl && tabs.find((t) => t.url === targetUrl && t.active)) ||
+      (targetUrl && tabs.find((t) => t.url === targetUrl)) ||
+      tabs.find((t) => t.active) ||
+      tabs[0];
+    if (!target || typeof target.id !== "number") {
+      return { ok: false, error: "No active browser tab available" };
+    }
+    const results = await browser.tabs.executeScript(target.id, {
+      code,
+      runAt: "document_idle"
+    });
+    const raw = Array.isArray(results) && results.length > 0 ? results[0] : null;
+    return {
+      ok: true,
+      tabUrl: target.url || "",
+      resultJson: typeof raw === "string" ? raw : JSON.stringify({ ok: true, value: raw })
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      error: String((e && e.message) || e || "executeScript failed")
+    };
   }
 }
 
@@ -504,6 +544,20 @@ browser.runtime.onMessage.addListener((message, sender) => {
     const iconUrl = message.iconUrl || "";
     if (pageUrl && iconUrl) {
       notifyFaviconDiscovered(pageUrl, iconUrl);
+    }
+    return Promise.resolve({ ok: true });
+  }
+
+  if (message.type === "openInNewTab") {
+    const url = message.url || "";
+    if (url && nativePort) {
+      try {
+        nativePort.postMessage({
+          type: "openInNewTab",
+          url,
+          active: Boolean(message.active)
+        });
+      } catch (e) {}
     }
     return Promise.resolve({ ok: true });
   }
