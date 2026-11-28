@@ -5,6 +5,7 @@ import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.UrlResolver
+import com.dextop.browser.dex.DexEnvironment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,6 +46,7 @@ class TabManager(
     private val repository: BrowserRepository,
     private val callbacks: TabSessionCallbacks
 ) {
+    private val uiContext = context
     private val appContext = context.applicationContext
     private val tabScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -98,7 +100,8 @@ class TabManager(
     fun openTabWithExistingSession(
         session: GeckoSession,
         desktopMode: Boolean,
-        select: Boolean = true
+        select: Boolean = true,
+        openIfClosed: Boolean = true
     ): BrowserTab {
         val isPrivate = session.settings.usePrivateMode
         applyDesktopSettings(session, desktopMode)
@@ -108,7 +111,7 @@ class TabManager(
             isDesktopMode = desktopMode
         )
         wireSessionDelegates(tab.id, session)
-        if (!session.isOpen) {
+        if (openIfClosed && !session.isOpen) {
             session.open(runtime)
         }
         _tabs.value = _tabs.value + tab
@@ -121,7 +124,8 @@ class TabManager(
     fun openExtensionTab(
         initialUrl: String?,
         desktopMode: Boolean = true,
-        select: Boolean = true
+        select: Boolean = true,
+        openSession: Boolean = false
     ): GeckoSession {
         val session = createConfiguredSession(isPrivate = false, desktopMode = desktopMode)
         val tab = BrowserTab(
@@ -131,7 +135,12 @@ class TabManager(
             url = initialUrl.orEmpty()
         )
         wireSessionDelegates(tab.id, session)
-        session.open(runtime)
+        if (openSession) {
+            session.open(runtime)
+            if (!initialUrl.isNullOrBlank()) {
+                session.loadUri(initialUrl)
+            }
+        }
         _tabs.value = _tabs.value + tab
         if (select || _activeTabId.value == null) {
             _activeTabId.value = tab.id
@@ -253,7 +262,7 @@ class TabManager(
         }
     }
 
-    fun refreshViewportMode(screenWidthDp: Int = appContext.resources.configuration.screenWidthDp) {
+    fun refreshViewportMode(screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp) {
         _tabs.value.forEach { tab ->
             tab.session.settings.viewportMode = resolveViewportMode(tab.isDesktopMode, screenWidthDp)
         }
@@ -261,12 +270,13 @@ class TabManager(
 
     private fun resolveViewportMode(
         desktopMode: Boolean,
-        screenWidthDp: Int = appContext.resources.configuration.screenWidthDp
+        screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp
     ): Int {
         if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-        // On Samsung DeX / wide windows (>= 720dp), render at native 1:1 CSS pixels (VIEWPORT_MODE_MOBILE)
-        // so responsive sites like GitHub profiles never shrink-to-fit tiny when nested blocks overflow.
-        return if (screenWidthDp >= 720) {
+        val dex = DexEnvironment.inspect(uiContext, uiContext.resources.configuration)
+        // Use native 1:1 CSS pixels (VIEWPORT_MODE_MOBILE) on Samsung DeX, external displays,
+        // or windows >= 540dp so responsive sites like GitHub profiles stay 1:1 without recursive shrink-out.
+        return if (screenWidthDp >= 540 || dex.isSamsungDex || dex.isDeskUiMode || dex.hasExternalDisplay) {
             GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         } else {
             GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
@@ -518,12 +528,15 @@ class TabManager(
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny>? {
                 val uri = request.uri
-                val isWebScheme = uri.startsWith("http://", ignoreCase = true) ||
-                    uri.startsWith("https://", ignoreCase = true) ||
+                val isHttpOrHttps = uri.startsWith("http://", ignoreCase = true) ||
+                    uri.startsWith("https://", ignoreCase = true)
+                val isWebScheme = isHttpOrHttps ||
                     uri.startsWith("about:", ignoreCase = true) ||
                     uri.startsWith("data:", ignoreCase = true) ||
                     uri.startsWith("blob:", ignoreCase = true) ||
-                    uri.startsWith("file:", ignoreCase = true)
+                    uri.startsWith("file:", ignoreCase = true) ||
+                    uri.startsWith("moz-extension:", ignoreCase = true) ||
+                    uri.startsWith("view-source:", ignoreCase = true)
 
                 if (!isWebScheme && callbacks.onExternalUriNavigation(uri)) {
                     return GeckoResult.deny()
@@ -531,7 +544,7 @@ class TabManager(
 
                 val currentTab = findTab(tabId)
                 if (currentTab?.isDesktopMode == true &&
-                    isWebScheme &&
+                    isHttpOrHttps &&
                     !request.isRedirect &&
                     request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW
                 ) {
@@ -575,7 +588,8 @@ class TabManager(
                 openTabWithExistingSession(
                     session = newSession,
                     desktopMode = currentTab?.isDesktopMode ?: true,
-                    select = true
+                    select = true,
+                    openIfClosed = false
                 )
                 return GeckoResult.fromValue(newSession)
             }

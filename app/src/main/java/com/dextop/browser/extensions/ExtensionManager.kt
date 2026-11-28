@@ -53,7 +53,7 @@ class ExtensionManager(context: Context) {
             result: GeckoResult<AllowOrDeny>
         )
 
-        fun openExtensionTab(url: String?, select: Boolean): GeckoSession
+        fun openExtensionTab(url: String?, select: Boolean, openSession: Boolean = false): GeckoSession
         fun openExtensionPopupSession(extension: WebExtension, session: GeckoSession)
         fun notifyExtensionEvent(message: String)
     }
@@ -260,15 +260,17 @@ class ExtensionManager(context: Context) {
                 createDetails: WebExtension.CreateTabDetails
             ): GeckoResult<GeckoSession>? {
                 val host = uiHost ?: return null
-                val session = host.openExtensionTab(createDetails.url, createDetails.active != false)
+                // WebExtensionController.newTab requires an unopened GeckoSession and loads the URI itself.
+                val session = host.openExtensionTab(
+                    url = createDetails.url,
+                    select = createDetails.active != false,
+                    openSession = false
+                )
                 return GeckoResult.fromValue(session)
             }
 
             override fun onOpenOptionsPage(source: WebExtension) {
-                val optionsUrl = source.metaData?.optionsPageUrl ?: return
-                val host = uiHost ?: return
-                val session = host.openExtensionTab(optionsUrl, true)
-                session.loadUri(optionsUrl)
+                openOptionsPage(source)
             }
         })
 
@@ -467,13 +469,15 @@ class ExtensionManager(context: Context) {
             action.click()
             return
         }
-        val optionsUrl = extension.metaData?.optionsPageUrl
-        if (!optionsUrl.isNullOrBlank()) {
-            val host = uiHost ?: return
-            val session = host.openExtensionTab(optionsUrl, true)
-            session.loadUri(optionsUrl)
-        } else {
+        if (!openOptionsPage(extension)) {
             uiHost?.notifyExtensionEvent("This extension runs automatically in the background.")
         }
+    }
+
+    fun openOptionsPage(extension: WebExtension): Boolean {
+        val optionsUrl = extension.metaData?.optionsPageUrl?.takeIf { it.isNotBlank() } ?: return false
+        val host = uiHost ?: return false
+        host.openExtensionTab(url = optionsUrl, select = true, openSession = true)
+        return true
     }
 }

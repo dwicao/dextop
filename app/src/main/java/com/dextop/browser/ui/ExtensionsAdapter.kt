@@ -13,7 +13,8 @@ class ExtensionsAdapter(
     private var actions: Map<String, WebExtension.Action>,
     private val onToggleEnabled: (WebExtension, Boolean) -> Unit,
     private val onTogglePrivate: (WebExtension, Boolean) -> Unit,
-    private val onOpenActionOrOptions: (WebExtension) -> Unit,
+    private val onOpenAction: (WebExtension) -> Unit,
+    private val onOpenOptions: (WebExtension) -> Unit,
     private val onUninstall: (WebExtension) -> Unit
 ) : RecyclerView.Adapter<ExtensionsAdapter.ExtViewHolder>() {
 
@@ -75,14 +76,14 @@ class ExtensionsAdapter(
 
             val hasAction = actions[ext.id] != null
             val hasOptions = !meta?.optionsPageUrl.isNullOrBlank()
-            binding.btnExtOpen.visibility = if ((hasAction || hasOptions) && (meta?.enabled != false)) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
-            binding.btnExtOpen.text = if (hasAction) "Open" else "Options"
+            val isEnabled = meta?.enabled != false
+            binding.btnExtOpen.visibility = if (hasAction && isEnabled) View.VISIBLE else View.GONE
             binding.btnExtOpen.setOnClickListener {
-                onOpenActionOrOptions(ext)
+                onOpenAction(ext)
+            }
+            binding.btnExtOptions.visibility = if (hasOptions && isEnabled) View.VISIBLE else View.GONE
+            binding.btnExtOptions.setOnClickListener {
+                onOpenOptions(ext)
             }
 
             binding.btnExtRemove.setOnClickListener {

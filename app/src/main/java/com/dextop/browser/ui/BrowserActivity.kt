@@ -94,6 +94,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var isFullscreen = false
     private var isInCaptionBarMode = false
     private var currentZoomFactor = 1.0f
+    private var activeExtensionPopupDialog: androidx.appcompat.app.AlertDialog? = null
 
     private val pickXpiLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1334,9 +1335,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             onTogglePrivate = { ext, allowed ->
                 app.extensionManager.setAllowedInPrivate(ext, allowed)
             },
-            onOpenActionOrOptions = { ext ->
+            onOpenAction = { ext ->
                 dialog.dismiss()
                 app.extensionManager.triggerActionOrOptions(ext)
+            },
+            onOpenOptions = { ext ->
+                dialog.dismiss()
+                app.extensionManager.openOptionsPage(ext)
             },
             onUninstall = { ext ->
                 val label = ext.metaData?.name?.takeIf { it.isNotBlank() } ?: ext.id
@@ -1522,15 +1527,21 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .show()
     }
 
-    override fun openExtensionTab(url: String?, select: Boolean): GeckoSession {
+    override fun openExtensionTab(url: String?, select: Boolean, openSession: Boolean): GeckoSession {
+        if (select) {
+            activeExtensionPopupDialog?.dismiss()
+            activeExtensionPopupDialog = null
+        }
         return tabManager.openExtensionTab(
             initialUrl = url,
             desktopMode = dexState.effectiveDesktopUserAgent,
-            select = select
+            select = select,
+            openSession = openSession
         )
     }
 
     override fun openExtensionPopupSession(extension: WebExtension, session: GeckoSession) {
+        activeExtensionPopupDialog?.dismiss()
         val geckoView = GeckoView(this)
         promptHelper.attachToSession(session)
         geckoView.setSession(session)
@@ -1549,15 +1560,52 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .setTitle(extension.metaData?.name?.takeIf { it.isNotBlank() } ?: "Extension")
             .setView(container)
             .setPositiveButton("Close", null)
-            .setOnDismissListener {
+            .setOnDismissListener { dialog ->
+                if (activeExtensionPopupDialog === dialog) {
+                    activeExtensionPopupDialog = null
+                }
                 geckoView.releaseSession()
                 runCatching { session.close() }
             }
             .create()
 
+        activeExtensionPopupDialog = popupDialog
+
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) {
                 popupDialog.dismiss()
+            }
+        }
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                    popupDialog.dismiss()
+                    tabManager.openNewTab(
+                        initialUrl = request.uri,
+                        isPrivate = false,
+                        desktopMode = dexState.effectiveDesktopUserAgent,
+                        select = true
+                    )
+                    return GeckoResult.deny()
+                }
+                return null
+            }
+
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession> {
+                popupDialog.dismiss()
+                val next = tabManager.openExtensionTab(
+                    initialUrl = uri,
+                    desktopMode = dexState.effectiveDesktopUserAgent,
+                    select = true,
+                    openSession = false
+                )
+                return GeckoResult.fromValue(next)
             }
         }
         popupDialog.show()

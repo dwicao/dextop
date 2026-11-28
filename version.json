@@ -1,9 +1,9 @@
 {
-  "versionName": "1.0.6",
-  "versionCode": 7,
-  "tag": "v1.0.6",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.6/Dextop-v1.0.6-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.6/Dextop-v1.0.6-release.apk.sha256",
-  "releaseNotes": "Fix tiny nested desktop viewport zoom-out on responsive sites like GitHub profiles, add middle-click & Ctrl+Click to open links in new tabs, and add built-in Antigravity Go Streamable HTTP MCP Server.",
+  "versionName": "1.0.7",
+  "versionCode": 8,
+  "tag": "v1.0.7",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.7/Dextop-v1.0.7-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.7/Dextop-v1.0.7-release.apk.sha256",
+  "releaseNotes": "Fix GitHub profile & DeX desktop viewport repeated shrink-to-fit zoom-out (read live Activity configuration + lock initial-scale=1.0 on device-width responsive pages), and fix Firefox extension dashboards/popups (return unopened GeckoSession to WebExtensionController.newTab, allow moz-extension:// URLs, and add Popup/Options navigation).",
   "publishedAt": "2026-11-28"
 }
