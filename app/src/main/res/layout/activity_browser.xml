@@ -241,6 +241,16 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/btnExtensions"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/extensions"
+                android:padding="6dp"
+                android:src="@drawable/ic_extension"
+                android:tooltipText="@string/extensions" />
+
+            <ImageButton
                 android:id="@+id/btnDownloads"
                 android:layout_width="34dp"
                 android:layout_height="34dp"

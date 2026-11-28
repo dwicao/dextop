@@ -12,6 +12,7 @@
     <string name="stop">Stop loading</string>
     <string name="bookmark_page">Bookmark page (Ctrl+D)</string>
     <string name="adshield">AdShield status</string>
+    <string name="extensions">Firefox Extensions</string>
     <string name="downloads">Downloads (Ctrl+J)</string>
     <string name="more_options">Browser menu</string>
     <string name="desktop_mode">Toggle Desktop / Mobile site</string>

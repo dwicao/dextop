@@ -70,7 +70,18 @@ class AdblockManager(context: Context) {
     val status: StateFlow<AdblockStatus> = _status.asStateFlow()
 
     private val pageStatsMap = ConcurrentHashMap<String, PageBlockStats>()
+    private val hostFaviconHints = ConcurrentHashMap<String, String>()
+    private var faviconListener: ((String, String) -> Unit)? = null
     private var activePort: WebExtension.Port? = null
+
+    fun setFaviconListener(listener: ((pageUrl: String, iconUrl: String) -> Unit)?) {
+        faviconListener = listener
+    }
+
+    fun getFaviconHint(pageUrl: String?): String? {
+        val host = AdblockRuleMatcher.normalizeHost(pageUrl) ?: return null
+        return hostFaviconHints[host]
+    }
 
     private fun loadInitialStatus(): AdblockStatus {
         return AdblockStatus(
@@ -124,10 +135,22 @@ class AdblockManager(context: Context) {
 
     private fun handleExtensionMessage(message: Any) {
         val json = message as? JSONObject ?: return
-        if (json.optString("type") == "blocked") {
-            val pageHost = AdblockRuleMatcher.normalizeHost(json.optString("pageHost")) ?: "global"
-            val blockedHost = json.optString("blockedHost").ifBlank { "tracker" }
-            recordBlockedHit(pageHost, blockedHost)
+        when (json.optString("type")) {
+            "blocked" -> {
+                val pageHost = AdblockRuleMatcher.normalizeHost(json.optString("pageHost")) ?: "global"
+                val blockedHost = json.optString("blockedHost").ifBlank { "tracker" }
+                recordBlockedHit(pageHost, blockedHost)
+            }
+            "favicon" -> {
+                val pageUrl = json.optString("pageUrl")
+                val iconUrl = json.optString("iconUrl")
+                if (pageUrl.isNotBlank() && iconUrl.isNotBlank()) {
+                    AdblockRuleMatcher.normalizeHost(pageUrl)?.let { host ->
+                        hostFaviconHints[host] = iconUrl
+                    }
+                    faviconListener?.invoke(pageUrl, iconUrl)
+                }
+            }
         }
     }
 

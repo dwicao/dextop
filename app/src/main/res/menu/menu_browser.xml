@@ -33,6 +33,9 @@
         android:id="@+id/action_downloads"
         android:title="Downloads (Ctrl+J)" />
     <item
+        android:id="@+id/action_extensions"
+        android:title="Firefox Extensions (Add-ons)" />
+    <item
         android:id="@+id/action_adshield"
         android:title="AdShield Settings" />
     <item

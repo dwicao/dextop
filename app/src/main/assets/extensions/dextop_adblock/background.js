@@ -302,12 +302,28 @@ function notifyBlocked(details, reqHost) {
   notifyBlockedHost(pageHost, reqHost, details.type);
 }
 
-browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.url) {
-    const host = extractHost(changeInfo.url);
+function notifyFaviconDiscovered(pageUrl, iconUrl) {
+  if (!nativePort || !pageUrl || !iconUrl) return;
+  try {
+    nativePort.postMessage({
+      type: "favicon",
+      pageUrl,
+      iconUrl
+    });
+  } catch (e) {}
+}
+
+browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const url = changeInfo.url || (tab && tab.url) || "";
+  if (url) {
+    const host = extractHost(url);
     if (host) {
       tabOriginHosts.set(tabId, host);
     }
+  }
+  const fav = changeInfo.favIconUrl || (tab && tab.favIconUrl) || "";
+  if (fav && url) {
+    notifyFaviconDiscovered(url, fav);
   }
 });
 
@@ -480,6 +496,15 @@ browser.runtime.onMessage.addListener((message, sender) => {
   if (message.type === "scriptletBlocked") {
     const host = extractHost(sender.url || "") || message.pageHost || "youtube.com";
     notifyBlockedHost(host, message.blockedHost || "youtube-ad-scriptlet", "scriptlet");
+    return Promise.resolve({ ok: true });
+  }
+
+  if (message.type === "reportFavicon") {
+    const pageUrl = message.pageUrl || (sender && sender.url) || "";
+    const iconUrl = message.iconUrl || "";
+    if (pageUrl && iconUrl) {
+      notifyFaviconDiscovered(pageUrl, iconUrl);
+    }
     return Promise.resolve({ ok: true });
   }
 

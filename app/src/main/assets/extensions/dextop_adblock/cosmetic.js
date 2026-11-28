@@ -216,4 +216,77 @@
   } catch (e) {
     // Extension context unavailable
   }
+
+  let lastReportedFavicon = "";
+  let faviconTimer = null;
+
+  function extractBestFaviconUrl() {
+    if (!window.location || !/^https?:$/i.test(window.location.protocol)) return "";
+    const links = Array.from(
+      document.querySelectorAll(
+        'link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
+      )
+    );
+    let bestHref = "";
+    let bestScore = -1;
+    for (const link of links) {
+      const href = link && link.href;
+      if (!href) continue;
+      const cleanPath = href.split("?")[0].toLowerCase();
+      if (cleanPath.endsWith(".svg") || href.startsWith("data:image/svg")) continue;
+      let score = 10;
+      const rel = (link.getAttribute("rel") || "").toLowerCase();
+      if (rel.includes("icon") && !rel.includes("apple")) score += 20;
+      if (cleanPath.endsWith(".png") || href.startsWith("data:image/png")) score += 15;
+      const sizes = link.getAttribute("sizes") || "";
+      const m = sizes.match(/(\d+)\s*x\s*(\d+)/i);
+      if (m) {
+        const px = Number(m[1]) || 0;
+        score += px >= 32 && px <= 128 ? 25 : 5;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestHref = href;
+      }
+    }
+    return bestHref || `${window.location.origin}/favicon.ico`;
+  }
+
+  function scheduleFaviconReport() {
+    clearTimeout(faviconTimer);
+    faviconTimer = setTimeout(() => {
+      try {
+        const iconUrl = extractBestFaviconUrl();
+        const pageUrl = window.location.href || "";
+        const sig = `${pageUrl}|${iconUrl}`;
+        if (!iconUrl || sig === lastReportedFavicon) return;
+        lastReportedFavicon = sig;
+        browser.runtime
+          .sendMessage({ type: "reportFavicon", pageUrl, iconUrl })
+          .catch(() => {});
+      } catch (e) {}
+    }, 180);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", scheduleFaviconReport, { once: true });
+  } else {
+    scheduleFaviconReport();
+  }
+  window.addEventListener("load", scheduleFaviconReport, { once: true });
+  window.addEventListener("yt-navigate-finish", scheduleFaviconReport);
+  try {
+    const iconObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.target && m.target.nodeName === "HEAD") {
+          scheduleFaviconReport();
+          break;
+        }
+      }
+    });
+    const root = document.documentElement;
+    if (root) {
+      iconObserver.observe(root, { childList: true, subtree: true });
+    }
+  } catch (e) {}
 })();

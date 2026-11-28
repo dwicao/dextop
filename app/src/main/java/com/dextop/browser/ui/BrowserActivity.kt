@@ -18,9 +18,14 @@ import android.view.View
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -49,7 +54,9 @@ import com.dextop.browser.update.UpdateChecker
 import java.io.File
 import com.dextop.browser.databinding.ActivityBrowserBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
+import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
+import com.dextop.browser.extensions.ExtensionManager
 import com.dextop.browser.dex.BrowserShortcut
 import com.dextop.browser.dex.DesktopModePreference
 import com.dextop.browser.dex.DexEnvironment
@@ -61,11 +68,15 @@ import com.dextop.browser.tabs.TabSessionCallbacks
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
 import kotlin.math.roundToInt
 
-class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
+class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManager.UiHost {
 
     private lateinit var binding: ActivityBrowserBinding
     private lateinit var app: DextopApp
@@ -79,6 +90,25 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
     private var isInCaptionBarMode = false
     private var currentZoomFactor = 1.0f
 
+    private val pickXpiLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            Toast.makeText(this, "Installing Firefox extension…", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                runCatching {
+                    app.extensionManager.installFromContentUri(uri) { result ->
+                        handleExtensionInstallResult(result)
+                    }
+                }.onFailure { err ->
+                    Toast.makeText(
+                        this@BrowserActivity,
+                        "Unable to open .xpi file: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -88,6 +118,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         setupWindowInsets()
 
         app = application as DextopApp
+        app.extensionManager.setUiHost(this)
+        app.adblockManager.setFaviconListener { pageUrl, iconUrl ->
+            runOnUiThread { tabManager.onFaviconDiscovered(pageUrl, iconUrl) }
+        }
         promptHelper = GeckoPromptHelper(this)
         dexState = DexEnvironment.inspect(
             context = this,
@@ -272,6 +306,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).roundToInt()
 
     override fun onDestroy() {
+        app.extensionManager.setUiHost(null)
+        app.adblockManager.setFaviconListener(null)
         binding.geckoView.releaseSession()
         tabManager.closeAllSessions()
         super.onDestroy()
@@ -410,6 +446,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
         binding.btnBookmarkStar.setOnClickListener { toggleBookmarkForCurrentPage() }
 
         binding.btnZoomBadge.setOnClickListener { resetZoom() }
+
+        binding.btnExtensions.setOnClickListener { showExtensionsDialog() }
 
         binding.btnDownloads.setOnClickListener { showDownloadsDialog() }
 
@@ -775,6 +813,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
                 R.id.action_toggle_bookmarks_bar -> handleShortcut(BrowserShortcut.TOGGLE_BOOKMARKS_BAR)
                 R.id.action_history -> handleShortcut(BrowserShortcut.OPEN_HISTORY)
                 R.id.action_downloads -> handleShortcut(BrowserShortcut.OPEN_DOWNLOADS)
+                R.id.action_extensions -> {
+                    showExtensionsDialog()
+                    true
+                }
                 R.id.action_adshield -> {
                     showAdShieldDialog()
                     true
@@ -1225,10 +1267,279 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks {
     }
 
     override fun onExternalDownload(response: WebResponse) {
+        val contentType = response.headers.entries
+            .firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value
+        if (ExtensionManager.isXpiDownload(response.uri, contentType)) {
+            Toast.makeText(this, "Preparing Firefox extension install…", Toast.LENGTH_SHORT).show()
+            app.extensionManager.installFromUri(response.uri) { result ->
+                handleExtensionInstallResult(result)
+            }
+            return
+        }
         val record = DownloadHelper.enqueueDownload(this, response, app.repository)
         if (record != null) {
             Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun handleExtensionInstallResult(result: Result<WebExtension>) {
+        result.onSuccess { ext ->
+            val name = ext.metaData?.name?.takeIf { it.isNotBlank() } ?: ext.id
+            Toast.makeText(this, "Installed extension: $name", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            Toast.makeText(
+                this,
+                "Extension install failed: ${err.message ?: "Invalid or unsigned add-on"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun showExtensionsDialog() {
+        app.extensionManager.refreshExtensions()
+        val extBinding = DialogExtensionsBinding.inflate(layoutInflater)
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+
+        val adapter = ExtensionsAdapter(
+            items = app.extensionManager.extensions.value,
+            actions = app.extensionManager.actions.value,
+            onToggleEnabled = { ext, enabled ->
+                app.extensionManager.setEnabled(ext, enabled)
+            },
+            onTogglePrivate = { ext, allowed ->
+                app.extensionManager.setAllowedInPrivate(ext, allowed)
+            },
+            onOpenActionOrOptions = { ext ->
+                dialog.dismiss()
+                app.extensionManager.triggerActionOrOptions(ext)
+            },
+            onUninstall = { ext ->
+                val label = ext.metaData?.name?.takeIf { it.isNotBlank() } ?: ext.id
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Remove Extension?")
+                    .setMessage("Uninstall $label from Dextop?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Remove") { _, _ ->
+                        app.extensionManager.uninstall(ext)
+                    }
+                    .show()
+            }
+        )
+
+        extBinding.rvExtensions.layoutManager = LinearLayoutManager(this)
+        extBinding.rvExtensions.adapter = adapter
+        extBinding.tvExtensionsEmpty.visibility =
+            if (app.extensionManager.extensions.value.isEmpty()) View.VISIBLE else View.GONE
+
+        val observerJob = lifecycleScope.launch {
+            combine(app.extensionManager.extensions, app.extensionManager.actions) { list, acts ->
+                list to acts
+            }.collect { (list, acts) ->
+                adapter.update(list, acts)
+                extBinding.tvExtensionsEmpty.visibility =
+                    if (list.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }
+
+        extBinding.btnBrowseAmo.setOnClickListener {
+            dialog.dismiss()
+            tabManager.openNewTab(
+                initialUrl = "https://addons.mozilla.org/en-US/firefox/",
+                isPrivate = false,
+                desktopMode = true,
+                select = true
+            )
+        }
+
+        extBinding.btnInstallXpiFile.setOnClickListener {
+            pickXpiLauncher.launch(
+                arrayOf(
+                    "application/x-xpinstall",
+                    "application/zip",
+                    "application/octet-stream",
+                    "*/*"
+                )
+            )
+        }
+
+        extBinding.btnPopularAddons.setOnClickListener {
+            showPopularAddonsDialog()
+        }
+
+        extBinding.btnInstallExtUrl.setOnClickListener {
+            val raw = extBinding.etExtensionUrl.text?.toString().orEmpty().trim()
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "Enter an AMO link, slug, or .xpi URL", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            installExtensionFromSlugOrUrl(raw) {
+                extBinding.etExtensionUrl.setText("")
+            }
+        }
+
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Firefox Extensions")
+            .setView(extBinding.root)
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { observerJob.cancel() }
+            .show()
+    }
+
+    private fun showPopularAddonsDialog() {
+        val recommendations = ExtensionManager.RECOMMENDED_ADDONS
+        val labels = recommendations.map { "${it.title} — ${it.summary}" }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Popular Firefox Add-ons")
+            .setItems(labels) { _, which ->
+                val chosen = recommendations[which]
+                installExtensionFromSlugOrUrl(chosen.slug)
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun installExtensionFromSlugOrUrl(slugOrUrl: String, onStarted: () -> Unit = {}) {
+        Toast.makeText(this, "Resolving Firefox extension package…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val resolved = app.extensionManager.resolveAmoXpiUrl(slugOrUrl)
+            if (resolved.isNullOrBlank()) {
+                Toast.makeText(
+                    this@BrowserActivity,
+                    "Could not find extension package for \"$slugOrUrl\"",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            onStarted()
+            app.extensionManager.installFromUri(resolved) { result ->
+                handleExtensionInstallResult(result)
+            }
+        }
+    }
+
+    override fun showExtensionInstallPrompt(
+        extension: WebExtension,
+        permissions: Array<out String>,
+        origins: Array<out String>,
+        dataCollectionPermissions: Array<out String>,
+        result: GeckoResult<WebExtension.PermissionPromptResponse>
+    ) {
+        val meta = extension.metaData
+        val title = meta?.name?.takeIf { it.isNotBlank() } ?: extension.id
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(20), dpToPx(8), dpToPx(20), 0)
+        }
+        val allowPrivateCheck = CheckBox(this).apply {
+            text = "Allow this extension in Private tabs"
+            isChecked = false
+        }
+        val permLines = buildString {
+            append("Add \"$title\" (${meta?.version ?: "latest"})?\n\n")
+            val combined = (permissions.toList() + origins.toList()).distinct().take(10)
+            if (combined.isNotEmpty()) {
+                append("Requested permissions:\n")
+                combined.forEach { append("• $it\n") }
+            } else {
+                append("No special site permissions requested.\n")
+            }
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Add Firefox Extension")
+            .setMessage(permLines.trim())
+            .setView(container.apply { addView(allowPrivateCheck) })
+            .setPositiveButton("Add") { _, _ ->
+                result.complete(
+                    WebExtension.PermissionPromptResponse(
+                        true,
+                        allowPrivateCheck.isChecked,
+                        true
+                    )
+                )
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                result.complete(WebExtension.PermissionPromptResponse(false, false, false))
+            }
+            .setOnCancelListener {
+                result.complete(WebExtension.PermissionPromptResponse(false, false, false))
+            }
+            .show()
+
+        meta?.icon?.getBitmap(96)?.accept(
+            { bmp ->
+                if (bmp != null && dialog.isShowing) {
+                    dialog.setIcon(android.graphics.drawable.BitmapDrawable(resources, bmp))
+                }
+            },
+            { _ -> }
+        )
+    }
+
+    override fun showExtensionPermissionPrompt(
+        title: String,
+        extension: WebExtension,
+        permissions: Array<out String>,
+        origins: Array<out String>,
+        result: GeckoResult<AllowOrDeny>
+    ) {
+        val name = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: extension.id
+        val combined = (permissions.toList() + origins.toList()).distinct().take(10)
+        val body = buildString {
+            append("$name requests additional permissions:\n\n")
+            combined.forEach { append("• $it\n") }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setMessage(body.trim())
+            .setPositiveButton("Allow") { _, _ -> result.complete(AllowOrDeny.ALLOW) }
+            .setNegativeButton("Deny") { _, _ -> result.complete(AllowOrDeny.DENY) }
+            .setOnCancelListener { result.complete(AllowOrDeny.DENY) }
+            .show()
+    }
+
+    override fun openExtensionTab(url: String?, select: Boolean): GeckoSession {
+        return tabManager.openExtensionTab(
+            initialUrl = url,
+            desktopMode = dexState.effectiveDesktopUserAgent,
+            select = select
+        )
+    }
+
+    override fun openExtensionPopupSession(extension: WebExtension, session: GeckoSession) {
+        val geckoView = GeckoView(this)
+        promptHelper.attachToSession(session)
+        geckoView.setSession(session)
+
+        val container = FrameLayout(this).apply {
+            addView(
+                geckoView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dpToPx(460)
+                )
+            )
+        }
+
+        val popupDialog = MaterialAlertDialogBuilder(this)
+            .setTitle(extension.metaData?.name?.takeIf { it.isNotBlank() } ?: "Extension")
+            .setView(container)
+            .setPositiveButton("Close", null)
+            .setOnDismissListener {
+                geckoView.releaseSession()
+                runCatching { session.close() }
+            }
+            .create()
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                popupDialog.dismiss()
+            }
+        }
+        popupDialog.show()
+    }
+
+    override fun notifyExtensionEvent(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     override fun onContextMenuRequested(

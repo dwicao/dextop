@@ -1,5 +1,6 @@
 package com.dextop.browser.ui
 
+import android.graphics.Bitmap
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ViewGroup
@@ -19,6 +20,7 @@ class TabStripAdapter(
     data class TabUiItem(
         val id: String,
         val title: String,
+        val favicon: Bitmap?,
         val isPrivate: Boolean,
         val isActive: Boolean,
         val isLoading: Boolean
@@ -39,9 +41,14 @@ class TabStripAdapter(
         fun bind(item: TabUiItem) {
             val ctx = binding.root.context
             binding.tvTabTitle.text = item.title
-            binding.ivTabIcon.setImageResource(
-                if (item.isPrivate) R.drawable.ic_incognito else R.drawable.ic_globe
-            )
+            binding.ivTabIcon.imageTintList = null
+            if (item.favicon != null) {
+                binding.ivTabIcon.setImageBitmap(item.favicon)
+            } else {
+                binding.ivTabIcon.setImageResource(
+                    if (item.isPrivate) R.drawable.ic_incognito else R.drawable.ic_globe
+                )
+            }
 
             when {
                 item.isActive && item.isPrivate -> {
@@ -83,6 +90,7 @@ class TabStripAdapter(
                 TabUiItem(
                     id = it.id,
                     title = it.title,
+                    favicon = it.favicon,
                     isPrivate = it.isPrivate,
                     isActive = it.id == activeTabId,
                     isLoading = it.isLoading

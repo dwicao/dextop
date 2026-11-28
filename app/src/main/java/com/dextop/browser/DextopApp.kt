@@ -5,6 +5,7 @@ import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.MultiConnectionDownloader
+import com.dextop.browser.extensions.ExtensionManager
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -23,6 +24,9 @@ class DextopApp : Application() {
     lateinit var downloader: MultiConnectionDownloader
         private set
 
+    lateinit var extensionManager: ExtensionManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
@@ -36,6 +40,7 @@ class DextopApp : Application() {
         repository = BrowserRepository(this)
         downloader = MultiConnectionDownloader(this, repository)
         adblockManager = AdblockManager(this)
+        extensionManager = ExtensionManager(this)
 
         val strictEtp = adblockManager.status.value.strictEtpEnabled
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
@@ -63,6 +68,8 @@ class DextopApp : Application() {
 
         val runtimeSettings = GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlockingSettings)
+            .extensionsProcessEnabled(true)
+            .extensionsWebAPIEnabled(true)
             .globalPrivacyControlEnabled(true)
             .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
             .webManifest(true)
@@ -81,5 +88,6 @@ class DextopApp : Application() {
             )
         }
         adblockManager.installAndAttach(geckoRuntime)
+        extensionManager.attach(geckoRuntime)
     }
 }

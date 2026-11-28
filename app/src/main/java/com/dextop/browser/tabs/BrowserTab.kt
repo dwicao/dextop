@@ -1,5 +1,6 @@
 package com.dextop.browser.tabs
 
+import android.graphics.Bitmap
 import org.mozilla.geckoview.GeckoSession
 import java.util.UUID
 
@@ -17,6 +18,7 @@ data class BrowserTab(
     val isDesktopMode: Boolean = true,
     val title: String = if (isPrivate) "Private Tab" else "New Tab",
     val url: String = "",
+    val favicon: Bitmap? = null,
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,

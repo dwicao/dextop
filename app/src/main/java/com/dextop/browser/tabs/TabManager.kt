@@ -5,9 +5,14 @@ import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.UrlResolver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
@@ -41,6 +46,7 @@ class TabManager(
     private val callbacks: TabSessionCallbacks
 ) {
     private val appContext = context.applicationContext
+    private val tabScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _tabs = MutableStateFlow<List<BrowserTab>>(emptyList())
     val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
@@ -103,6 +109,27 @@ class TabManager(
             _activeTabId.value = tab.id
         }
         return tab
+    }
+
+    fun openExtensionTab(
+        initialUrl: String?,
+        desktopMode: Boolean = true,
+        select: Boolean = true
+    ): GeckoSession {
+        val session = createConfiguredSession(isPrivate = false, desktopMode = desktopMode)
+        val tab = BrowserTab(
+            session = session,
+            isPrivate = false,
+            isDesktopMode = desktopMode,
+            url = initialUrl.orEmpty()
+        )
+        wireSessionDelegates(tab.id, session)
+        session.open(runtime)
+        _tabs.value = _tabs.value + tab
+        if (select || _activeTabId.value == null) {
+            _activeTabId.value = tab.id
+        }
+        return session
     }
 
     fun selectTab(tabId: String) {
@@ -227,9 +254,36 @@ class TabManager(
     }
 
     fun closeAllSessions() {
+        tabScope.cancel()
         _tabs.value.forEach { runCatching { it.session.close() } }
         _tabs.value = emptyList()
         _activeTabId.value = null
+    }
+
+    fun onFaviconDiscovered(pageUrl: String, iconUrl: String) {
+        val discoveredOrigin = FaviconLoader.normalizeOriginKey(pageUrl) ?: return
+        val matchingTabs = _tabs.value.filter {
+            FaviconLoader.normalizeOriginKey(it.url) == discoveredOrigin
+        }
+        if (matchingTabs.isEmpty()) return
+        matchingTabs.forEach { tab ->
+            refreshFaviconForTab(tab.id, pageUrl, iconUrl)
+        }
+    }
+
+    private fun refreshFaviconForTab(tabId: String, pageUrl: String, hintIconUrl: String?) {
+        val tab = findTab(tabId) ?: return
+        val targetOrigin = FaviconLoader.normalizeOriginKey(pageUrl) ?: return
+        tabScope.launch {
+            val bmp = FaviconLoader.loadFavicon(pageUrl, hintIconUrl, tab.isPrivate) ?: return@launch
+            updateTab(tabId) { current ->
+                if (FaviconLoader.normalizeOriginKey(current.url) == targetOrigin) {
+                    current.copy(favicon = bmp)
+                } else {
+                    current
+                }
+            }
+        }
     }
 
     private fun createConfiguredSession(
@@ -348,9 +402,14 @@ class TabManager(
             override fun onPageStart(session: GeckoSession, url: String) {
                 adblockManager.clearPageStats(url)
                 session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(url)
+                val nextOrigin = FaviconLoader.normalizeOriginKey(url)
+                val prevOrigin = FaviconLoader.normalizeOriginKey(findTab(tabId)?.url)
+                val cached = FaviconLoader.getCachedForPage(url)
                 updateTab(tabId) {
+                    val keepExisting = prevOrigin != null && prevOrigin == nextOrigin && it.favicon != null
                     it.copy(
                         url = url,
+                        favicon = if (keepExisting) it.favicon else cached,
                         isLoading = true,
                         progress = 10,
                         nativeBlockedCount = 0
@@ -372,6 +431,11 @@ class TabManager(
                 findTab(tabId)?.let { tab ->
                     if (success && !tab.isPrivate && tab.url.isNotBlank()) {
                         repository.recordVisit(tab.title, tab.url)
+                    }
+                    if (tab.url.startsWith("http://", ignoreCase = true) ||
+                        tab.url.startsWith("https://", ignoreCase = true)
+                    ) {
+                        refreshFaviconForTab(tab.id, tab.url, adblockManager.getFaviconHint(tab.url))
                     }
                 }
             }
@@ -400,15 +464,22 @@ class TabManager(
             ) {
                 val cleanUrl = url.orEmpty()
                 session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(cleanUrl)
+                val cachedFavicon = FaviconLoader.getCachedForPage(cleanUrl)
                 updateTab(tabId) {
                     it.copy(
                         url = cleanUrl,
+                        favicon = it.favicon ?: cachedFavicon,
                         title = if (it.title == "New Tab" || it.title == "Private Tab") {
                             UrlResolver.displayHost(cleanUrl).ifBlank { it.title }
                         } else {
                             it.title
                         }
                     )
+                }
+                if (cleanUrl.startsWith("http://", ignoreCase = true) ||
+                    cleanUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    refreshFaviconForTab(tabId, cleanUrl, adblockManager.getFaviconHint(cleanUrl))
                 }
             }
 

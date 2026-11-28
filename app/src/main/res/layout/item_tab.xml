@@ -17,9 +17,10 @@
 
     <ImageView
         android:id="@+id/ivTabIcon"
-        android:layout_width="14dp"
-        android:layout_height="14dp"
+        android:layout_width="16dp"
+        android:layout_height="16dp"
         android:layout_marginEnd="6dp"
+        android:scaleType="centerCrop"
         android:src="@drawable/ic_globe" />
 
     <TextView
