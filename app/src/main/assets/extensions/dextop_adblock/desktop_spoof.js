@@ -10,8 +10,11 @@
       return;
     }
 
+    const uaMatch = origUa.match(/Firefox\/(\d+(?:\.\d+)?)/i);
+    const detectedVer = uaMatch ? uaMatch[1] : "";
+    const ffVersion = detectedVer && parseFloat(detectedVer) >= 161 ? detectedVer : "161.0";
     const DESKTOP_UA =
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0";
+      `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${ffVersion}) Gecko/20100101 Firefox/${ffVersion}`;
     const DESKTOP_PLATFORM = "Win32";
     const DESKTOP_OSCPU = "Windows NT 10.0; Win64; x64";
     const DESKTOP_APP_VERSION = "5.0 (Windows)";
@@ -60,7 +63,7 @@
           if (hints.includes("bitness")) result.bitness = "64";
           if (hints.includes("model")) result.model = "";
           if (hints.includes("platformVersion")) result.platformVersion = "15.0.0";
-          if (hints.includes("uaFullVersion")) result.uaFullVersion = "136.0";
+          if (hints.includes("uaFullVersion")) result.uaFullVersion = ffVersion;
           if (hints.includes("fullVersionList")) result.fullVersionList = brands;
         }
         return result;

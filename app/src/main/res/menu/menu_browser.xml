@@ -67,7 +67,7 @@
         android:title="DeX Keyboard Shortcuts" />
     <item
         android:id="@+id/action_check_updates"
-        android:title="Check for Updates" />
+        android:title="GeckoEngine &amp; App Updates" />
     <item
         android:id="@+id/action_crash_logs"
         android:title="Crash &amp; Diagnostic Logs" />

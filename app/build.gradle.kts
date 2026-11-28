@@ -26,8 +26,13 @@ configure<ApplicationExtension> {
         targetSdk {
             version = release(37)
         }
-        versionCode = 13
-        versionName = "1.0.12"
+        versionCode = 14
+        versionName = "1.0.13"
+
+        val geckoVersion = libs.versions.geckoview.get()
+        val firefoxVersion = "${geckoVersion.substringBefore('.')}.0"
+        buildConfigField("String", "GECKOVIEW_VERSION", "\"$geckoVersion\"")
+        buildConfigField("String", "FIREFOX_VERSION", "\"$firefoxVersion\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

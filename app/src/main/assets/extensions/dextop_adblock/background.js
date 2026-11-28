@@ -9,6 +9,7 @@ const state = {
   fingerprintingMode: "STANDARD",
   preventLanguageFingerprinting: true,
   reducedAcceptLanguage: "en-US,en;q=0.9",
+  engineFirefoxVersion: "161.0",
   sponsorBlockCategories: [
     "sponsor",
     "selfpromo",
@@ -23,8 +24,16 @@ const state = {
 
 const sponsorBlockCache = new Map();
 const MAX_SB_CACHE = 100;
-const DESKTOP_HEADER_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0";
+
+function buildDesktopUaHeader(rawUaValue) {
+  const m = String(rawUaValue || "").match(/Firefox\/(\d+(?:\.\d+)?)/i);
+  const detected = m ? m[1] : "";
+  const ver =
+    detected && parseFloat(detected) >= 161
+      ? detected
+      : (state.engineFirefoxVersion || "161.0");
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${ver}) Gecko/20100101 Firefox/${ver}`;
+}
 
 const tabOriginHosts = new Map();
 let nativePort = null;
@@ -271,6 +280,9 @@ function connectNativeBridge() {
         }
         if (typeof msg.reducedAcceptLanguage === "string" && msg.reducedAcceptLanguage) {
           state.reducedAcceptLanguage = msg.reducedAcceptLanguage;
+        }
+        if (typeof msg.engineFirefoxVersion === "string" && msg.engineFirefoxVersion) {
+          state.engineFirefoxVersion = msg.engineFirefoxVersion;
         }
         if (Array.isArray(msg.sponsorBlockCategories) && msg.sponsorBlockCategories.length > 0) {
           state.sponsorBlockCategories = msg.sponsorBlockCategories.map((c) => String(c));
@@ -563,7 +575,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         }
       }
       if (lower === "user-agent") {
-        filtered.push({ name: h.name, value: DESKTOP_HEADER_UA });
+        filtered.push({ name: h.name, value: buildDesktopUaHeader(h.value) });
       } else if (lower === "sec-ch-ua-mobile") {
         sawMobile = true;
         filtered.push({ name: h.name, value: "?0" });

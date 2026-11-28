@@ -121,7 +121,7 @@ object FaviconLoader {
                 readTimeout = TIMEOUT_MS
                 setRequestProperty(
                     "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${com.dextop.browser.BuildConfig.FIREFOX_VERSION}) Gecko/20100101 Firefox/${com.dextop.browser.BuildConfig.FIREFOX_VERSION}"
                 )
             }
             if (conn.responseCode !in 200..299) return null

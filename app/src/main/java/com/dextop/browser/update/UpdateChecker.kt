@@ -20,7 +20,8 @@ data class RemoteVersionInfo(
     val apkUrl: String,
     val sha256Url: String,
     val releaseNotes: String,
-    val publishedAt: String
+    val publishedAt: String,
+    val geckoviewVersion: String = ""
 )
 
 /**
@@ -52,7 +53,8 @@ object UpdateChecker {
             apkUrl = apkUrl,
             sha256Url = obj.optString("sha256Url", "").trim(),
             releaseNotes = obj.optString("releaseNotes", "").trim(),
-            publishedAt = obj.optString("publishedAt", "").trim()
+            publishedAt = obj.optString("publishedAt", "").trim(),
+            geckoviewVersion = obj.optString("geckoviewVersion", "").trim()
         )
     }
 

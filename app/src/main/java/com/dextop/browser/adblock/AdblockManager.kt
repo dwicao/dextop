@@ -612,6 +612,7 @@ class AdblockManager(context: Context) {
                     strictEnglishOnly = snap.fingerprintingMode == FingerprintingMode.STRICT
                 )
             )
+            put("engineFirefoxVersion", com.dextop.browser.BuildConfig.FIREFOX_VERSION)
             put("sponsorBlockCategories", JSONArray(DEFAULT_SPONSORBLOCK_CATEGORIES))
             put("allowlistedHosts", JSONArray(snap.allowlistedHosts.toList()))
             put("customBlockedDomains", JSONArray(snap.customBlockedDomains.toList()))

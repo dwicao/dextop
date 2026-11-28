@@ -474,7 +474,7 @@ class MultiConnectionDownloader(
                 if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
                     setRequestProperty(
                         "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:${com.dextop.browser.BuildConfig.FIREFOX_VERSION}) Gecko/20100101 Firefox/${com.dextop.browser.BuildConfig.FIREFOX_VERSION}"
                     )
                 }
                 if (rangeHeader != null) {

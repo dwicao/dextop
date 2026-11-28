@@ -56,11 +56,15 @@ import com.dextop.browser.data.DownloadRecord
 import com.dextop.browser.data.DownloadStatus
 import com.dextop.browser.data.SearchEngine
 import com.dextop.browser.data.UrlResolver
+import com.dextop.browser.update.EngineUpdateReport
+import com.dextop.browser.update.GeckoEngineChannel
+import com.dextop.browser.update.GeckoEngineUpdater
 import com.dextop.browser.update.RemoteVersionInfo
 import com.dextop.browser.update.UpdateChecker
 import java.io.File
 import com.dextop.browser.databinding.ActivityBrowserBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
+import com.dextop.browser.databinding.DialogEngineUpdaterBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.databinding.DialogMcpBinding
@@ -1116,7 +1120,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 R.id.action_check_updates -> {
-                    checkForUpdatesManually()
+                    showEngineUpdaterDialog()
                     true
                 }
                 R.id.action_crash_logs -> {
@@ -1557,33 +1561,91 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
     }
 
-    private fun checkForUpdatesManually() {
-        Toast.makeText(this, "Checking for Dextop updates…", Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch {
-            val remote = UpdateChecker.fetchRemoteVersion()
-            UpdateChecker.markChecked(this@BrowserActivity)
-            if (isFinishing || isDestroyed) return@launch
-            if (remote == null) {
-                Toast.makeText(
-                    this@BrowserActivity,
-                    "Unable to reach update server",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else if (UpdateChecker.isUpdateAvailable(
-                    BuildConfig.VERSION_CODE,
-                    BuildConfig.VERSION_NAME,
-                    remote
-                )
-            ) {
-                showUpdateAvailableDialog(remote)
-            } else {
-                Toast.makeText(
-                    this@BrowserActivity,
-                    "Dextop ${BuildConfig.VERSION_NAME} is up to date",
-                    Toast.LENGTH_SHORT
-                ).show()
+    private fun showEngineUpdaterDialog() {
+        val updBinding = DialogEngineUpdaterBinding.inflate(layoutInflater)
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        var latestReport: EngineUpdateReport? = null
+
+        updBinding.tvEngineBundledInfo.text = buildString {
+            append("• Dextop App: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n")
+            append("• GeckoEngine: GeckoView ${BuildConfig.GECKOVIEW_VERSION}\n")
+            append("• Desktop Spoof UA: Firefox ${BuildConfig.FIREFOX_VERSION} (Windows 10)")
+        }
+
+        val currentChannel = GeckoEngineUpdater.getSelectedChannel(this)
+        when (currentChannel) {
+            GeckoEngineChannel.RELEASE -> updBinding.rbEngineRelease.isChecked = true
+            GeckoEngineChannel.NIGHTLY -> updBinding.rbEngineNightly.isChecked = true
+        }
+
+        fun runCheck() {
+            updBinding.pbEngineCheck.visibility = View.VISIBLE
+            updBinding.btnEngineInstallApk.isEnabled = false
+            updBinding.tvEngineRemoteStatus.text = "Checking Mozilla Maven & GitHub Releases…"
+            lifecycleScope.launch {
+                val report = GeckoEngineUpdater.checkEngineAndAppStatus(this@BrowserActivity)
+                if (isFinishing || isDestroyed) return@launch
+                latestReport = report
+                updBinding.pbEngineCheck.visibility = View.GONE
+                UpdateChecker.markChecked(this@BrowserActivity)
+
+                val remoteApp = report.remoteAppInfo
+                updBinding.tvEngineRemoteStatus.text = buildString {
+                    append("• Upstream (${report.channel.label}): ${report.upstreamGeckoVersion ?: "unavailable"}")
+                    if (report.hasUpstreamEngineUpdate) append(" (Newer!)")
+                    append("\n• Latest GitHub APK: ")
+                    if (remoteApp != null) {
+                        append("${remoteApp.tag} (code ${remoteApp.versionCode})")
+                        if (remoteApp.geckoviewVersion.isNotBlank()) {
+                            append(" · GeckoView ${remoteApp.geckoviewVersion}")
+                        }
+                        if (report.hasAppApkUpdate) append(" — Ready to install!")
+                    } else {
+                        append("unavailable")
+                    }
+                }
+                updBinding.btnEngineInstallApk.isEnabled = report.hasAppApkUpdate
+                updBinding.btnEngineInstallApk.text = if (report.hasAppApkUpdate && remoteApp != null) {
+                    "Download & Install ${remoteApp.tag}"
+                } else {
+                    "Up to Date"
+                }
             }
         }
+
+        updBinding.rgEngineChannel.setOnCheckedChangeListener { _, checkedId ->
+            val next = if (checkedId == R.id.rbEngineNightly) {
+                GeckoEngineChannel.NIGHTLY
+            } else {
+                GeckoEngineChannel.RELEASE
+            }
+            GeckoEngineUpdater.setSelectedChannel(this, next)
+            runCheck()
+        }
+
+        updBinding.btnEngineRecheck.setOnClickListener { runCheck() }
+        updBinding.btnEngineInstallApk.setOnClickListener {
+            val info = latestReport?.remoteAppInfo ?: return@setOnClickListener
+            dialog.dismiss()
+            startUpdateDownload(info)
+        }
+        updBinding.btnEngineBuildWorkflow.setOnClickListener {
+            dialog.dismiss()
+            tabManager.openNewTab(
+                initialUrl = GeckoEngineUpdater.WORKFLOW_DISPATCH_URL,
+                isPrivate = false,
+                desktopMode = dexState.effectiveDesktopUserAgent,
+                select = true
+            )
+        }
+
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("GeckoEngine & Browser Updater")
+            .setView(updBinding.root)
+            .setPositiveButton("Close", null)
+            .show()
+
+        runCheck()
     }
 
     private fun showUpdateAvailableDialog(info: RemoteVersionInfo) {
