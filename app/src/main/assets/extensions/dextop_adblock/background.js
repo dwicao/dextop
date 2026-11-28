@@ -473,7 +473,13 @@ browser.webRequest.onBeforeSendHeaders.addListener(
 
     for (const h of headers) {
       const lower = (h.name || "").toLowerCase();
-      if (lower === "x-requested-with") continue;
+      if (lower === "x-requested-with") {
+        const val = (h.value || "").trim();
+        // Never strip "X-Requested-With: XMLHttpRequest" (required by GitHub include-fragment, Rails, HTMX, etc.).
+        if (!val || /^com\.dextop\.browser$/i.test(val)) {
+          continue;
+        }
+      }
       if (lower === "user-agent") {
         filtered.push({ name: h.name, value: DESKTOP_HEADER_UA });
       } else if (lower === "sec-ch-ua-mobile") {
@@ -493,10 +499,10 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       }
     }
 
-    if (!sawMobile) filtered.push({ name: "Sec-CH-UA-Mobile", value: "?0" });
-    if (!sawPlatform) filtered.push({ name: "Sec-CH-UA-Platform", value: '"Windows"' });
-    if (!sawModel) filtered.push({ name: "Sec-CH-UA-Model", value: '""' });
-    if (!sawArch) filtered.push({ name: "Sec-CH-UA-Arch", value: '"x86"' });
+    if (details.type === "main_frame" || details.type === "sub_frame") {
+      if (!sawMobile) filtered.push({ name: "Sec-CH-UA-Mobile", value: "?0" });
+      if (!sawPlatform) filtered.push({ name: "Sec-CH-UA-Platform", value: '"Windows"' });
+    }
 
     return { requestHeaders: filtered };
   },
