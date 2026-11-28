@@ -258,7 +258,6 @@ class AdblockManager(context: Context) {
             target.setCookiePurging(strictEtp)
             target.setQueryParameterStrippingEnabled(strictEtp)
             target.setQueryParameterStrippingPrivateBrowsingEnabled(true)
-            target.setEmailTrackerBlockingPrivateMode(true)
         }
 
         /**
