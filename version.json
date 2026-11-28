@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.20",
-  "versionCode": 21,
-  "tag": "v1.0.20",
+  "versionName": "1.0.21",
+  "versionCode": 22,
+  "tag": "v1.0.21",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.20/Dextop-v1.0.20-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.20/Dextop-v1.0.20-release.apk.sha256",
-  "releaseNotes": "Add 13-vector Fingerprint Suite & Identity Profile engine with native Gecko C++ OS/WebGL/NetInfo/WebRTC/CPU/Storage/Locale/Timezone alignment, synchronous MAIN-world deterministic per-profile noise mode, and AdShield UI controls.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.21/Dextop-v1.0.21-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.21/Dextop-v1.0.21-release.apk.sha256",
+  "releaseNotes": "Fix 'Must have a Handler' download failure at 0B on GitHub repos and direct/resumed downloads by attaching main Looper Handler to GeckoWebExecutor GeckoResult.",
   "publishedAt": "2026-11-28"
 }

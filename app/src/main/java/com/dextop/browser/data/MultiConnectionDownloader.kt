@@ -7,6 +7,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import com.dextop.browser.R
@@ -103,6 +105,7 @@ class MultiConnectionDownloader(
     }
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var geckoExecutor: GeckoWebExecutor? = null
@@ -699,21 +702,23 @@ class MultiConnectionDownloader(
 
         val deferred = CompletableDeferred<WebResponse>()
         val completedResp = AtomicReference<WebResponse?>(null)
-        executor.fetch(reqBuilder.build(), flags).accept(
-            { resp ->
-                if (resp != null) {
-                    completedResp.set(resp)
-                    if (!deferred.complete(resp)) {
-                        runCatching { resp.body?.close() }
+        executor.fetch(reqBuilder.build(), flags)
+            .withHandler(mainHandler)
+            .accept(
+                { resp ->
+                    if (resp != null) {
+                        completedResp.set(resp)
+                        if (!deferred.complete(resp)) {
+                            runCatching { resp.body?.close() }
+                        }
+                    } else {
+                        deferred.completeExceptionally(IOException("Empty response from GeckoWebExecutor"))
                     }
-                } else {
-                    deferred.completeExceptionally(IOException("Empty response from GeckoWebExecutor"))
+                },
+                { err ->
+                    deferred.completeExceptionally(err ?: IOException("GeckoWebExecutor fetch failed"))
                 }
-            },
-            { err ->
-                deferred.completeExceptionally(err ?: IOException("GeckoWebExecutor fetch failed"))
-            }
-        )
+            )
 
         val webResponse = try {
             deferred.await()
