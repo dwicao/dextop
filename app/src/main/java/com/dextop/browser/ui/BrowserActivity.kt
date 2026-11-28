@@ -1431,7 +1431,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 if (checked[0]) {
                     app.repository.clearHistory()
                 }
-                var flags = 0
+                var flags = 0L
                 if (checked[1]) {
                     flags = flags or StorageController.ClearFlags.COOKIES or
                         StorageController.ClearFlags.DOM_STORAGES or
@@ -1446,7 +1446,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     app.repository.clearAllSitePermissions()
                     flags = flags or StorageController.ClearFlags.PERMISSIONS
                 }
-                if (flags != 0) {
+                if (flags != 0L) {
                     app.geckoRuntime.storageController.clearData(flags)
                 }
                 Toast.makeText(this, "Selected browsing data cleared", Toast.LENGTH_SHORT).show()
