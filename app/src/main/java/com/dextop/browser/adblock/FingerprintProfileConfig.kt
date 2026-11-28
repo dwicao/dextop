@@ -400,7 +400,13 @@ object FingerprintProfileEngine {
         )
 
         // 06. Device Specs & Storage (CPU concurrency & storage quota in native C++)
-        if (config.spoofDeviceSpecsEnabled && config.fingerprintingMode != FingerprintingMode.OFF) {
+        val isSpoofedDesktopOs = identity != null && identity.preset != IdentityProfilePreset.NATIVE_STEALTH_LINUX
+        val applyDeviceSpecSpoof = config.spoofDeviceSpecsEnabled &&
+            config.fingerprintingMode != FingerprintingMode.OFF &&
+            (isSpoofedDesktopOs ||
+                config.fingerprintingMode == FingerprintingMode.NATIVE_HARDENED ||
+                config.fingerprintingMode == FingerprintingMode.STRICT)
+        if (applyDeviceSpecSpoof) {
             val cores = if (config.fingerprintingMode == FingerprintingMode.STRICT) 2
             else (identity?.hardwareConcurrency ?: 8)
             prefs += GeckoPrefSpec("dom.maxHardwareConcurrency", GeckoPrefValue.IntVal(cores))
@@ -415,15 +421,22 @@ object FingerprintProfileEngine {
 
         // 07. Network Info, Mobile Sensors/Battery & WebRTC IP leak protection
         // Desktop Firefox does not expose navigator.connection, BatteryManager, or mobile motion/orientation sensors.
-        val suppressMobileApis = config.desktopMode || config.blockSensorsAndBattery
-        prefs += GeckoPrefSpec("dom.netinfo.enabled", GeckoPrefValue.Bool(!suppressMobileApis))
-        if (config.blockSensorsAndBattery) {
+        val suppressMobileApis = config.fingerprintingMode != FingerprintingMode.OFF &&
+            (config.desktopMode || config.blockSensorsAndBattery)
+        if (config.fingerprintingMode == FingerprintingMode.OFF) {
+            prefs += GeckoPrefSpec("dom.netinfo.enabled", null)
+        } else {
+            prefs += GeckoPrefSpec("dom.netinfo.enabled", GeckoPrefValue.Bool(!suppressMobileApis))
+        }
+        if (config.fingerprintingMode != FingerprintingMode.OFF && config.blockSensorsAndBattery) {
             prefs += GeckoPrefSpec("dom.battery.enabled", GeckoPrefValue.Bool(false))
             prefs += GeckoPrefSpec("device.sensors.enabled", GeckoPrefValue.Bool(false))
             prefs += GeckoPrefSpec("device.sensors.motion.enabled", GeckoPrefValue.Bool(false))
             prefs += GeckoPrefSpec("device.sensors.orientation.enabled", GeckoPrefValue.Bool(false))
             prefs += GeckoPrefSpec("device.sensors.ambientLight.enabled", GeckoPrefValue.Bool(false))
-            prefs += GeckoPrefSpec("dom.gamepad.enabled", GeckoPrefValue.Bool(false))
+            val disableGamepad = config.fingerprintingMode == FingerprintingMode.NATIVE_HARDENED ||
+                config.fingerprintingMode == FingerprintingMode.STRICT
+            prefs += GeckoPrefSpec("dom.gamepad.enabled", if (disableGamepad) GeckoPrefValue.Bool(false) else null)
         } else {
             prefs += GeckoPrefSpec("dom.battery.enabled", null)
             prefs += GeckoPrefSpec("device.sensors.enabled", null)
@@ -466,8 +479,9 @@ object FingerprintProfileEngine {
         }
 
         // 08. Locale & Language Consistency (Accept-Language & Intl)
-        if (config.preventLanguageFingerprinting || config.localeOverride.isNotBlank() ||
-            config.fingerprintingMode == FingerprintingMode.STRICT
+        if (config.localeOverride.isNotBlank() ||
+            config.fingerprintingMode == FingerprintingMode.STRICT ||
+            (config.fingerprintingMode != FingerprintingMode.OFF && config.preventLanguageFingerprinting)
         ) {
             val effectiveTag = resolveEffectiveLocaleTag(config, systemLocaleTag)
             val acceptLangHeader = resolveAcceptLanguageHeader(config, systemLocaleTag)
@@ -485,7 +499,10 @@ object FingerprintProfileEngine {
 
         // 09. Headers, HTTPS-Only Private Browsing & Tracking Hygiene
         prefs += GeckoPrefSpec("browser.send_pings", GeckoPrefValue.Bool(false))
-        prefs += GeckoPrefSpec("network.http.referer.XOriginTrimmingPolicy", GeckoPrefValue.IntVal(2))
+        prefs += GeckoPrefSpec(
+            "network.http.referer.XOriginTrimmingPolicy",
+            if (config.fingerprintingMode == FingerprintingMode.OFF) null else GeckoPrefValue.IntVal(2)
+        )
         prefs += GeckoPrefSpec("dom.security.https_only_mode_pbm", GeckoPrefValue.Bool(true))
 
         return prefs

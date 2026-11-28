@@ -505,6 +505,8 @@ class GeckoPromptHelper(
                     GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "notifications" to "show notifications"
                     GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "persistent_storage" to "store persistent data"
                     GeckoSession.PermissionDelegate.PERMISSION_XR -> "xr" to "use XR devices"
+                    GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS ->
+                        "storage_access" to "access unpartitioned cookies and site data"
                     else -> "other_${perm.permission}" to "access restricted site permissions"
                 }
 

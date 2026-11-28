@@ -87,5 +87,6 @@ class AdblockRuleMatcherTest {
         val defaults = AdblockStatus()
         assertTrue(defaults.stealthModeEnabled)
         assertTrue(defaults.preventLanguageFingerprinting)
+        assertFalse(defaults.strictEtpEnabled)
     }
 }

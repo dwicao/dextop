@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
@@ -74,7 +75,7 @@ data class AdblockStatus(
     val indonesianEnabled: Boolean = true,
     val sponsorBlockEnabled: Boolean = true,
     val blockYoutubeShortsEnabled: Boolean = false,
-    val strictEtpEnabled: Boolean = true,
+    val strictEtpEnabled: Boolean = false,
     val fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
     val stealthModeEnabled: Boolean = true,
     val preventLanguageFingerprinting: Boolean = true,
@@ -201,6 +202,64 @@ class AdblockManager(context: Context) {
             val timezoneOverride: String = "",
             val localeOverride: String = ""
         )
+
+        fun buildContentBlockingSettings(status: AdblockStatus): ContentBlocking.Settings {
+            val strictEtp = status.strictEtpEnabled
+            val fpFlag = if (status.fingerprintingMode != FingerprintingMode.OFF) {
+                ContentBlocking.AntiTracking.FINGERPRINTING
+            } else {
+                0
+            }
+            return ContentBlocking.Settings.Builder()
+                .antiTracking(
+                    (if (strictEtp) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
+                )
+                .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
+                .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                .enhancedTrackingProtectionLevel(
+                    if (strictEtp) ContentBlocking.EtpLevel.STRICT
+                    else ContentBlocking.EtpLevel.DEFAULT
+                )
+                .enhancedTrackingProtectionCategory(
+                    if (strictEtp) ContentBlocking.EtpCategory.STRICT
+                    else ContentBlocking.EtpCategory.STANDARD
+                )
+                .strictSocialTrackingProtection(strictEtp)
+                .cookiePurging(strictEtp)
+                .queryParameterStrippingEnabled(strictEtp)
+                .queryParameterStrippingPrivateBrowsingEnabled(true)
+                .emailTrackerBlockingPrivateMode(true)
+                .build()
+        }
+
+        fun applyContentBlockingSettings(target: ContentBlocking.Settings, status: AdblockStatus) {
+            val strictEtp = status.strictEtpEnabled
+            val fpFlag = if (status.fingerprintingMode != FingerprintingMode.OFF) {
+                ContentBlocking.AntiTracking.FINGERPRINTING
+            } else {
+                0
+            }
+            target.setAntiTracking(
+                (if (strictEtp) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
+            )
+            target.setSafeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
+            target.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            target.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            target.setEnhancedTrackingProtectionLevel(
+                if (strictEtp) ContentBlocking.EtpLevel.STRICT
+                else ContentBlocking.EtpLevel.DEFAULT
+            )
+            target.setEnhancedTrackingProtectionCategory(
+                if (strictEtp) ContentBlocking.EtpCategory.STRICT
+                else ContentBlocking.EtpCategory.STANDARD
+            )
+            target.setStrictSocialTrackingProtection(strictEtp)
+            target.setCookiePurging(strictEtp)
+            target.setQueryParameterStrippingEnabled(strictEtp)
+            target.setQueryParameterStrippingPrivateBrowsingEnabled(true)
+            target.setEmailTrackerBlockingPrivateMode(true)
+        }
 
         /**
          * Fast process-safe reader invoked in DextopApp.onCreate() before Gecko child processes fork,
@@ -344,7 +403,7 @@ class AdblockManager(context: Context) {
             indonesianEnabled = prefs.getBoolean(KEY_INDONESIAN_ENABLED, true),
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK_ENABLED, true),
             blockYoutubeShortsEnabled = prefs.getBoolean(KEY_BLOCK_YOUTUBE_SHORTS, false),
-            strictEtpEnabled = prefs.getBoolean(KEY_STRICT_ETP, true),
+            strictEtpEnabled = prefs.getBoolean(KEY_STRICT_ETP, false),
             fingerprintingMode = FingerprintingMode.fromStored(prefs.getString(KEY_FINGERPRINTING_MODE, null)),
             stealthModeEnabled = prefs.getBoolean(KEY_STEALTH_MODE, true),
             preventLanguageFingerprinting = prefs.getBoolean(KEY_PREVENT_LANG_FP, true),
@@ -438,13 +497,16 @@ class AdblockManager(context: Context) {
 
         val shieldConfig = snap.toShieldConfig(lastDesktopModeForSync)
         val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldConfig)
-        if (snap.localeOverride.isNotBlank() || snap.fingerprintingMode == FingerprintingMode.STRICT) {
-            runCatching { settings.setLocales(arrayOf(effectiveLocale)) }
-        } else if (snap.preventLanguageFingerprinting) {
+        if (snap.localeOverride.isNotBlank() ||
+            snap.fingerprintingMode == FingerprintingMode.STRICT ||
+            (snap.fingerprintingMode != FingerprintingMode.OFF && snap.preventLanguageFingerprinting)
+        ) {
             runCatching { settings.setLocales(arrayOf(effectiveLocale)) }
         } else {
             runCatching { settings.setLocales(null) }
         }
+
+        runCatching { applyContentBlockingSettings(settings.contentBlocking, snap) }
 
         val uri = snap.activeDohUri
         if (snap.secureDnsMode == SecureDnsMode.OFF || uri.isBlank()) {
@@ -810,6 +872,7 @@ class AdblockManager(context: Context) {
     fun setStrictEtpEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STRICT_ETP, enabled).apply()
         _status.value = _status.value.copy(strictEtpEnabled = enabled)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
     }
 
     fun setFingerprintingMode(mode: FingerprintingMode) {

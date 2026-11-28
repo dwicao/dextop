@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.27",
-  "versionCode": 28,
-  "tag": "v1.0.27",
+  "versionName": "1.0.28",
+  "versionCode": 29,
+  "tag": "v1.0.28",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.27/Dextop-v1.0.27-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.27/Dextop-v1.0.27-release.apk.sha256",
-  "releaseNotes": "Modern Desktop & Mobile Browser Resilience Upgrade: lazy tab session restoration + low-memory hibernation (onTrimMemory), repeat-crash circuit breaker with Aw-Snap recovery card, custom network/SSL/HTTPS-Only error pages, JS dialog flood protection, WebRTC camera/mic + persistent per-site permissions, MediaSession audio mute & Picture-in-Picture (PiP), Save Page as PDF + Share Page, Clear Browsing Data + per-site storage clearing, popup burst gating, intent browser_fallback_url handling, transient download auto-retry, searchable bookmarks/history with HTML export, Undo Closed Tab snackbar, and adaptive mobile bottom toolbar.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.28/Dextop-v1.0.28-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.28/Dextop-v1.0.28-release.apk.sha256",
+  "releaseNotes": "Fix flow.google.com prompting compatibility: switch default Gecko Enhanced Tracking Protection to Standard (avoiding Strict ETP / cookie purging breakage on Google WebChannel/API/reCAPTCHA endpoints), apply ContentBlocking updates live without restart, keep Zero-Tamper Native Stealth free of synthetic CPU/storage/gamepad overrides, clear all fingerprint prefs in OFF mode, and label Storage Access prompts clearly.",
   "publishedAt": "2026-11-29"
 }

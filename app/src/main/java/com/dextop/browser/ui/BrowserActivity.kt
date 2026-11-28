@@ -1701,6 +1701,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         dialogBinding.switchStrictEtp.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setStrictEtpEnabled(isChecked)
+            reloadNeeded = true
         }
 
         dialogBinding.btnFingerprintingMode.setOnClickListener {

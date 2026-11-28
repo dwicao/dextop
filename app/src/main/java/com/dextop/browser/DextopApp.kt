@@ -20,7 +20,6 @@ import com.dextop.browser.mcp.DextopMcpBridge
 import com.dextop.browser.mcp.DextopMcpServer
 import com.dextop.browser.mcp.DextopMcpService
 import com.dextop.browser.tabs.TabManager
-import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import java.util.TimeZone
@@ -76,33 +75,7 @@ class DextopApp : Application() {
         extensionManager = ExtensionManager(this)
 
         val status = adblockManager.status.value
-        val strictEtp = status.strictEtpEnabled
-        val fpFlag = if (status.fingerprintingMode != com.dextop.browser.adblock.FingerprintingMode.OFF) {
-            ContentBlocking.AntiTracking.FINGERPRINTING
-        } else {
-            0
-        }
-        val contentBlockingSettings = ContentBlocking.Settings.Builder()
-            .antiTracking(
-                (if (strictEtp) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
-            )
-            .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
-            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-            .enhancedTrackingProtectionLevel(
-                if (strictEtp) ContentBlocking.EtpLevel.STRICT
-                else ContentBlocking.EtpLevel.DEFAULT
-            )
-            .enhancedTrackingProtectionCategory(
-                if (strictEtp) ContentBlocking.EtpCategory.STRICT
-                else ContentBlocking.EtpCategory.STANDARD
-            )
-            .strictSocialTrackingProtection(true)
-            .cookiePurging(true)
-            .queryParameterStrippingEnabled(true)
-            .queryParameterStrippingPrivateBrowsingEnabled(true)
-            .emailTrackerBlockingPrivateMode(true)
-            .build()
+        val contentBlockingSettings = AdblockManager.buildContentBlockingSettings(status)
 
         val initialDexState = DexEnvironment.inspect(
             context = this,
@@ -137,7 +110,7 @@ class DextopApp : Application() {
                 }
                 if (status.localeOverride.isNotBlank() ||
                     status.fingerprintingMode == FingerprintingMode.STRICT ||
-                    status.preventLanguageFingerprinting
+                    (status.fingerprintingMode != FingerprintingMode.OFF && status.preventLanguageFingerprinting)
                 ) {
                     locales(arrayOf(effectiveLocale))
                 }

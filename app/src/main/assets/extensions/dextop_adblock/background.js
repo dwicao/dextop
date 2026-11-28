@@ -735,6 +735,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       reqHost;
     const reduceLang =
       state.enabled &&
+      state.fingerprintingMode !== "OFF" &&
       (state.preventLanguageFingerprinting ||
         Boolean(state.localeOverride) ||
         state.fingerprintingMode === "STRICT") &&

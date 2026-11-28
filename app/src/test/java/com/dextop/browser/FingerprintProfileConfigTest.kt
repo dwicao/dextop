@@ -99,6 +99,49 @@ class FingerprintProfileConfigTest {
         assertEquals(GeckoPrefValue.Str("en-US,en;q=0.9"), prefs["intl.accept_languages"])
         assertEquals(GeckoPrefValue.Str("en-US"), prefs["intl.locale.requested"])
         assertEquals(GeckoPrefValue.IntVal(2), prefs["network.http.referer.XOriginTrimmingPolicy"])
+        assertNull(prefs["dom.gamepad.enabled"])
+    }
+
+    @Test
+    fun buildNativeGeckoPrefs_keepsNativeStealthZeroTamperAndOffClean() {
+        val stealthStandard = FingerprintShieldConfig(
+            desktopMode = true,
+            stealthModeEnabled = true,
+            fingerprintingMode = FingerprintingMode.STANDARD,
+            identityPreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
+        )
+        val stealthPrefs = FingerprintProfileEngine.buildNativeGeckoPrefs(
+            config = stealthStandard,
+            firefoxVersion = "161.0",
+            primaryAbi = "arm64-v8a",
+            systemLocaleTag = "en-US"
+        ).associate { it.name to it.value }
+
+        assertNull(stealthPrefs["dom.maxHardwareConcurrency"])
+        assertNull(stealthPrefs["dom.quotaManager.temporaryStorage.fixedLimit"])
+        assertNull(stealthPrefs["dom.gamepad.enabled"])
+
+        val fpOff = FingerprintShieldConfig(
+            desktopMode = true,
+            stealthModeEnabled = true,
+            fingerprintingMode = FingerprintingMode.OFF,
+            identityPreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
+        )
+        val offPrefs = FingerprintProfileEngine.buildNativeGeckoPrefs(
+            config = fpOff,
+            firefoxVersion = "161.0",
+            primaryAbi = "arm64-v8a",
+            systemLocaleTag = "en-US"
+        ).associate { it.name to it.value }
+
+        assertNull(offPrefs["dom.maxHardwareConcurrency"])
+        assertNull(offPrefs["dom.quotaManager.temporaryStorage.fixedLimit"])
+        assertNull(offPrefs["dom.netinfo.enabled"])
+        assertNull(offPrefs["dom.battery.enabled"])
+        assertNull(offPrefs["device.sensors.enabled"])
+        assertNull(offPrefs["dom.gamepad.enabled"])
+        assertNull(offPrefs["intl.accept_languages"])
+        assertNull(offPrefs["network.http.referer.XOriginTrimmingPolicy"])
     }
 
     @Test
