@@ -51,11 +51,16 @@ class DextopApp : Application() {
         adblockManager = AdblockManager(this)
         extensionManager = ExtensionManager(this)
 
-        val strictEtp = adblockManager.status.value.strictEtpEnabled
+        val status = adblockManager.status.value
+        val strictEtp = status.strictEtpEnabled
+        val fpFlag = if (status.fingerprintingMode != com.dextop.browser.adblock.FingerprintingMode.OFF) {
+            ContentBlocking.AntiTracking.FINGERPRINTING
+        } else {
+            0
+        }
         val contentBlockingSettings = ContentBlocking.Settings.Builder()
             .antiTracking(
-                if (strictEtp) ContentBlocking.AntiTracking.STRICT
-                else ContentBlocking.AntiTracking.DEFAULT
+                (if (strictEtp) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
             )
             .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
@@ -80,6 +85,13 @@ class DextopApp : Application() {
             .extensionsProcessEnabled(true)
             .extensionsWebAPIEnabled(true)
             .globalPrivacyControlEnabled(true)
+            .trustedRecursiveResolverMode(status.secureDnsMode.trrMode)
+            .apply {
+                if (status.activeDohUri.isNotBlank()) {
+                    defaultRecursiveResolverUri(status.activeDohUri)
+                    trustedRecursiveResolverUri(status.activeDohUri)
+                }
+            }
             .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
             .webManifest(true)
             .automaticFontSizeAdjustment(false)

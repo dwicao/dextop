@@ -45,6 +45,9 @@ import com.dextop.browser.BuildConfig
 import com.dextop.browser.DextopApp
 import com.dextop.browser.R
 import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.adblock.FingerprintingMode
+import com.dextop.browser.adblock.SecureDnsMode
+import com.dextop.browser.adblock.SecureDnsProvider
 import com.dextop.browser.crash.CrashActivity
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.DownloadHelper
@@ -60,6 +63,8 @@ import com.dextop.browser.databinding.DialogAdshieldBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.databinding.DialogMcpBinding
+import com.dextop.browser.databinding.DialogPrivacyStatsBinding
+import com.dextop.browser.databinding.DialogSecureDnsBinding
 import com.dextop.browser.databinding.DialogTabSearchBinding
 import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.extensions.ExtensionManager
@@ -931,6 +936,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     showAdShieldDialog()
                     true
                 }
+                R.id.action_privacy_stats -> {
+                    showPrivacyStatsDialog()
+                    true
+                }
+                R.id.action_secure_dns -> {
+                    showSecureDnsDialog()
+                    true
+                }
                 R.id.action_dex_mode -> {
                     showDexModeDialog()
                     true
@@ -982,7 +995,25 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dialogBinding.switchIndonesianAdblock.isChecked = status.indonesianEnabled
         dialogBinding.switchSponsorBlock.isChecked = status.sponsorBlockEnabled
         dialogBinding.switchBlockYoutubeShorts.isChecked = status.blockYoutubeShortsEnabled
+        dialogBinding.switchPreventLangFp.isChecked = status.preventLanguageFingerprinting
         dialogBinding.switchStrictEtp.isChecked = status.strictEtpEnabled
+
+        fun refreshShieldActionLabels() {
+            val latest = app.adblockManager.status.value
+            val fpLabel = when (latest.fingerprintingMode) {
+                FingerprintingMode.OFF -> "Off"
+                FingerprintingMode.STANDARD -> "Standard"
+                FingerprintingMode.STRICT -> "Strict"
+            }
+            val dnsLabel = when (latest.secureDnsMode) {
+                SecureDnsMode.OFF -> "Off"
+                SecureDnsMode.AUTOMATIC -> latest.secureDnsProvider.label
+                SecureDnsMode.STRICT -> "${latest.secureDnsProvider.label} (Strict)"
+            }
+            dialogBinding.btnFingerprintingMode.text = "Fingerprinting: $fpLabel"
+            dialogBinding.btnSecureDns.text = "Secure DNS: $dnsLabel"
+        }
+        refreshShieldActionLabels()
 
         dialogBinding.tvRecentBlockedList.text =
             if (stats.recentDomains.isEmpty()) "No ads or trackers blocked yet on this page."
@@ -1022,8 +1053,26 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             reloadNeeded = true
         }
 
+        dialogBinding.switchPreventLangFp.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setPreventLanguageFingerprinting(isChecked)
+            reloadNeeded = true
+        }
+
         dialogBinding.switchStrictEtp.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setStrictEtpEnabled(isChecked)
+        }
+
+        dialogBinding.btnFingerprintingMode.setOnClickListener {
+            showFingerprintingModeDialog {
+                reloadNeeded = true
+                refreshShieldActionLabels()
+            }
+        }
+
+        dialogBinding.btnSecureDns.setOnClickListener {
+            showSecureDnsDialog {
+                refreshShieldActionLabels()
+            }
         }
 
         dialogBinding.btnAddCustomDomain.setOnClickListener {
@@ -1037,7 +1086,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
         }
 
-        MaterialAlertDialogBuilder(this)
+        val shieldDialog = MaterialAlertDialogBuilder(this)
             .setTitle("Dextop AdShield")
             .setView(dialogBinding.root)
             .setPositiveButton("Done", null)
@@ -1046,6 +1095,173 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     tab?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                 }
             }
+            .create()
+
+        dialogBinding.btnViewPrivacyStats.setOnClickListener {
+            shieldDialog.dismiss()
+            showPrivacyStatsDialog()
+        }
+
+        shieldDialog.show()
+    }
+
+    private fun showFingerprintingModeDialog(onSelected: () -> Unit = {}) {
+        val modes = FingerprintingMode.entries
+        val current = app.adblockManager.status.value.fingerprintingMode
+        val checkedIdx = modes.indexOf(current).coerceAtLeast(0)
+        val labels = modes.map { it.label }.toTypedArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Block Fingerprinting (Brave-style)")
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val chosen = modes[which]
+                app.adblockManager.setFingerprintingMode(chosen)
+                Toast.makeText(this, "Fingerprinting Shield: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                onSelected()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSecureDnsDialog(onUpdated: () -> Unit = {}) {
+        val status = app.adblockManager.status.value
+        val dnsBinding = DialogSecureDnsBinding.inflate(layoutInflater)
+
+        when (status.secureDnsMode) {
+            SecureDnsMode.AUTOMATIC -> dnsBinding.rbDohAuto.isChecked = true
+            SecureDnsMode.STRICT -> dnsBinding.rbDohStrict.isChecked = true
+            SecureDnsMode.OFF -> dnsBinding.rbDohOff.isChecked = true
+        }
+        when (status.secureDnsProvider) {
+            SecureDnsProvider.CLOUDFLARE -> dnsBinding.rbProviderCloudflare.isChecked = true
+            SecureDnsProvider.QUAD9 -> dnsBinding.rbProviderQuad9.isChecked = true
+            SecureDnsProvider.ADGUARD -> dnsBinding.rbProviderAdGuard.isChecked = true
+            SecureDnsProvider.NEXTDNS -> dnsBinding.rbProviderNextDns.isChecked = true
+            SecureDnsProvider.GOOGLE -> dnsBinding.rbProviderGoogle.isChecked = true
+            SecureDnsProvider.CUSTOM -> dnsBinding.rbProviderCustom.isChecked = true
+        }
+        dnsBinding.etCustomDohUri.setText(status.customDohUri)
+
+        fun updateProviderFieldState() {
+            val dnsEnabled = dnsBinding.rgDohMode.checkedRadioButtonId != R.id.rbDohOff
+            for (i in 0 until dnsBinding.rgDohProvider.childCount) {
+                dnsBinding.rgDohProvider.getChildAt(i).isEnabled = dnsEnabled
+            }
+            val isCustom = dnsBinding.rgDohProvider.checkedRadioButtonId == R.id.rbProviderCustom
+            dnsBinding.etCustomDohUri.isEnabled = dnsEnabled && isCustom
+            dnsBinding.etCustomDohUri.visibility = if (isCustom) View.VISIBLE else View.GONE
+        }
+        updateProviderFieldState()
+
+        dnsBinding.rgDohMode.setOnCheckedChangeListener { _, _ -> updateProviderFieldState() }
+        dnsBinding.rgDohProvider.setOnCheckedChangeListener { _, _ -> updateProviderFieldState() }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Use Secure DNS (DNS-over-HTTPS)")
+            .setView(dnsBinding.root)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply") { _, _ ->
+                val mode = when (dnsBinding.rgDohMode.checkedRadioButtonId) {
+                    R.id.rbDohStrict -> SecureDnsMode.STRICT
+                    R.id.rbDohOff -> SecureDnsMode.OFF
+                    else -> SecureDnsMode.AUTOMATIC
+                }
+                val provider = when (dnsBinding.rgDohProvider.checkedRadioButtonId) {
+                    R.id.rbProviderQuad9 -> SecureDnsProvider.QUAD9
+                    R.id.rbProviderAdGuard -> SecureDnsProvider.ADGUARD
+                    R.id.rbProviderNextDns -> SecureDnsProvider.NEXTDNS
+                    R.id.rbProviderGoogle -> SecureDnsProvider.GOOGLE
+                    R.id.rbProviderCustom -> SecureDnsProvider.CUSTOM
+                    else -> SecureDnsProvider.CLOUDFLARE
+                }
+                val customUri = dnsBinding.etCustomDohUri.text?.toString().orEmpty().trim()
+                if (mode != SecureDnsMode.OFF &&
+                    provider == SecureDnsProvider.CUSTOM &&
+                    !customUri.startsWith("https://", ignoreCase = true)
+                ) {
+                    Toast.makeText(this, "Enter a valid https:// DoH URL", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                app.adblockManager.setSecureDns(mode, provider, customUri)
+                onUpdated()
+                val msg = if (mode == SecureDnsMode.OFF) {
+                    "Secure DNS disabled (using system DNS)"
+                } else {
+                    "Secure DNS active: ${provider.label}"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showPrivacyStatsDialog() {
+        val statsBinding = DialogPrivacyStatsBinding.inflate(layoutInflater)
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+
+        fun renderStats() {
+            val s = app.adblockManager.status.value
+            statsBinding.tvStatTotalBlocked.text = s.lifetimeTotalBlocked.toString()
+            statsBinding.tvStatDataSaved.text = AdblockRuleMatcher.formatDataSaved(s.lifetimeBytesSaved)
+            statsBinding.tvStatTimeSaved.text = AdblockRuleMatcher.formatTimeSaved(s.lifetimeTimeSavedMs)
+
+            statsBinding.tvStatBreakdown.text =
+                "Ads blocked: ${s.lifetimeAdsBlocked} · Trackers blocked: ${s.lifetimeTrackersBlocked} · Fingerprinting attempts neutralized: ${s.lifetimeFingerprintingBlocked}"
+            statsBinding.tvStatSessionSummary.text =
+                "Current session: ${s.totalBlockedSession} blocked (${AdblockRuleMatcher.formatDataSaved(s.sessionBytesSaved)}, ${AdblockRuleMatcher.formatTimeSaved(s.sessionTimeSavedMs)})"
+
+            val dnsSummary = if (s.secureDnsMode == SecureDnsMode.OFF) {
+                "Off (System DNS)"
+            } else {
+                "${s.secureDnsMode.label} — ${s.secureDnsProvider.label}"
+            }
+            statsBinding.tvStatProtectionsSummary.text = buildString {
+                append("• AdShield Blocker: ${if (s.globalEnabled) "Active" else "Paused"}\n")
+                append("• Block Fingerprinting: ${s.fingerprintingMode.label}\n")
+                append("• Language Privacy: ${if (s.preventLanguageFingerprinting) "Active (reduced Accept-Language & navigator.languages)" else "Off"}\n")
+                append("• YouTube Shorts Filter: ${if (s.blockYoutubeShortsEnabled) "Active" else "Off"}\n")
+                append("• Secure DNS (DoH): $dnsSummary")
+            }
+
+            statsBinding.tvStatTopDomains.text = if (s.topBlockedDomains.isEmpty()) {
+                "Browse websites with AdShield active to collect blocked domain statistics."
+            } else {
+                s.topBlockedDomains.entries
+                    .sortedByDescending { it.value }
+                    .take(15)
+                    .joinToString("\n") { (domain, hits) -> "• $domain  ($hits)" }
+            }
+        }
+
+        renderStats()
+
+        val observerJob = lifecycleScope.launch {
+            app.adblockManager.status.collect {
+                renderStats()
+            }
+        }
+
+        statsBinding.btnStatConfigureShields.setOnClickListener {
+            dialog.dismiss()
+            showAdShieldDialog()
+        }
+        statsBinding.btnStatReset.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Reset Privacy Statistics?")
+                .setMessage("Clear lifetime blocked ads, trackers, data saved, and time saved counters?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Reset") { _, _ ->
+                    app.adblockManager.resetPrivacyStats()
+                    Toast.makeText(this, "Privacy stats reset", Toast.LENGTH_SHORT).show()
+                }
+                .show()
+        }
+
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Privacy & Shield Stats")
+            .setView(statsBinding.root)
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { observerJob.cancel() }
             .show()
     }
 

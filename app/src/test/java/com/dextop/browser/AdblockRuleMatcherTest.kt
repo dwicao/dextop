@@ -60,4 +60,23 @@ class AdblockRuleMatcherTest {
         assertTrue(AdblockRuleMatcher.isYoutubeShortsFeedUrl("https://www.youtube.com/shorts/"))
         assertFalse(AdblockRuleMatcher.isYoutubeShortsFeedUrl("https://www.youtube.com/feed/subscriptions"))
     }
+
+    @Test
+    fun privacyStatsAndLanguageReduction_formatAndNormalizeCorrectly() {
+        assertEquals("512 B", AdblockRuleMatcher.formatDataSaved(512L))
+        assertEquals("45.0 KB", AdblockRuleMatcher.formatDataSaved(45L * 1024L))
+        assertEquals("2.5 MB", AdblockRuleMatcher.formatDataSaved((2.5 * 1024 * 1024).toLong()))
+        assertEquals("45 sec", AdblockRuleMatcher.formatTimeSaved(45_000L))
+        assertEquals("3.0 min", AdblockRuleMatcher.formatTimeSaved(180_000L))
+        assertEquals("1.5 hrs", AdblockRuleMatcher.formatTimeSaved(5_400_000L))
+
+        assertEquals(
+            "id-ID,id;q=0.9",
+            AdblockRuleMatcher.buildReducedAcceptLanguage("id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7")
+        )
+        assertEquals(
+            "en-US,en;q=0.9",
+            AdblockRuleMatcher.buildReducedAcceptLanguage("id-ID,en-US;q=0.8", strictEnglishOnly = true)
+        )
+    }
 }

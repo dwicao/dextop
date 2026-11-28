@@ -43,7 +43,13 @@
         android:title="Antigravity MCP Server" />
     <item
         android:id="@+id/action_adshield"
-        android:title="AdShield Settings" />
+        android:title="AdShield &amp; Privacy Settings" />
+    <item
+        android:id="@+id/action_privacy_stats"
+        android:title="Privacy &amp; Shield Stats" />
+    <item
+        android:id="@+id/action_secure_dns"
+        android:title="Use Secure DNS (DoH)…" />
     <item
         android:id="@+id/action_dex_mode"
         android:title="DeX Layout &amp; UA Mode…" />

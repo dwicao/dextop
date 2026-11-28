@@ -12,9 +12,47 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.WebExtension
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+enum class FingerprintingMode(val label: String) {
+    OFF("Off"),
+    STANDARD("Standard (Recommended)"),
+    STRICT("Strict");
+
+    companion object {
+        fun fromStored(raw: String?): FingerprintingMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class SecureDnsMode(val label: String, val trrMode: Int) {
+    OFF("Off (System DNS)", GeckoRuntimeSettings.TRR_MODE_OFF),
+    AUTOMATIC("Automatic (DoH First)", GeckoRuntimeSettings.TRR_MODE_FIRST),
+    STRICT("Strict (DoH Only)", GeckoRuntimeSettings.TRR_MODE_ONLY);
+
+    companion object {
+        fun fromStored(raw: String?): SecureDnsMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: AUTOMATIC
+    }
+}
+
+enum class SecureDnsProvider(val label: String, val dohUri: String) {
+    CLOUDFLARE("Cloudflare", "https://mozilla.cloudflare-dns.com/dns-query"),
+    QUAD9("Quad9", "https://dns.quad9.net/dns-query"),
+    ADGUARD("AdGuard DNS", "https://dns.adguard-dns.com/dns-query"),
+    NEXTDNS("NextDNS", "https://firefox.dns.nextdns.io/"),
+    GOOGLE("Google Public DNS", "https://dns.google/dns-query"),
+    CUSTOM("Custom URL", "");
+
+    companion object {
+        fun fromStored(raw: String?): SecureDnsProvider =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CLOUDFLARE
+    }
+}
 
 data class AdblockStatus(
     val globalEnabled: Boolean = true,
@@ -23,11 +61,34 @@ data class AdblockStatus(
     val sponsorBlockEnabled: Boolean = true,
     val blockYoutubeShortsEnabled: Boolean = false,
     val strictEtpEnabled: Boolean = true,
+    val fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
+    val preventLanguageFingerprinting: Boolean = true,
+    val secureDnsMode: SecureDnsMode = SecureDnsMode.AUTOMATIC,
+    val secureDnsProvider: SecureDnsProvider = SecureDnsProvider.CLOUDFLARE,
+    val customDohUri: String = "",
     val totalBlockedSession: Long = 0L,
+    val sessionBytesSaved: Long = 0L,
+    val sessionTimeSavedMs: Long = 0L,
+    val lifetimeAdsBlocked: Long = 0L,
+    val lifetimeTrackersBlocked: Long = 0L,
+    val lifetimeFingerprintingBlocked: Long = 0L,
+    val lifetimeBytesSaved: Long = 0L,
+    val lifetimeTimeSavedMs: Long = 0L,
+    val topBlockedDomains: Map<String, Int> = emptyMap(),
     val allowlistedHosts: Set<String> = emptySet(),
     val customBlockedDomains: Set<String> = emptySet(),
     val blockedByPageHost: Map<String, PageBlockStats> = emptyMap()
-)
+) {
+    val lifetimeTotalBlocked: Long
+        get() = lifetimeAdsBlocked + lifetimeTrackersBlocked
+
+    val activeDohUri: String
+        get() = if (secureDnsProvider == SecureDnsProvider.CUSTOM) {
+            customDohUri.trim()
+        } else {
+            secureDnsProvider.dohUri
+        }
+}
 
 data class PageBlockStats(
     val count: Int = 0,
@@ -35,9 +96,10 @@ data class PageBlockStats(
 )
 
 /**
- * Coordinates Dextop's default-on adblocker:
- * 1) Built-in GeckoView WebExtension (network + cosmetic blocking)
- * 2) GeckoView native ContentBlocking (Strict ETP + query stripping + Safe Browsing)
+ * Coordinates Dextop's Brave-style Shields:
+ * 1) Built-in GeckoView WebExtension (network + cosmetic + YouTube Shorts + Brave-style FP & language farbling)
+ * 2) GeckoView native ContentBlocking + FingerprintingProtection + Trusted Recursive Resolver (Secure DNS / DoH)
+ * 3) Persistent lifetime stats (ads/trackers blocked, bandwidth saved, time saved)
  */
 class AdblockManager(context: Context) {
 
@@ -53,9 +115,21 @@ class AdblockManager(context: Context) {
         private const val KEY_SPONSORBLOCK_ENABLED = "sponsorblock_enabled"
         private const val KEY_BLOCK_YOUTUBE_SHORTS = "block_youtube_shorts"
         private const val KEY_STRICT_ETP = "strict_etp"
+        private const val KEY_FINGERPRINTING_MODE = "fingerprinting_mode"
+        private const val KEY_PREVENT_LANG_FP = "prevent_lang_fp"
+        private const val KEY_SECURE_DNS_MODE = "secure_dns_mode"
+        private const val KEY_SECURE_DNS_PROVIDER = "secure_dns_provider"
+        private const val KEY_CUSTOM_DOH_URI = "custom_doh_uri"
+        private const val KEY_LIFETIME_ADS = "lifetime_ads_blocked"
+        private const val KEY_LIFETIME_TRACKERS = "lifetime_trackers_blocked"
+        private const val KEY_LIFETIME_FP = "lifetime_fp_blocked"
+        private const val KEY_LIFETIME_BYTES = "lifetime_bytes_saved"
+        private const val KEY_LIFETIME_TIME_MS = "lifetime_time_saved_ms"
+        private const val KEY_TOP_BLOCKED_DOMAINS = "top_blocked_domains_json"
         private const val KEY_ALLOWLIST = "allowlisted_hosts"
         private const val KEY_CUSTOM_RULES = "custom_blocked_domains"
         private const val MAX_RECENT_DOMAINS = 25
+        private const val MAX_TOP_DOMAINS = 40
 
         val DEFAULT_SPONSORBLOCK_CATEGORIES = listOf(
             "sponsor",
@@ -76,11 +150,15 @@ class AdblockManager(context: Context) {
     val status: StateFlow<AdblockStatus> = _status.asStateFlow()
 
     private val pageStatsMap = ConcurrentHashMap<String, PageBlockStats>()
+    private val topDomainCounts = ConcurrentHashMap<String, Int>(_status.value.topBlockedDomains)
     private val hostFaviconHints = ConcurrentHashMap<String, String>()
     private val pendingMcpEvals = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private var faviconListener: ((String, String) -> Unit)? = null
     private var openTabListener: ((String, Boolean) -> Unit)? = null
     private var activePort: WebExtension.Port? = null
+    private var attachedRuntime: GeckoRuntime? = null
+    @Volatile
+    private var lastStatsFlushAt = 0L
 
     fun setFaviconListener(listener: ((pageUrl: String, iconUrl: String) -> Unit)?) {
         faviconListener = listener
@@ -121,6 +199,17 @@ class AdblockManager(context: Context) {
     }
 
     private fun loadInitialStatus(): AdblockStatus {
+        val topDomainsMap = runCatching {
+            val raw = prefs.getString(KEY_TOP_BLOCKED_DOMAINS, null) ?: return@runCatching emptyMap()
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val count = obj.optInt(key, 0)
+                    if (count > 0) put(key, count)
+                }
+            }
+        }.getOrDefault(emptyMap())
+
         return AdblockStatus(
             globalEnabled = prefs.getBoolean(KEY_GLOBAL_ENABLED, true),
             cosmeticEnabled = prefs.getBoolean(KEY_COSMETIC_ENABLED, true),
@@ -128,12 +217,64 @@ class AdblockManager(context: Context) {
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK_ENABLED, true),
             blockYoutubeShortsEnabled = prefs.getBoolean(KEY_BLOCK_YOUTUBE_SHORTS, false),
             strictEtpEnabled = prefs.getBoolean(KEY_STRICT_ETP, true),
+            fingerprintingMode = FingerprintingMode.fromStored(prefs.getString(KEY_FINGERPRINTING_MODE, null)),
+            preventLanguageFingerprinting = prefs.getBoolean(KEY_PREVENT_LANG_FP, true),
+            secureDnsMode = SecureDnsMode.fromStored(prefs.getString(KEY_SECURE_DNS_MODE, null)),
+            secureDnsProvider = SecureDnsProvider.fromStored(prefs.getString(KEY_SECURE_DNS_PROVIDER, null)),
+            customDohUri = prefs.getString(KEY_CUSTOM_DOH_URI, "") ?: "",
+            lifetimeAdsBlocked = prefs.getLong(KEY_LIFETIME_ADS, 0L),
+            lifetimeTrackersBlocked = prefs.getLong(KEY_LIFETIME_TRACKERS, 0L),
+            lifetimeFingerprintingBlocked = prefs.getLong(KEY_LIFETIME_FP, 0L),
+            lifetimeBytesSaved = prefs.getLong(KEY_LIFETIME_BYTES, 0L),
+            lifetimeTimeSavedMs = prefs.getLong(KEY_LIFETIME_TIME_MS, 0L),
+            topBlockedDomains = topDomainsMap,
             allowlistedHosts = prefs.getStringSet(KEY_ALLOWLIST, emptySet())?.toSet() ?: emptySet(),
             customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_RULES, emptySet())?.toSet() ?: emptySet()
         )
     }
 
+    fun applyRuntimePrivacySettings(runtime: GeckoRuntime) {
+        attachedRuntime = runtime
+        val snap = _status.value
+        val settings = runtime.settings
+
+        when (snap.fingerprintingMode) {
+            FingerprintingMode.OFF -> {
+                settings.setBaselineFingerprintingProtection(false)
+                settings.setFingerprintingProtection(false)
+                settings.setFingerprintingProtectionPrivateBrowsing(false)
+                settings.setFdlibmMathEnabled(false)
+            }
+            FingerprintingMode.STANDARD -> {
+                settings.setBaselineFingerprintingProtection(true)
+                settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                settings.setFingerprintingProtection(false)
+                settings.setFingerprintingProtectionPrivateBrowsing(true)
+                settings.setFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                settings.setFdlibmMathEnabled(false)
+            }
+            FingerprintingMode.STRICT -> {
+                settings.setBaselineFingerprintingProtection(true)
+                settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                settings.setFingerprintingProtection(true)
+                settings.setFingerprintingProtectionPrivateBrowsing(true)
+                settings.setFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                settings.setFdlibmMathEnabled(true)
+            }
+        }
+
+        val uri = snap.activeDohUri
+        if (snap.secureDnsMode == SecureDnsMode.OFF || uri.isBlank()) {
+            settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+        } else {
+            settings.setDefaultRecursiveResolverUri(uri)
+            settings.setTrustedRecursiveResolverUri(uri)
+            settings.setTrustedRecursiveResolverMode(snap.secureDnsMode.trrMode)
+        }
+    }
+
     fun installAndAttach(runtime: GeckoRuntime) {
+        applyRuntimePrivacySettings(runtime)
         val controller = runtime.webExtensionController
         controller.ensureBuiltIn(EXTENSION_URI, EXTENSION_ID).accept(
             { ext ->
@@ -177,7 +318,13 @@ class AdblockManager(context: Context) {
             "blocked" -> {
                 val pageHost = AdblockRuleMatcher.normalizeHost(json.optString("pageHost")) ?: "global"
                 val blockedHost = json.optString("blockedHost").ifBlank { "tracker" }
-                recordBlockedHit(pageHost, blockedHost)
+                val resourceType = json.optString("resourceType").ifBlank { "other" }
+                recordBlockedHit(pageHost, blockedHost, resourceType, isTracker = false, isFingerprinting = false)
+            }
+            "fingerprintingBlocked" -> {
+                val pageHost = AdblockRuleMatcher.normalizeHost(json.optString("pageHost")) ?: "global"
+                val vector = json.optString("vector").ifBlank { "fp-shield" }
+                recordBlockedHit(pageHost, vector, "fingerprinting", isTracker = true, isFingerprinting = true)
             }
             "favicon" -> {
                 val pageUrl = json.optString("pageUrl")
@@ -219,10 +366,16 @@ class AdblockManager(context: Context) {
     fun recordNativeBlock(pageUrl: String?, blockedUrl: String) {
         val pageHost = AdblockRuleMatcher.normalizeHost(pageUrl) ?: "global"
         val blockedHost = AdblockRuleMatcher.normalizeHost(blockedUrl) ?: blockedUrl
-        recordBlockedHit(pageHost, blockedHost)
+        recordBlockedHit(pageHost, blockedHost, "native-tracker", isTracker = true, isFingerprinting = false)
     }
 
-    private fun recordBlockedHit(pageHost: String, blockedHost: String) {
+    private fun recordBlockedHit(
+        pageHost: String,
+        blockedHost: String,
+        resourceType: String?,
+        isTracker: Boolean,
+        isFingerprinting: Boolean
+    ) {
         val current = pageStatsMap[pageHost] ?: PageBlockStats()
         val updatedDomains = buildList {
             add(blockedHost)
@@ -232,10 +385,96 @@ class AdblockManager(context: Context) {
             count = current.count + 1,
             recentDomains = updatedDomains
         )
+
+        if (!isFingerprinting) {
+            topDomainCounts.merge(blockedHost, 1) { old, one -> old + one }
+            if (topDomainCounts.size > MAX_TOP_DOMAINS * 2) {
+                val keepKeys = topDomainCounts.entries
+                    .sortedByDescending { it.value }
+                    .take(MAX_TOP_DOMAINS)
+                    .map { it.key }
+                    .toSet()
+                topDomainCounts.keys.retainAll(keepKeys)
+            }
+        }
+
+        val deltaBytes = AdblockRuleMatcher.estimateBytesSaved(resourceType)
+        val deltaTimeMs = AdblockRuleMatcher.estimateTimeSavedMs(resourceType)
+
         val snap = _status.value
+        val nextAds = snap.lifetimeAdsBlocked + if (!isTracker) 1L else 0L
+        val nextTrackers = snap.lifetimeTrackersBlocked + if (isTracker) 1L else 0L
+        val nextFp = snap.lifetimeFingerprintingBlocked + if (isFingerprinting) 1L else 0L
+        val nextBytes = snap.lifetimeBytesSaved + deltaBytes
+        val nextTimeMs = snap.lifetimeTimeSavedMs + deltaTimeMs
+
+        val sortedTop = topDomainCounts.entries
+            .sortedByDescending { it.value }
+            .take(MAX_TOP_DOMAINS)
+            .associate { it.key to it.value }
+
         _status.value = snap.copy(
-            totalBlockedSession = snap.totalBlockedSession + 1,
+            totalBlockedSession = snap.totalBlockedSession + 1L,
+            sessionBytesSaved = snap.sessionBytesSaved + deltaBytes,
+            sessionTimeSavedMs = snap.sessionTimeSavedMs + deltaTimeMs,
+            lifetimeAdsBlocked = nextAds,
+            lifetimeTrackersBlocked = nextTrackers,
+            lifetimeFingerprintingBlocked = nextFp,
+            lifetimeBytesSaved = nextBytes,
+            lifetimeTimeSavedMs = nextTimeMs,
+            topBlockedDomains = sortedTop,
             blockedByPageHost = pageStatsMap.toMap()
+        )
+
+        val now = System.currentTimeMillis()
+        if (now - lastStatsFlushAt > 1500L) {
+            lastStatsFlushAt = now
+            persistLifetimeStats(nextAds, nextTrackers, nextFp, nextBytes, nextTimeMs, sortedTop)
+        }
+    }
+
+    private fun persistLifetimeStats(
+        ads: Long,
+        trackers: Long,
+        fp: Long,
+        bytes: Long,
+        timeMs: Long,
+        topDomains: Map<String, Int>
+    ) {
+        val obj = JSONObject()
+        topDomains.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit()
+            .putLong(KEY_LIFETIME_ADS, ads)
+            .putLong(KEY_LIFETIME_TRACKERS, trackers)
+            .putLong(KEY_LIFETIME_FP, fp)
+            .putLong(KEY_LIFETIME_BYTES, bytes)
+            .putLong(KEY_LIFETIME_TIME_MS, timeMs)
+            .putString(KEY_TOP_BLOCKED_DOMAINS, obj.toString())
+            .apply()
+    }
+
+    fun resetPrivacyStats() {
+        pageStatsMap.clear()
+        topDomainCounts.clear()
+        prefs.edit()
+            .putLong(KEY_LIFETIME_ADS, 0L)
+            .putLong(KEY_LIFETIME_TRACKERS, 0L)
+            .putLong(KEY_LIFETIME_FP, 0L)
+            .putLong(KEY_LIFETIME_BYTES, 0L)
+            .putLong(KEY_LIFETIME_TIME_MS, 0L)
+            .remove(KEY_TOP_BLOCKED_DOMAINS)
+            .apply()
+        _status.value = _status.value.copy(
+            totalBlockedSession = 0L,
+            sessionBytesSaved = 0L,
+            sessionTimeSavedMs = 0L,
+            lifetimeAdsBlocked = 0L,
+            lifetimeTrackersBlocked = 0L,
+            lifetimeFingerprintingBlocked = 0L,
+            lifetimeBytesSaved = 0L,
+            lifetimeTimeSavedMs = 0L,
+            topBlockedDomains = emptyMap(),
+            blockedByPageHost = emptyMap()
         )
     }
 
@@ -290,6 +529,34 @@ class AdblockManager(context: Context) {
         _status.value = _status.value.copy(strictEtpEnabled = enabled)
     }
 
+    fun setFingerprintingMode(mode: FingerprintingMode) {
+        prefs.edit().putString(KEY_FINGERPRINTING_MODE, mode.name).apply()
+        _status.value = _status.value.copy(fingerprintingMode = mode)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        pushConfigToExtension()
+    }
+
+    fun setPreventLanguageFingerprinting(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PREVENT_LANG_FP, enabled).apply()
+        _status.value = _status.value.copy(preventLanguageFingerprinting = enabled)
+        pushConfigToExtension()
+    }
+
+    fun setSecureDns(mode: SecureDnsMode, provider: SecureDnsProvider, customUri: String = _status.value.customDohUri) {
+        val cleanCustom = customUri.trim()
+        prefs.edit()
+            .putString(KEY_SECURE_DNS_MODE, mode.name)
+            .putString(KEY_SECURE_DNS_PROVIDER, provider.name)
+            .putString(KEY_CUSTOM_DOH_URI, cleanCustom)
+            .apply()
+        _status.value = _status.value.copy(
+            secureDnsMode = mode,
+            secureDnsProvider = provider,
+            customDohUri = cleanCustom
+        )
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+    }
+
     fun toggleSiteAllowlist(url: String?): Boolean {
         val host = AdblockRuleMatcher.normalizeHost(url) ?: return false
         val current = _status.value.allowlistedHosts.toMutableSet()
@@ -328,6 +595,7 @@ class AdblockManager(context: Context) {
     private fun pushConfigToExtension() {
         val port = activePort ?: return
         val snap = _status.value
+        val primaryLocale = Locale.getDefault().toLanguageTag()
         val payload = JSONObject().apply {
             put("type", "config")
             put("enabled", snap.globalEnabled)
@@ -335,6 +603,15 @@ class AdblockManager(context: Context) {
             put("indonesianEnabled", snap.indonesianEnabled)
             put("sponsorBlockEnabled", snap.sponsorBlockEnabled)
             put("blockYoutubeShorts", snap.blockYoutubeShortsEnabled)
+            put("fingerprintingMode", snap.fingerprintingMode.name)
+            put("preventLanguageFingerprinting", snap.preventLanguageFingerprinting)
+            put(
+                "reducedAcceptLanguage",
+                AdblockRuleMatcher.buildReducedAcceptLanguage(
+                    primaryLocale,
+                    strictEnglishOnly = snap.fingerprintingMode == FingerprintingMode.STRICT
+                )
+            )
             put("sponsorBlockCategories", JSONArray(DEFAULT_SPONSORBLOCK_CATEGORIES))
             put("allowlistedHosts", JSONArray(snap.allowlistedHosts.toList()))
             put("customBlockedDomains", JSONArray(snap.customBlockedDomains.toList()))

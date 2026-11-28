@@ -6,6 +6,9 @@ const state = {
   indonesianEnabled: true,
   sponsorBlockEnabled: true,
   blockYoutubeShorts: false,
+  fingerprintingMode: "STANDARD",
+  preventLanguageFingerprinting: true,
+  reducedAcceptLanguage: "en-US,en;q=0.9",
   sponsorBlockCategories: [
     "sponsor",
     "selfpromo",
@@ -260,6 +263,15 @@ function connectNativeBridge() {
         if (typeof msg.blockYoutubeShorts === "boolean") {
           state.blockYoutubeShorts = msg.blockYoutubeShorts;
         }
+        if (typeof msg.fingerprintingMode === "string") {
+          state.fingerprintingMode = msg.fingerprintingMode;
+        }
+        if (typeof msg.preventLanguageFingerprinting === "boolean") {
+          state.preventLanguageFingerprinting = msg.preventLanguageFingerprinting;
+        }
+        if (typeof msg.reducedAcceptLanguage === "string" && msg.reducedAcceptLanguage) {
+          state.reducedAcceptLanguage = msg.reducedAcceptLanguage;
+        }
         if (Array.isArray(msg.sponsorBlockCategories) && msg.sponsorBlockCategories.length > 0) {
           state.sponsorBlockCategories = msg.sponsorBlockCategories.map((c) => String(c));
           sponsorBlockCache.clear();
@@ -487,25 +499,62 @@ async function fetchSponsorBlockSegments(videoId) {
   }
 }
 
+function reduceAcceptLanguageValue(rawHeaderValue) {
+  if (state.fingerprintingMode === "STRICT") {
+    return "en-US,en;q=0.9";
+  }
+  const source = rawHeaderValue || state.reducedAcceptLanguage || "en-US";
+  const first = String(source).split(",")[0].split(";")[0].trim().replace(/_/g, "-");
+  if (!first) return "en-US,en;q=0.9";
+  const parts = first.split("-").filter(Boolean);
+  if (parts.length === 0) return "en-US,en;q=0.9";
+  const base = parts[0].toLowerCase();
+  if (parts.length === 1) return base;
+  return `${base}-${parts[1].toUpperCase()},${base};q=0.9`;
+}
+
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const headers = details.requestHeaders;
     if (!Array.isArray(headers) || headers.length === 0) return {};
-    const uaHeader = headers.find((h) => h.name && h.name.toLowerCase() === "user-agent");
-    if (!uaHeader || !uaHeader.value) return {};
 
-    // Apply desktop HTTP header & Client Hints normalization only when GeckoSession is in desktop UA mode
-    const isDesktopRequest = !/Android|Mobile|iPhone|iPad|iPod/i.test(uaHeader.value);
-    if (!isDesktopRequest) return {};
+    const reqHost = extractHost(details.url || "");
+    const pageHost =
+      (details.tabId >= 0 ? tabOriginHosts.get(details.tabId) : "") ||
+      extractHost(details.originUrl || details.documentUrl || "") ||
+      reqHost;
+    const reduceLang =
+      state.enabled &&
+      state.preventLanguageFingerprinting &&
+      !isPageAllowlisted(pageHost);
+
+    const uaHeader = headers.find((h) => h.name && h.name.toLowerCase() === "user-agent");
+    const isDesktopRequest =
+      uaHeader && uaHeader.value && !/Android|Mobile|iPhone|iPad|iPod/i.test(uaHeader.value);
+
+    if (!isDesktopRequest && !reduceLang) return {};
 
     const filtered = [];
     let sawMobile = false;
     let sawPlatform = false;
     let sawModel = false;
     let sawArch = false;
+    let sawAcceptLanguage = false;
 
     for (const h of headers) {
       const lower = (h.name || "").toLowerCase();
+      if (reduceLang && lower === "accept-language") {
+        sawAcceptLanguage = true;
+        filtered.push({
+          name: h.name,
+          value: reduceAcceptLanguageValue(h.value)
+        });
+        continue;
+      }
+      if (!isDesktopRequest) {
+        filtered.push(h);
+        continue;
+      }
       if (lower === "x-requested-with") {
         const val = (h.value || "").trim();
         // Never strip "X-Requested-With: XMLHttpRequest" (required by GitHub include-fragment, Rails, HTMX, etc.).
@@ -532,7 +581,13 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       }
     }
 
-    if (details.type === "main_frame" || details.type === "sub_frame") {
+    if (reduceLang && !sawAcceptLanguage) {
+      filtered.push({
+        name: "Accept-Language",
+        value: reduceAcceptLanguageValue("")
+      });
+    }
+    if (isDesktopRequest && (details.type === "main_frame" || details.type === "sub_frame")) {
       if (!sawMobile) filtered.push({ name: "Sec-CH-UA-Mobile", value: "?0" });
       if (!sawPlatform) filtered.push({ name: "Sec-CH-UA-Platform", value: '"Windows"' });
     }
@@ -556,8 +611,25 @@ browser.runtime.onMessage.addListener((message, sender) => {
       indonesianEnabled: siteProtected && state.indonesianEnabled,
       sponsorBlockEnabled: siteProtected && state.sponsorBlockEnabled,
       blockYoutubeShorts: siteProtected && state.blockYoutubeShorts,
+      fingerprintingMode: siteProtected ? state.fingerprintingMode : "OFF",
+      preventLanguageFingerprinting: siteProtected && state.preventLanguageFingerprinting,
+      reducedLanguageTag: (state.reducedAcceptLanguage || "en-US").split(",")[0].split(";")[0].trim(),
       sponsorBlockCategories: state.sponsorBlockCategories
     });
+  }
+
+  if (message.type === "fingerprintingBlocked") {
+    const host = extractHost(sender.url || "") || message.pageHost || "global";
+    if (nativePort) {
+      try {
+        nativePort.postMessage({
+          type: "fingerprintingBlocked",
+          pageHost: host,
+          vector: message.vector || "fp-shield"
+        });
+      } catch (e) {}
+    }
+    return Promise.resolve({ ok: true });
   }
 
   if (message.type === "fetchSponsorBlock") {

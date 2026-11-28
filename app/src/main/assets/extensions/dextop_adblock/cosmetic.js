@@ -265,6 +265,19 @@
     fetchAndDispatchSponsorBlock(videoId);
   });
 
+  window.addEventListener("dextop-fp-blocked", (ev) => {
+    const detail = parseEventDetail(ev);
+    try {
+      browser.runtime
+        .sendMessage({
+          type: "fingerprintingBlocked",
+          pageHost: window.location.hostname || "",
+          vector: (detail && detail.vector) || "fp-shield"
+        })
+        .catch(() => {});
+    } catch (e) {}
+  });
+
   try {
     browser.runtime
       .sendMessage({
@@ -296,6 +309,11 @@
           enabled,
           sponsorBlockEnabled,
           sponsorBlockCategories: (res && res.sponsorBlockCategories) || []
+        });
+        dispatchBridgeEvent("dextop-privacy-state", {
+          fingerprintingMode: (res && res.fingerprintingMode) || "STANDARD",
+          preventLanguageFingerprinting: !(res && res.preventLanguageFingerprinting === false),
+          reducedLanguageTag: (res && res.reducedLanguageTag) || ""
         });
         if (enabled && sponsorBlockEnabled) {
           const initialVid = extractYoutubeVideoId(window.location.href);

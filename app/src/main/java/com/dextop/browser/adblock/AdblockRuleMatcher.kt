@@ -124,4 +124,64 @@ object AdblockRuleMatcher {
         val parsedPath = runCatching { URI(rawUrl).path }.getOrNull().orEmpty()
         return parsedPath == "/shorts" || parsedPath.startsWith("/shorts/")
     }
+
+    fun estimateBytesSaved(resourceType: String?): Long = when (resourceType?.lowercase(Locale.ROOT)) {
+        "script" -> 45_000L
+        "sub_frame", "media", "youtube-ad-payload" -> 96_000L
+        "image" -> 32_000L
+        "stylesheet", "font" -> 24_000L
+        "xmlhttprequest", "fetch", "youtube-ad-scriptlet", "json-prune", "youtube-shorts" -> 28_000L
+        "native-tracker" -> 25_000L
+        else -> 20_000L
+    }
+
+    fun estimateTimeSavedMs(resourceType: String?): Long = when (resourceType?.lowercase(Locale.ROOT)) {
+        "script", "sub_frame", "media", "youtube-ad-payload" -> 75L
+        "xmlhttprequest", "fetch", "json-prune", "youtube-ad-scriptlet" -> 60L
+        "fingerprinting" -> 25L
+        else -> 45L
+    }
+
+    fun formatDataSaved(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            safe < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    fun formatTimeSaved(ms: Long): String {
+        val secs = (ms.coerceAtLeast(0L) / 1000.0)
+        return when {
+            secs < 60.0 -> "${secs.toInt()} sec"
+            secs < 3600.0 -> String.format(Locale.US, "%.1f min", secs / 60.0)
+            else -> String.format(Locale.US, "%.1f hrs", secs / 3600.0)
+        }
+    }
+
+    /**
+     * Reduces a multi-locale Accept-Language header or primary tag down to a single primary language
+     * (Brave "Prevent fingerprinting via language settings").
+     */
+    fun buildReducedAcceptLanguage(rawHeaderOrTag: String?, strictEnglishOnly: Boolean = false): String {
+        if (strictEnglishOnly) return "en-US,en;q=0.9"
+        val first = rawHeaderOrTag
+            ?.split(',')
+            ?.firstOrNull()
+            ?.substringBefore(';')
+            ?.trim()
+            ?.replace('_', '-')
+            ?.takeIf { it.isNotEmpty() }
+            ?: "en-US"
+        val parts = first.split('-').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return "en-US,en;q=0.9"
+        val base = parts[0].lowercase(Locale.ROOT)
+        if (parts.size == 1) {
+            return base
+        }
+        val region = parts[1].uppercase(Locale.ROOT)
+        return "$base-$region,$base;q=0.9"
+    }
 }
