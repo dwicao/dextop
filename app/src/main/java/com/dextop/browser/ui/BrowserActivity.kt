@@ -2115,17 +2115,24 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         })
     }
 
-    override fun onExternalDownload(response: WebResponse) {
+    override fun onExternalDownload(response: WebResponse, pageUrl: String?, isPrivate: Boolean) {
         val contentType = response.headers.entries
             .firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value
         if (ExtensionManager.isXpiDownload(response.uri, contentType)) {
+            runCatching { response.body?.close() }
             Toast.makeText(this, "Preparing Firefox extension install…", Toast.LENGTH_SHORT).show()
             app.extensionManager.installFromUri(response.uri) { result ->
                 handleExtensionInstallResult(result)
             }
             return
         }
-        val record = DownloadHelper.enqueueDownload(this, response, app.repository)
+        val record = DownloadHelper.enqueueDownload(
+            context = this,
+            response = response,
+            repository = app.repository,
+            refererUrl = pageUrl,
+            isPrivate = isPrivate
+        )
         if (record != null) {
             Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
         }
@@ -2815,7 +2822,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             actions += "Copy link address" to { copyToClipboard("Link", linkUri) }
             actions += "Download link" to {
-                val record = DownloadHelper.enqueueDirectUrl(this, linkUri)
+                val record = DownloadHelper.enqueueDirectUrl(
+                    context = this,
+                    url = linkUri,
+                    refererUrl = tab.url,
+                    isPrivate = tab.isPrivate
+                )
                 if (record != null) {
                     Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
                 }
@@ -2833,7 +2845,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             actions += "Copy media address" to { copyToClipboard("Media URL", srcUri) }
             actions += "Download media" to {
-                val record = DownloadHelper.enqueueDirectUrl(this, srcUri)
+                val record = DownloadHelper.enqueueDirectUrl(
+                    context = this,
+                    url = srcUri,
+                    refererUrl = tab.url,
+                    isPrivate = tab.isPrivate
+                )
                 if (record != null) {
                     Toast.makeText(this, "Downloading ${record.filename}", Toast.LENGTH_SHORT).show()
                 }

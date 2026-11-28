@@ -4,38 +4,78 @@ import android.content.Context
 import android.webkit.URLUtil
 import com.dextop.browser.DextopApp
 import org.mozilla.geckoview.WebResponse
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 
 object DownloadHelper {
 
     fun enqueueDownload(
         context: Context,
         response: WebResponse,
-        @Suppress("UNUSED_PARAMETER") repository: BrowserRepository
+        @Suppress("UNUSED_PARAMETER") repository: BrowserRepository,
+        refererUrl: String? = null,
+        isPrivate: Boolean = false
     ): DownloadRecord? {
         val uriString = response.uri
-        if (!uriString.startsWith("http://", ignoreCase = true) &&
-            !uriString.startsWith("https://", ignoreCase = true)
-        ) {
+        val hasLiveBody = response.body != null
+        val isHttp = uriString.startsWith("http://", ignoreCase = true) ||
+            uriString.startsWith("https://", ignoreCase = true)
+        val isBlobOrData = uriString.startsWith("blob:", ignoreCase = true) ||
+            uriString.startsWith("data:", ignoreCase = true)
+        if (!isHttp && !(hasLiveBody && isBlobOrData)) {
+            runCatching { response.body?.close() }
             return null
         }
 
         val contentDisposition = headerIgnoreCase(response.headers, "content-disposition")
-        val contentType = headerIgnoreCase(response.headers, "content-type") ?: "application/octet-stream"
-        val filename = URLUtil.guessFileName(uriString, contentDisposition, contentType)
-            .ifBlank { "download.bin" }
+        val rawContentType = headerIgnoreCase(response.headers, "content-type")
+            ?.substringBefore(';')
+            ?.trim()
+            ?.ifBlank { null }
+            ?: "application/octet-stream"
+        val filename = resolveFileName(uriString, contentDisposition, rawContentType)
+
+        val contentLength = headerIgnoreCase(response.headers, "content-length")
+            ?.trim()
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+            ?: -1L
+        val acceptRanges = headerIgnoreCase(response.headers, "accept-ranges").orEmpty()
+        val supportsRange = isHttp && acceptRanges.equals("bytes", ignoreCase = true) && contentLength > 0L
+        val etag = headerIgnoreCase(response.headers, "etag").orEmpty()
 
         val headers = buildMap {
-            headerIgnoreCase(response.headers, "cookie")?.let { put("Cookie", it) }
-            headerIgnoreCase(response.headers, "user-agent")?.let { put("User-Agent", it) }
-            headerIgnoreCase(response.headers, "referer")?.let { put("Referer", it) }
+            val cleanReferer = refererUrl?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+            if (cleanReferer != null) {
+                put("Referer", cleanReferer)
+            }
         }
 
-        val app = context.applicationContext as? DextopApp ?: return null
+        val app = context.applicationContext as? DextopApp ?: run {
+            runCatching { response.body?.close() }
+            return null
+        }
+        val initialStream = response.body?.let { stream ->
+            response.setReadTimeoutMillis(60_000L)
+            MultiConnectionDownloader.InitialStreamSource(
+                stream = stream,
+                statusCode = response.statusCode,
+                totalBytes = contentLength,
+                supportsRange = supportsRange,
+                etag = etag,
+                contentType = rawContentType
+            )
+        }
         return app.downloader.enqueue(
             url = uriString,
             filename = filename,
-            mimeType = contentType,
-            headers = headers
+            mimeType = rawContentType,
+            headers = headers,
+            isPrivate = isPrivate,
+            initialStream = initialStream
         )
     }
 
@@ -44,6 +84,8 @@ object DownloadHelper {
         url: String,
         filename: String? = null,
         mimeType: String = "application/octet-stream",
+        refererUrl: String? = null,
+        isPrivate: Boolean = false,
         onComplete: ((DownloadRecord) -> Unit)? = null
     ): DownloadRecord? {
         if (!url.startsWith("http://", ignoreCase = true) &&
@@ -52,14 +94,59 @@ object DownloadHelper {
             return null
         }
         val guessed = filename?.takeIf { it.isNotBlank() }
-            ?: URLUtil.guessFileName(url, null, mimeType).ifBlank { "download.bin" }
+            ?: resolveFileName(url, null, mimeType)
+        val headers = buildMap {
+            val cleanReferer = refererUrl?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+            if (cleanReferer != null) {
+                put("Referer", cleanReferer)
+            }
+        }
         val app = context.applicationContext as? DextopApp ?: return null
         return app.downloader.enqueue(
             url = url,
             filename = guessed,
             mimeType = mimeType,
+            headers = headers,
+            isPrivate = isPrivate,
             onComplete = onComplete
         )
+    }
+
+    fun extractContentDispositionFilename(contentDisposition: String?): String? {
+        if (contentDisposition.isNullOrBlank()) return null
+        val extMatch = Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(contentDisposition)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.trim('"', '\'')
+        if (!extMatch.isNullOrBlank()) {
+            val encodedPart = if (extMatch.contains("''")) {
+                extMatch.substringAfter("''")
+            } else {
+                extMatch
+            }
+            val decoded = runCatching {
+                URLDecoder.decode(encodedPart, StandardCharsets.UTF_8.name())
+            }.getOrDefault(encodedPart).trim()
+            if (decoded.isNotBlank()) return decoded
+        }
+
+        val plainMatch = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
+            .find(contentDisposition)
+        val rawPlain = plainMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: plainMatch?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }
+        return rawPlain?.trim()?.trim('"', '\'')?.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveFileName(url: String, contentDisposition: String?, mimeType: String?): String {
+        val fromHeader = extractContentDispositionFilename(contentDisposition)
+        if (!fromHeader.isNullOrBlank()) return fromHeader
+        return URLUtil.guessFileName(url, contentDisposition, mimeType)
+            .ifBlank { "download.bin" }
     }
 
     private fun headerIgnoreCase(headers: Map<String, String>, target: String): String? =

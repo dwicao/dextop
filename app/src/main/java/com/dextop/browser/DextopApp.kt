@@ -108,6 +108,7 @@ class DextopApp : Application() {
             .build()
 
         geckoRuntime = GeckoRuntime.create(this, runtimeSettings)
+        downloader.attachRuntime(geckoRuntime)
         geckoRuntime.delegate = GeckoRuntime.Delegate {
             CrashLogger.logNonFatal(
                 this,

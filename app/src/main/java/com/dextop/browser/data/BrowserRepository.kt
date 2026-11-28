@@ -291,6 +291,7 @@ class BrowserRepository(context: Context) {
                 put("localPartPath", item.localPartPath)
                 put("savedPathOrUri", item.savedPathOrUri)
                 put("errorMessage", item.errorMessage)
+                put("isPrivate", item.isPrivate)
                 if (item.requestHeaders.isNotEmpty()) {
                     put("requestHeaders", JSONObject(item.requestHeaders))
                 }
@@ -336,7 +337,8 @@ class BrowserRepository(context: Context) {
                             localPartPath = obj.optString("localPartPath", ""),
                             savedPathOrUri = obj.optString("savedPathOrUri", ""),
                             errorMessage = obj.optString("errorMessage", ""),
-                            requestHeaders = headerMap
+                            requestHeaders = headerMap,
+                            isPrivate = obj.optBoolean("isPrivate", false)
                         )
                     )
                 }

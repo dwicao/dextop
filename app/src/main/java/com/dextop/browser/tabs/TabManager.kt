@@ -30,7 +30,7 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebResponse
 
 interface TabSessionCallbacks {
-    fun onExternalDownload(response: WebResponse)
+    fun onExternalDownload(response: WebResponse, pageUrl: String? = null, isPrivate: Boolean = false)
     fun onContextMenuRequested(
         tab: BrowserTab,
         screenX: Int,
@@ -757,7 +757,12 @@ class TabManager(
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                callbacks.onExternalDownload(response)
+                val tab = findTab(tabId)
+                callbacks.onExternalDownload(
+                    response = response,
+                    pageUrl = tab?.url,
+                    isPrivate = tab?.isPrivate ?: session.settings.usePrivateMode
+                )
             }
 
             override fun onCrash(session: GeckoSession) {

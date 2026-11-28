@@ -86,7 +86,8 @@ data class DownloadRecord(
     val localPartPath: String = "",
     val savedPathOrUri: String = "",
     val errorMessage: String = "",
-    val requestHeaders: Map<String, String> = emptyMap()
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val isPrivate: Boolean = false
 ) {
     val progressPercent: Int
         get() = if (totalBytes > 0L) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0

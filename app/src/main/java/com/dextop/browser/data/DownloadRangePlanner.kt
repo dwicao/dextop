@@ -63,4 +63,28 @@ object DownloadRangePlanner {
         val s = sec % 60
         return if (m > 0) "${m}m ${s}s" else "${s}s"
     }
+
+    fun parseContentRangeTotal(contentRangeHeader: String?): Long {
+        if (contentRangeHeader.isNullOrBlank()) return -1L
+        val totalPart = contentRangeHeader.substringAfter('/', "").trim()
+        if (totalPart.isEmpty() || totalPart == "*") return -1L
+        return totalPart.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+    }
+
+    fun isUnexpectedHtmlResponse(
+        expectedFilename: String,
+        expectedMimeType: String?,
+        responseContentType: String?
+    ): Boolean {
+        val actual = responseContentType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        if (actual != "text/html" && actual != "application/xhtml+xml") {
+            return false
+        }
+        val expectedMime = expectedMimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        if (expectedMime == "text/html" || expectedMime == "application/xhtml+xml") {
+            return false
+        }
+        val ext = expectedFilename.substringAfterLast('.', "").lowercase(Locale.US)
+        return ext !in setOf("html", "htm", "xhtml", "mhtml")
+    }
 }
