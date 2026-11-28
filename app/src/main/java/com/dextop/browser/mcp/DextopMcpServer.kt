@@ -267,6 +267,79 @@ class DextopMcpServer(
                         schema(JSONObject())
                     )
                 )
+                .put(
+                    tool(
+                        "workspace_list_dir",
+                        "List files and folders inside Dextop agent workspaceRoot.",
+                        schema(
+                            JSONObject()
+                                .put("path", strProp("Relative or absolute directory path (default workspaceRoot)"))
+                                .put("maxDepth", intProp("Traversal depth 1..5 (default 2)"))
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "workspace_read_file",
+                        "Read bounded 1-based line range from a workspace file.",
+                        schema(
+                            JSONObject()
+                                .put("path", strProp("File path"))
+                                .put("startLine", intProp("Start line (1-based)"))
+                                .put("endLine", intProp("End line (1-based, inclusive)")),
+                            listOf("path")
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "workspace_edit_file",
+                        "Surgical str_replace edit matching unique old_text in a workspace file.",
+                        schema(
+                            JSONObject()
+                                .put("path", strProp("File path"))
+                                .put("old_text", strProp("Exact existing text to replace"))
+                                .put("new_text", strProp("Replacement text")),
+                            listOf("path", "old_text", "new_text")
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "workspace_write_file",
+                        "Create or overwrite a file in workspace.",
+                        schema(
+                            JSONObject()
+                                .put("path", strProp("File path"))
+                                .put("content", strProp("Full file content")),
+                            listOf("path", "content")
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "workspace_search_files",
+                        "Search text across workspace files.",
+                        schema(
+                            JSONObject()
+                                .put("query", strProp("Search substring (case-insensitive)"))
+                                .put("path", strProp("Optional subdirectory")),
+                            listOf("query")
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "workspace_run_command",
+                        "Run a short shell command inside workspaceRoot (25s cap).",
+                        schema(
+                            JSONObject()
+                                .put("command", strProp("Shell command to execute"))
+                                .put("cwd", strProp("Optional working directory")),
+                            listOf("command")
+                        )
+                    )
+                )
         }
 
         /**

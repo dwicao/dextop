@@ -2,6 +2,9 @@ package com.dextop.browser
 
 import android.app.Application
 import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.agent.GeminiMcpBridge
+import com.dextop.browser.agent.McpCallResponse
+import com.dextop.browser.agent.McpProtocol
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.MultiConnectionDownloader
@@ -36,6 +39,9 @@ class DextopApp : Application() {
         private set
 
     lateinit var mcpServer: DextopMcpServer
+        private set
+
+    lateinit var geminiMcpBridge: GeminiMcpBridge
         private set
 
     override fun onCreate() {
@@ -125,6 +131,32 @@ class DextopApp : Application() {
         mcpBridge = DextopMcpBridge(this)
         mcpServer = DextopMcpServer(this) { toolName, args ->
             mcpBridge.executeTool(toolName, args)
+        }
+        geminiMcpBridge = GeminiMcpBridge(this).apply {
+            localBrowserToolsProvider = {
+                McpProtocol.parseToolsList(
+                    org.json.JSONObject().put(
+                        "result",
+                        org.json.JSONObject().put("tools", DextopMcpServer.toolDefinitions())
+                    )
+                ).filter { it.name.startsWith("browser_") }
+            }
+            localBrowserToolFallback = { name, args ->
+                val res = mcpBridge.executeTool(name, args)
+                val text = buildString {
+                    for (i in 0 until res.content.length()) {
+                        val t = res.content.optJSONObject(i)?.optString("text", "").orEmpty()
+                        if (t.isNotEmpty()) {
+                            if (isNotEmpty()) append('\n')
+                            append(t)
+                        }
+                    }
+                }.ifBlank { "{}" }
+                McpCallResponse(ok = !res.isError, output = text)
+            }
+        }
+        adblockManager.geminiMcpHandler = { req ->
+            geminiMcpBridge.handleExtensionAction(req)
         }
         mcpServer.startIfEnabled()
         DextopMcpService.syncServiceState(this, mcpServer.state.value)

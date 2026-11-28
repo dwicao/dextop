@@ -4,9 +4,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.dextop.browser.crash.CrashLogger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -159,6 +163,9 @@ class AdblockManager(context: Context) {
     private var openTabListener: ((String, Boolean) -> Unit)? = null
     private var activePort: WebExtension.Port? = null
     private var attachedRuntime: GeckoRuntime? = null
+    private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    var geminiMcpHandler: (suspend (JSONObject) -> JSONObject)? = null
     @Volatile
     private var lastStatsFlushAt = 0L
 
@@ -373,6 +380,27 @@ class AdblockManager(context: Context) {
                     JSONObject().put("ok", true).put("value", rawResult)
                 }
                 deferred.complete(parsed)
+            }
+            "geminiMcpRequest" -> {
+                val requestId = json.optString("requestId")
+                val handler = geminiMcpHandler
+                if (requestId.isBlank()) return
+                agentScope.launch {
+                    val payload = runCatching {
+                        handler?.invoke(json) ?: JSONObject()
+                            .put("ok", false)
+                            .put("output", "Gemini MCP bridge not initialized")
+                    }.getOrElse { err ->
+                        JSONObject()
+                            .put("ok", false)
+                            .put("output", err.message ?: "MCP bridge error")
+                    }
+                    val reply = JSONObject()
+                        .put("type", "geminiMcpResponse")
+                        .put("requestId", requestId)
+                        .put("payload", payload)
+                    runCatching { activePort?.postMessage(reply) }
+                }
             }
         }
     }

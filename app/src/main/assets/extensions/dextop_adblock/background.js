@@ -38,6 +38,8 @@ function buildDesktopUaHeader(rawUaValue) {
 
 const tabOriginHosts = new Map();
 let nativePort = null;
+const pendingGeminiRequests = new Map();
+let geminiReqCounter = 1;
 
 // Keys pruned by Brave / uBlock Origin json-prune rules in YouTube InnerTube payloads
 const YT_AD_KEYS = new Set([
@@ -313,6 +315,13 @@ function connectNativeBridge() {
             } catch (e) {}
           }
         });
+      } else if (msg.type === "geminiMcpResponse" && msg.requestId) {
+        const entry = pendingGeminiRequests.get(String(msg.requestId));
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingGeminiRequests.delete(String(msg.requestId));
+          entry.resolve(msg.payload || { ok: false, output: "Empty native response" });
+        }
       }
     });
     nativePort.onDisconnect.addListener(() => {
@@ -685,6 +694,33 @@ browser.runtime.onMessage.addListener((message, sender) => {
       } catch (e) {}
     }
     return Promise.resolve({ ok: true });
+  }
+
+  if (message.type === "geminiMcpAction") {
+    if (!nativePort) {
+      return Promise.resolve({ ok: false, output: "Native bridge not connected" });
+    }
+    const reqId = `g_${geminiReqCounter++}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingGeminiRequests.delete(reqId);
+        resolve({ ok: false, output: "MCP request timed out (35s)" });
+      }, 35000);
+      pendingGeminiRequests.set(reqId, { resolve, timer });
+      try {
+        nativePort.postMessage({
+          type: "geminiMcpRequest",
+          requestId: reqId,
+          action: String(message.action || ""),
+          tool: String(message.tool || ""),
+          arguments: message.arguments || {}
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        pendingGeminiRequests.delete(reqId);
+        resolve({ ok: false, output: "Failed to post native MCP message" });
+      }
+    });
   }
 
   return undefined;

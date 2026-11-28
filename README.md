@@ -17,6 +17,9 @@ A desktop-class Android web browser built on **Mozilla GeckoView** (`geckoview-o
 - **Multi-Connection Pause/Resume Download Manager & In-App Updater**:
   - Multi-threaded HTTP `Range` chunk downloader (up to 4 concurrent connections with automatic fallback when servers don't support byte ranges) and persisted Pause/Resume state across sessions.
   - Built-in In-App Updater backed by `version.json` & GitHub Releases (`Check for Updates` menu + periodic check, SHA-256 verification, and `FileProvider` APK install).
+- **Gemini Web Agentic Coding & Dextop MCP Server (`:38901/mcp`)**:
+  - Built-in **Gemini Web Agent (`gemini.google.com`)** floating Shadow-DOM HUD + multi-step tool loop (`<mcp_call>` -> MCP / Workspace execution -> `<mcp_result>` auto-reply), with `Ask Every`, `Auto-Run Safe Read`, or `Full Auto Loop` modes.
+  - Connects out-of-the-box to built-in coding tools (`workspace_list_dir`, `workspace_read_file`, `workspace_edit_file`, `workspace_write_file`, `workspace_search_files`, `workspace_run_command`) + Dextop's local **MCP Server (`http://127.0.0.1:38901/mcp`, `browser_*` + `workspace_*`)** or any external HTTP MCP endpoint with Bearer authentication.
 
 ## Building
 

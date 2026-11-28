@@ -489,6 +489,16 @@ class DextopMcpBridge(private val app: DextopApp) {
                 )
             }
 
+            "workspace_list_dir",
+            "workspace_read_file",
+            "workspace_edit_file",
+            "workspace_write_file",
+            "workspace_search_files",
+            "workspace_run_command" -> {
+                val res = app.geminiMcpBridge.executeWorkspaceTool(name, args)
+                DextopMcpServer.ToolExecutionResult.text(res.output, isError = !res.ok)
+            }
+
             else -> DextopMcpServer.ToolExecutionResult.text("Unknown tool: $name", true)
         }
     }

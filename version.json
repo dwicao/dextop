@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.16",
-  "versionCode": 17,
-  "tag": "v1.0.16",
+  "versionName": "1.0.17",
+  "versionCode": 18,
+  "tag": "v1.0.17",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.16/Dextop-v1.0.16-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.16/Dextop-v1.0.16-release.apk.sha256",
-  "releaseNotes": "Align native C++ navigator.appVersion, platform, oscpu, and WorkerNavigator via GeckoPreferenceController and disable synthetic DOM fingerprinting overrides in Standard True Stealth Mode.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.17/Dextop-v1.0.17-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.17/Dextop-v1.0.17-release.apk.sha256",
+  "releaseNotes": "Add Gemini Web Agentic Coding Mode (gemini.google.com MCP HUD + auto tool loop), built-in workspace_* coding tools (also exposed via Dextop MCP Server :38901), and external MCP HTTP + Bearer integration.",
   "publishedAt": "2026-11-28"
 }
