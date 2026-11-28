@@ -1,9 +1,13 @@
 package com.dextop.browser.tabs
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
+import com.dextop.browser.data.SavedSessionSnapshot
+import com.dextop.browser.data.SavedTabRecord
 import com.dextop.browser.data.UrlResolver
 import com.dextop.browser.dex.DexEnvironment
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +71,8 @@ class TabManager(
     private val closedTabStack = ArrayDeque<ClosedTabRecord>()
     private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
     private var lastNotifiedActiveSession: GeckoSession? = null
+    private val persistHandler = Handler(Looper.getMainLooper())
+    private val persistRunnable = Runnable { persistOpenTabsNow() }
 
     fun activeTab(): BrowserTab? {
         val id = _activeTabId.value ?: return null
@@ -98,6 +104,73 @@ class TabManager(
     private fun setActiveTabInternal(tabId: String?) {
         _activeTabId.value = tabId
         syncActiveTabForExtensions()
+        schedulePersistOpenTabs()
+    }
+
+    fun schedulePersistOpenTabs() {
+        persistHandler.removeCallbacks(persistRunnable)
+        persistHandler.postDelayed(persistRunnable, 500L)
+    }
+
+    fun persistOpenTabsNow() {
+        persistHandler.removeCallbacks(persistRunnable)
+        val currentTabs = _tabs.value
+        if (currentTabs.isEmpty()) return
+        val nonPrivateTabs = currentTabs.filterNot { it.isPrivate }
+        if (nonPrivateTabs.isEmpty()) return
+        val activeId = _activeTabId.value
+        val activeIndex = nonPrivateTabs.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        val savedRecords = nonPrivateTabs.map { tab ->
+            SavedTabRecord(
+                url = tab.url.ifBlank { repository.homeUrl },
+                title = tab.title,
+                isDesktopMode = tab.isDesktopMode,
+                isPinned = tab.isPinned,
+                sessionStateJson = tab.sessionState?.toString()
+            )
+        }
+        repository.saveOpenTabsSession(
+            SavedSessionSnapshot(
+                tabs = savedRecords,
+                activeIndex = activeIndex
+            )
+        )
+    }
+
+    fun restoreSavedTabs(): Boolean {
+        val snapshot = repository.loadOpenTabsSession() ?: return false
+        if (snapshot.tabs.isEmpty()) return false
+        val restored = snapshot.tabs.map { record ->
+            val parsedState = record.sessionStateJson?.let { raw ->
+                runCatching { GeckoSession.SessionState.fromString(raw) }.getOrNull()
+            }
+            val session = createConfiguredSession(isPrivate = false, desktopMode = record.isDesktopMode)
+            val fallbackTitle = UrlResolver.displayHost(record.url).ifBlank { "Restored Tab" }
+            val tab = BrowserTab(
+                session = session,
+                isPrivate = false,
+                isDesktopMode = record.isDesktopMode,
+                isPinned = record.isPinned,
+                title = record.title.ifBlank { fallbackTitle },
+                url = record.url,
+                sessionState = parsedState
+            )
+            wireSessionDelegates(tab.id, session)
+            session.open(runtime)
+            if (parsedState != null) {
+                session.restoreState(parsedState)
+            } else if (record.url.isNotBlank()) {
+                session.loadUri(record.url)
+            }
+            tab
+        }
+        if (restored.isEmpty()) return false
+        val ordered = restored.filter { it.isPinned } + restored.filterNot { it.isPinned }
+        val targetActive = restored[snapshot.activeIndex.coerceIn(restored.indices)].id
+        _tabs.value = ordered
+        _activeTabId.value = targetActive
+        syncActiveTabForExtensions()
+        return true
     }
 
     private fun syncActiveTabForExtensions() {
@@ -437,6 +510,7 @@ class TabManager(
     }
 
     fun closeAllSessions() {
+        persistHandler.removeCallbacks(persistRunnable)
         tabScope.cancel()
         _tabs.value.forEach {
             callbacks.onSessionClosed(it.session)
@@ -621,6 +695,7 @@ class TabManager(
                     ) {
                         refreshFaviconForTab(tab.id, tab.url, adblockManager.getFaviconHint(tab.url))
                     }
+                    schedulePersistOpenTabs()
                 }
             }
 
@@ -636,6 +711,7 @@ class TabManager(
                 sessionState: GeckoSession.SessionState
             ) {
                 updateTab(tabId) { it.copy(sessionState = sessionState) }
+                schedulePersistOpenTabs()
             }
         }
 

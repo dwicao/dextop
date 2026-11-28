@@ -24,8 +24,11 @@ class BrowserRepository(context: Context) {
         private const val KEY_HOME_URL = "home_url"
         private const val KEY_DESKTOP_MODE_PREF = "desktop_mode_pref"
         private const val KEY_SHOW_BOOKMARKS_BAR = "show_bookmarks_bar"
+        private const val KEY_SAVED_TABS = "saved_open_tabs_json"
         private const val MAX_HISTORY_ITEMS = 300
         private const val MAX_DOWNLOAD_ITEMS = 100
+        private const val MAX_SAVED_TABS = 40
+        private const val MAX_SESSION_STATE_CHARS = 131_072
     }
 
     private val prefs: SharedPreferences =
@@ -217,6 +220,58 @@ class BrowserRepository(context: Context) {
 
     fun removeDownload(id: Long) {
         saveDownloads(_downloads.value.filterNot { it.id == id })
+    }
+
+    fun saveOpenTabsSession(snapshot: SavedSessionSnapshot) {
+        val trimmed = snapshot.tabs.take(MAX_SAVED_TABS)
+        val arr = JSONArray()
+        trimmed.forEach { tab ->
+            arr.put(JSONObject().apply {
+                put("url", tab.url)
+                put("title", tab.title)
+                put("isDesktopMode", tab.isDesktopMode)
+                put("isPinned", tab.isPinned)
+                val safeState = tab.sessionStateJson?.takeIf { it.length <= MAX_SESSION_STATE_CHARS }
+                if (!safeState.isNullOrBlank()) {
+                    put("sessionStateJson", safeState)
+                }
+            })
+        }
+        val root = JSONObject().apply {
+            put("activeIndex", snapshot.activeIndex.coerceIn(0, (trimmed.size - 1).coerceAtLeast(0)))
+            put("tabs", arr)
+        }
+        prefs.edit().putString(KEY_SAVED_TABS, root.toString()).apply()
+    }
+
+    fun loadOpenTabsSession(): SavedSessionSnapshot? {
+        val raw = prefs.getString(KEY_SAVED_TABS, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray("tabs") ?: return null
+            val tabs = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = obj.optString("url", "").trim()
+                    val stateJson = obj.optString("sessionStateJson", "").takeIf { it.isNotBlank() }
+                    if (url.isBlank() && stateJson == null) continue
+                    add(
+                        SavedTabRecord(
+                            url = url,
+                            title = obj.optString("title", ""),
+                            isDesktopMode = obj.optBoolean("isDesktopMode", true),
+                            isPinned = obj.optBoolean("isPinned", false),
+                            sessionStateJson = stateJson
+                        )
+                    )
+                }
+            }
+            if (tabs.isEmpty()) return null
+            SavedSessionSnapshot(
+                tabs = tabs,
+                activeIndex = root.optInt("activeIndex", 0).coerceIn(0, tabs.lastIndex)
+            )
+        }.getOrNull()
     }
 
     private fun saveDownloads(items: List<DownloadRecord>) {

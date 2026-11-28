@@ -1,8 +1,12 @@
 package com.dextop.browser
 
+import com.dextop.browser.data.BookmarkItem
+import com.dextop.browser.data.HistoryEntry
 import com.dextop.browser.data.SearchEngine
+import com.dextop.browser.data.SuggestionSource
 import com.dextop.browser.data.UrlResolver
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UrlResolverTest {
@@ -35,5 +39,42 @@ class UrlResolverTest {
     fun displayHost_stripsSchemeAndWww() {
         assertEquals("en.wikipedia.org", UrlResolver.displayHost("https://en.wikipedia.org/wiki/Main_Page"))
         assertEquals("youtube.com", UrlResolver.displayHost("https://www.youtube.com/watch?v=123"))
+    }
+
+    @Test
+    fun buildAddressSuggestions_ranksHostPrefixDeduplicatesAndIncludesSources() {
+        val history = listOf(
+            HistoryEntry("Mozilla Docs", "https://developer.mozilla.org/en-US/"),
+            HistoryEntry("GitHub Dashboard", "https://github.com/"),
+            HistoryEntry("My Blog on GitHub Pages", "https://example.github.io/")
+        )
+        val bookmarks = listOf(
+            BookmarkItem("b1", "GitHub", "https://github.com"),
+            BookmarkItem("b2", "DuckDuckGo", "https://duckduckgo.com/")
+        )
+        val openTabs = listOf(
+            "YouTube" to "https://www.youtube.com/"
+        )
+
+        val gitMatches = UrlResolver.buildAddressSuggestions(
+            rawQuery = "git",
+            history = history,
+            bookmarks = bookmarks,
+            openTabs = openTabs
+        )
+        assertEquals(2, gitMatches.size)
+        assertEquals("https://github.com", gitMatches[0].url)
+        assertEquals(SuggestionSource.BOOKMARK, gitMatches[0].source)
+        assertEquals("https://example.github.io/", gitMatches[1].url)
+
+        val emptyMatches = UrlResolver.buildAddressSuggestions(
+            rawQuery = "",
+            history = history,
+            bookmarks = bookmarks,
+            openTabs = openTabs,
+            maxResults = 4
+        )
+        assertTrue(emptyMatches.isNotEmpty())
+        assertTrue(emptyMatches.size <= 4)
     }
 }

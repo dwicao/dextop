@@ -23,6 +23,31 @@ data class HistoryEntry(
     val visitedAt: Long = System.currentTimeMillis()
 )
 
+enum class SuggestionSource {
+    BOOKMARK,
+    OPEN_TAB,
+    HISTORY
+}
+
+data class OmniboxSuggestion(
+    val title: String,
+    val url: String,
+    val source: SuggestionSource
+)
+
+data class SavedTabRecord(
+    val url: String,
+    val title: String,
+    val isDesktopMode: Boolean = true,
+    val isPinned: Boolean = false,
+    val sessionStateJson: String? = null
+)
+
+data class SavedSessionSnapshot(
+    val tabs: List<SavedTabRecord>,
+    val activeIndex: Int = 0
+)
+
 enum class DownloadStatus {
     QUEUED,
     RUNNING,
@@ -105,5 +130,82 @@ object UrlResolver {
         if (url.isNullOrBlank()) return ""
         val afterScheme = url.substringAfter("://", url)
         return afterScheme.substringBefore('/').substringBefore('?').removePrefix("www.")
+    }
+
+    fun buildAddressSuggestions(
+        rawQuery: String,
+        history: List<HistoryEntry>,
+        bookmarks: List<BookmarkItem>,
+        openTabs: List<Pair<String, String>> = emptyList(),
+        maxResults: Int = 8
+    ): List<OmniboxSuggestion> {
+        val query = rawQuery.trim().lowercase()
+
+        data class Scored(val suggestion: OmniboxSuggestion, val score: Int, val order: Int)
+
+        val candidates = mutableListOf<Scored>()
+        var seq = 0
+
+        fun scoreCandidate(title: String, url: String, source: SuggestionSource, recencyBoost: Int) {
+            if (url.isBlank() || url.startsWith("about:blank", ignoreCase = true) || url.startsWith("data:", ignoreCase = true)) {
+                return
+            }
+            val urlLower = url.lowercase()
+            val titleLower = title.lowercase()
+            val hostLower = displayHost(url).lowercase()
+            val sourceBoost = when (source) {
+                SuggestionSource.BOOKMARK -> 45
+                SuggestionSource.OPEN_TAB -> 30
+                SuggestionSource.HISTORY -> 15
+            }
+
+            val baseScore = if (query.isEmpty()) {
+                when (source) {
+                    SuggestionSource.BOOKMARK -> 120
+                    SuggestionSource.HISTORY -> 100
+                    SuggestionSource.OPEN_TAB -> 80
+                }
+            } else {
+                when {
+                    hostLower.startsWith(query) -> 320
+                    urlLower.startsWith(query) -> 270
+                    hostLower.contains(query) -> 200
+                    urlLower.contains(query) -> 150
+                    titleLower.startsWith(query) -> 130
+                    titleLower.contains(query) -> 100
+                    else -> return
+                }
+            }
+
+            candidates += Scored(
+                suggestion = OmniboxSuggestion(
+                    title = title.ifBlank { displayHost(url).ifBlank { url } },
+                    url = url,
+                    source = source
+                ),
+                score = baseScore + sourceBoost + recencyBoost,
+                order = seq++
+            )
+        }
+
+        bookmarks.forEachIndexed { idx, b ->
+            scoreCandidate(b.title, b.url, SuggestionSource.BOOKMARK, (20 - idx).coerceAtLeast(0))
+        }
+        history.forEachIndexed { idx, h ->
+            scoreCandidate(h.title, h.url, SuggestionSource.HISTORY, (30 - idx).coerceAtLeast(0))
+        }
+        openTabs.forEachIndexed { idx, (title, url) ->
+            scoreCandidate(title, url, SuggestionSource.OPEN_TAB, (15 - idx).coerceAtLeast(0))
+        }
+
+        val seenUrls = HashSet<String>()
+        return candidates
+            .sortedWith(compareByDescending<Scored> { it.score }.thenBy { it.order })
+            .map { it.suggestion }
+            .filter { item ->
+                val normKey = item.url.trim().trimEnd('/').lowercase()
+                seenUrls.add(normKey)
+            }
+            .take(maxResults.coerceAtLeast(1))
     }
 }

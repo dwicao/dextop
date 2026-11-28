@@ -26,6 +26,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -66,6 +67,7 @@ import com.dextop.browser.databinding.DialogMcpBinding
 import com.dextop.browser.databinding.DialogPrivacyStatsBinding
 import com.dextop.browser.databinding.DialogSecureDnsBinding
 import com.dextop.browser.databinding.DialogTabSearchBinding
+import com.dextop.browser.databinding.PopupOmniboxSuggestionsBinding
 import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.extensions.ExtensionManager
 import com.dextop.browser.mcp.DextopMcpBridge
@@ -102,9 +104,16 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var dexState: DexState
     private var isFullscreen = false
     private var isInCaptionBarMode = false
+    companion object {
+        const val EXTRA_SKIP_SESSION_RESTORE = "dextop.extra.SKIP_SESSION_RESTORE"
+    }
+
     private var currentZoomFactor = 1.0f
     private var activeExtensionPopupDialog: androidx.appcompat.app.AlertDialog? = null
     private var lastScrolledActiveTabId: String? = null
+    private var isSyncingOmniboxText = false
+    private var omniboxSuggestionsPopup: PopupWindow? = null
+    private var omniboxSuggestionsAdapter: OmniboxSuggestionAdapter? = null
 
     private val requestBrowserRoleLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -182,13 +191,24 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         setupBackNavigation()
         observeState()
 
-        val initialUrl = extractUrlFromIntent(intent) ?: app.repository.homeUrl
-        tabManager.openNewTab(
-            initialUrl = initialUrl,
-            isPrivate = false,
-            desktopMode = dexState.effectiveDesktopUserAgent,
-            select = true
-        )
+        val intentUrl = extractUrlFromIntent(intent)
+        val skipRestore = intent.getBooleanExtra(EXTRA_SKIP_SESSION_RESTORE, false)
+        val restored = if (!skipRestore) tabManager.restoreSavedTabs() else false
+        if (!restored) {
+            tabManager.openNewTab(
+                initialUrl = intentUrl ?: app.repository.homeUrl,
+                isPrivate = false,
+                desktopMode = dexState.effectiveDesktopUserAgent,
+                select = true
+            )
+        } else if (intentUrl != null) {
+            tabManager.openNewTab(
+                initialUrl = intentUrl,
+                isPrivate = false,
+                desktopMode = dexState.effectiveDesktopUserAgent,
+                select = true
+            )
+        }
         applyDexChromeLayout()
         maybeRunStartupUpdateCheck()
     }
@@ -358,7 +378,19 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).roundToInt()
 
+    override fun onPause() {
+        tabManager.persistOpenTabsNow()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        tabManager.persistOpenTabsNow()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        dismissOmniboxSuggestions()
+        tabManager.persistOpenTabsNow()
         app.mcpBridge.attachHost(null)
         app.extensionManager.setUiHost(null)
         app.adblockManager.setFaviconListener(null)
@@ -510,19 +542,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             tabManager.loadInActiveTab(app.repository.homeUrl)
         }
 
-        binding.etOmnibox.setOnEditorActionListener { _, actionId, event ->
-            if (actionId == EditorInfo.IME_ACTION_GO ||
-                actionId == EditorInfo.IME_ACTION_DONE ||
-                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
-            ) {
-                val query = binding.etOmnibox.text?.toString().orEmpty()
-                tabManager.loadInActiveTab(query)
-                blurOmnibox()
-                true
-            } else {
-                false
-            }
-        }
+        setupOmniboxSuggestions()
 
         binding.btnDesktopToggle.setOnClickListener {
             val enabled = tabManager.toggleDesktopModeForActiveTab() ?: return@setOnClickListener
@@ -678,7 +698,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         tabManager.ensureActiveSessionNotified(tab.session)
 
         if (!binding.etOmnibox.hasFocus() && binding.etOmnibox.text?.toString() != tab.url) {
+            isSyncingOmniboxText = true
             binding.etOmnibox.setText(tab.url)
+            isSyncingOmniboxText = false
         }
 
         binding.btnBack.isEnabled = tab.canGoBack
@@ -827,14 +849,145 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.etOmnibox.requestFocus()
         binding.etOmnibox.selectAll()
         showKeyboard(binding.etOmnibox)
+        refreshOmniboxSuggestions("")
     }
 
     private fun blurOmnibox() {
+        dismissOmniboxSuggestions()
         binding.etOmnibox.clearFocus()
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(binding.etOmnibox.windowToken, 0)
-        tabManager.activeTab()?.let { binding.etOmnibox.setText(it.url) }
+        tabManager.activeTab()?.let {
+            isSyncingOmniboxText = true
+            binding.etOmnibox.setText(it.url)
+            isSyncingOmniboxText = false
+        }
         binding.geckoView.requestFocus()
+    }
+
+    private fun setupOmniboxSuggestions() {
+        val adapter = OmniboxSuggestionAdapter { suggestion ->
+            tabManager.loadInActiveTab(suggestion.url)
+            blurOmnibox()
+        }
+        omniboxSuggestionsAdapter = adapter
+
+        binding.etOmnibox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (isSyncingOmniboxText || !binding.etOmnibox.hasFocus()) return
+                refreshOmniboxSuggestions(s?.toString().orEmpty())
+            }
+        })
+
+        binding.etOmnibox.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                refreshOmniboxSuggestions("")
+            } else {
+                dismissOmniboxSuggestions()
+            }
+        }
+
+        binding.etOmnibox.setOnClickListener {
+            if (binding.etOmnibox.hasFocus() && omniboxSuggestionsPopup?.isShowing != true) {
+                refreshOmniboxSuggestions(binding.etOmnibox.text?.toString().orEmpty())
+            }
+        }
+
+        binding.etOmnibox.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            if (omniboxSuggestionsPopup?.isShowing != true) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    val chosen = omniboxSuggestionsAdapter?.moveSelection(1)
+                    if (chosen != null) {
+                        isSyncingOmniboxText = true
+                        binding.etOmnibox.setText(chosen.url)
+                        binding.etOmnibox.setSelection(chosen.url.length)
+                        isSyncingOmniboxText = false
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    val chosen = omniboxSuggestionsAdapter?.moveSelection(-1)
+                    if (chosen != null) {
+                        isSyncingOmniboxText = true
+                        binding.etOmnibox.setText(chosen.url)
+                        binding.etOmnibox.setSelection(chosen.url.length)
+                        isSyncingOmniboxText = false
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        binding.etOmnibox.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            ) {
+                val highlighted = omniboxSuggestionsAdapter?.currentSelected()
+                val target = highlighted?.url ?: binding.etOmnibox.text?.toString().orEmpty()
+                tabManager.loadInActiveTab(target)
+                blurOmnibox()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun refreshOmniboxSuggestions(query: String) {
+        if (!binding.etOmnibox.hasFocus()) return
+        val openTabPairs = tabManager.tabs.value
+            .filterNot { it.isPrivate || it.url.isBlank() }
+            .map { it.title to it.url }
+        val suggestions = UrlResolver.buildAddressSuggestions(
+            rawQuery = query,
+            history = app.repository.history.value,
+            bookmarks = app.repository.bookmarks.value,
+            openTabs = openTabPairs,
+            maxResults = 8
+        )
+        if (suggestions.isEmpty()) {
+            dismissOmniboxSuggestions()
+            return
+        }
+        val adapter = omniboxSuggestionsAdapter ?: return
+        adapter.submit(suggestions)
+
+        val anchor = binding.omniboxContainer
+        if (anchor.width <= 0) return
+
+        val popup = omniboxSuggestionsPopup ?: run {
+            val popupBinding = PopupOmniboxSuggestionsBinding.inflate(layoutInflater)
+            popupBinding.rvOmniboxSuggestions.layoutManager = LinearLayoutManager(this)
+            popupBinding.rvOmniboxSuggestions.adapter = adapter
+            PopupWindow(
+                popupBinding.root,
+                maxOf(anchor.width, dpToPx(360)),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                false
+            ).apply {
+                isOutsideTouchable = true
+                inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
+                elevation = dpToPx(8).toFloat()
+            }.also { omniboxSuggestionsPopup = it }
+        }
+        popup.width = maxOf(anchor.width, dpToPx(320))
+        if (!popup.isShowing) {
+            popup.showAsDropDown(anchor, 0, dpToPx(4))
+        }
+    }
+
+    private fun dismissOmniboxSuggestions() {
+        omniboxSuggestionsPopup?.let {
+            if (it.isShowing) {
+                runCatching { it.dismiss() }
+            }
+        }
     }
 
     private fun showKeyboard(view: View) {
@@ -876,6 +1029,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun openNewDexWindow() {
         val intent = Intent(this, BrowserActivity::class.java).apply {
+            putExtra(EXTRA_SKIP_SESSION_RESTORE, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         }
         startActivity(intent)
