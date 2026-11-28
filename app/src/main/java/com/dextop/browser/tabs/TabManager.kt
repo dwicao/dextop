@@ -10,6 +10,7 @@ import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.IdentityProfilePreset
 import com.dextop.browser.crash.CrashLogger
+import com.dextop.browser.crash.WebDebugLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.SavedSessionSnapshot
 import com.dextop.browser.data.SavedTabRecord
@@ -1390,6 +1391,13 @@ class TabManager(
                 uri: String?,
                 error: WebRequestError
             ): GeckoResult<String>? {
+                val tab = findTab(tabId)
+                if (tab?.isPrivate != true && WebDebugLogger.isEnabled(appContext)) {
+                    WebDebugLogger.log(
+                        "LOAD_ERR",
+                        "code=${error.code} cat=${error.category} uri=${uri.orEmpty()}"
+                    )
+                }
                 updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
                 val html = buildLoadErrorHtml(uri, error.code, error.category)
                 return GeckoResult.fromValue("data:text/html;charset=utf-8," + Uri.encode(html))
@@ -1405,6 +1413,12 @@ class TabManager(
                 val tab = findTab(tabId) ?: return
                 if (!tab.isPrivate) {
                     adblockManager.recordNativeBlock(tab.url, event.uri)
+                    if (WebDebugLogger.isEnabled(appContext)) {
+                        WebDebugLogger.log(
+                            "CB_BLOCK",
+                            "antiTracking=${event.antiTrackingCategory} cookie=${event.cookieBehaviorCategory} page=${tab.url} blocked=${event.uri}"
+                        )
+                    }
                 }
                 updateTab(tabId) { it.copy(nativeBlockedCount = it.nativeBlockedCount + 1) }
             }

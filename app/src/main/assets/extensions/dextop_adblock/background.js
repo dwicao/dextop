@@ -24,6 +24,7 @@ const state = {
   reducedAcceptLanguage: "en-US,en;q=0.9",
   timezoneOverride: "",
   engineFirefoxVersion: "161.0",
+  debugLoggingEnabled: false,
   sponsorBlockCategories: [
     "sponsor",
     "selfpromo",
@@ -37,6 +38,7 @@ const state = {
 };
 
 let dynamicPrivacyScriptHandle = null;
+let dynamicDebugScriptHandle = null;
 let dynamicPrivacySyncQueue = Promise.resolve();
 
 function buildDynamicShieldSnapshot() {
@@ -51,7 +53,8 @@ function buildDynamicShieldSnapshot() {
     maxTouchPoints: state.maxTouchPoints,
     hardwareConcurrency: state.hardwareConcurrency,
     preventLanguageFingerprinting: state.preventLanguageFingerprinting,
-    effectiveLocaleTag: state.effectiveLocaleTag
+    effectiveLocaleTag: state.effectiveLocaleTag,
+    debugLoggingEnabled: state.debugLoggingEnabled
   };
 }
 
@@ -61,6 +64,10 @@ function syncDynamicPrivacyScript() {
       if (dynamicPrivacyScriptHandle) {
         await dynamicPrivacyScriptHandle.unregister();
         dynamicPrivacyScriptHandle = null;
+      }
+      if (dynamicDebugScriptHandle) {
+        await dynamicDebugScriptHandle.unregister();
+        dynamicDebugScriptHandle = null;
       }
       if (
         typeof browser !== "undefined" &&
@@ -78,6 +85,19 @@ function syncDynamicPrivacyScript() {
             allFrames: true,
             matchAboutBlank: true
           });
+        }
+        if (state.debugLoggingEnabled && typeof DextopPrivacyBuilder.buildDebugCaptureCode === "function") {
+          const debugCode = DextopPrivacyBuilder.buildDebugCaptureCode();
+          if (debugCode) {
+            dynamicDebugScriptHandle = await browser.contentScripts.register({
+              matches: ["<all_urls>"],
+              js: [{ code: debugCode }],
+              runAt: "document_start",
+              world: "MAIN",
+              allFrames: true,
+              matchAboutBlank: true
+            });
+          }
         }
       }
     } catch (e) {
@@ -432,6 +452,9 @@ function connectNativeBridge() {
         if (typeof msg.engineFirefoxVersion === "string" && msg.engineFirefoxVersion) {
           state.engineFirefoxVersion = msg.engineFirefoxVersion;
         }
+        if (typeof msg.debugLoggingEnabled === "boolean") {
+          state.debugLoggingEnabled = msg.debugLoggingEnabled;
+        }
         receivedNativeConfig = true;
         persistCachedPrivacyState();
         syncDynamicPrivacyScript();
@@ -522,6 +545,18 @@ function isDetailsPrivate(details, sender) {
   if (details && details.incognito) return true;
   const tid = details ? details.tabId : -1;
   return typeof tid === "number" && tid >= 0 && privateTabIds.has(tid);
+}
+
+function sendWebDebugLog(category, message, isPrivate = false) {
+  if (isPrivate || !state.debugLoggingEnabled || !nativePort) return;
+  try {
+    nativePort.postMessage({
+      type: "webDebugLog",
+      isPrivate: false,
+      category: String(category || "NET"),
+      message: String(message || "").slice(0, 1200)
+    });
+  } catch (e) {}
 }
 
 function notifyBlockedHost(pageHost, blockedHost, resourceType, isPrivate = false) {
@@ -625,6 +660,11 @@ browser.webRequest.onBeforeRequest.addListener(
 
     if (shouldBlockRequest(details)) {
       notifyBlocked(details, extractHost(details.url));
+      sendWebDebugLog(
+        "ADBLOCK",
+        `CANCEL ${details.type} ${details.url} (origin=${details.originUrl || details.documentUrl || ""})`,
+        isDetailsPrivate(details, null)
+      );
       return { cancel: true };
     }
 
@@ -797,10 +837,56 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       });
     }
 
+    const finalHeaders = modified ? filtered : headers;
+    if (
+      state.debugLoggingEnabled &&
+      !isDetailsPrivate(details, null) &&
+      /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google)/i.test(details.url || "")
+    ) {
+      const hMap = new Map();
+      for (const h of finalHeaders) {
+        if (h && h.name) hMap.set(h.name.toLowerCase(), String(h.value || ""));
+      }
+      sendWebDebugLog(
+        "HDR",
+        `${details.method || "GET"} ${details.url} | ua=${hMap.get("user-agent") || ""} | lang=${hMap.get("accept-language") || ""} | origin=${hMap.get("origin") || ""} | referer=${hMap.get("referer") || ""} | hasCookie=${hMap.has("cookie")} | hasAuth=${hMap.has("authorization")}`,
+        false
+      );
+    }
+
     return modified ? { requestHeaders: filtered } : {};
   },
   { urls: ["<all_urls>"] },
   ["blocking", "requestHeaders"]
+);
+
+browser.webRequest.onCompleted.addListener(
+  (details) => {
+    if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
+    const url = details.url || "";
+    const status = details.statusCode || 0;
+    const interesting = /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google|apis\.google|accounts\.google)/i.test(url);
+    if (status >= 400 || interesting) {
+      sendWebDebugLog(
+        status >= 400 ? "NET_HTTP_ERR" : "NET",
+        `${status} ${details.method || "GET"} ${details.type || ""} ${url} (cached=${Boolean(details.fromCache)})`,
+        false
+      );
+    }
+  },
+  { urls: ["<all_urls>"] }
+);
+
+browser.webRequest.onErrorOccurred.addListener(
+  (details) => {
+    if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
+    sendWebDebugLog(
+      "NET_ERR",
+      `${details.method || "GET"} ${details.type || ""} ${details.url || ""} -> ${details.error || "unknown"}`,
+      false
+    );
+  },
+  { urls: ["<all_urls>"] }
 );
 
 browser.runtime.onMessage.addListener((message, sender) => {
@@ -825,6 +911,14 @@ browser.runtime.onMessage.addListener((message, sender) => {
       reducedLanguageTag: (state.reducedAcceptLanguage || "en-US").split(",")[0].split(";")[0].trim(),
       sponsorBlockCategories: state.sponsorBlockCategories
     });
+  }
+
+  if (message.type === "webDebugEvent") {
+    const isPriv = Boolean(sender && sender.tab && sender.tab.incognito);
+    if (!isPriv && message.message) {
+      sendWebDebugLog(message.category || "JS", message.message, false);
+    }
+    return Promise.resolve({ ok: true });
   }
 
   if (message.type === "fingerprintingBlocked") {

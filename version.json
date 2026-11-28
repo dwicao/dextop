@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.28",
-  "versionCode": 29,
-  "tag": "v1.0.28",
+  "versionName": "1.0.29",
+  "versionCode": 30,
+  "tag": "v1.0.29",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.28/Dextop-v1.0.28-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.28/Dextop-v1.0.28-release.apk.sha256",
-  "releaseNotes": "Fix flow.google.com prompting compatibility: switch default Gecko Enhanced Tracking Protection to Standard (avoiding Strict ETP / cookie purging breakage on Google WebChannel/API/reCAPTCHA endpoints), apply ContentBlocking updates live without restart, keep Zero-Tamper Native Stealth free of synthetic CPU/storage/gamepad overrides, clear all fingerprint prefs in OFF mode, and label Storage Access prompts clearly.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.29/Dextop-v1.0.29-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.29/Dextop-v1.0.29-release.apk.sha256",
+  "releaseNotes": "Add opt-in Live Web Debug Log (Network, Fetch/XHR error bodies, Console/CSP, ContentBlocking, and Permission capture) accessible from the browser menu to pinpoint site-specific issues such as flow.google.com.",
   "publishedAt": "2026-11-29"
 }

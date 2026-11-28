@@ -90,6 +90,9 @@
         android:id="@+id/action_check_updates"
         android:title="GeckoEngine &amp; App Updates" />
     <item
+        android:id="@+id/action_web_debug"
+        android:title="Web Debug Log (Network &amp; Console)" />
+    <item
         android:id="@+id/action_crash_logs"
         android:title="Crash &amp; Diagnostic Logs" />
 </menu>

@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import com.dextop.browser.BuildConfig
 import com.dextop.browser.crash.CrashLogger
+import com.dextop.browser.crash.WebDebugLogger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -395,6 +396,7 @@ class AdblockManager(context: Context) {
         val localeOverride = FingerprintProfileEngine.normalizeLocaleTag(
             prefs.getString(KEY_LOCALE_OVERRIDE, "")
         )
+        WebDebugLogger.init(appContext)
 
         return AdblockStatus(
             globalEnabled = prefs.getBoolean(KEY_GLOBAL_ENABLED, true),
@@ -622,6 +624,14 @@ class AdblockManager(context: Context) {
                 val blockedHost = json.optString("blockedHost").ifBlank { "tracker" }
                 val resourceType = json.optString("resourceType").ifBlank { "other" }
                 recordBlockedHit(pageHost, blockedHost, resourceType, isTracker = false, isFingerprinting = false)
+            }
+            "webDebugLog" -> {
+                if (json.optBoolean("isPrivate", false)) return
+                val cat = json.optString("category", "JS")
+                val msg = json.optString("message", "")
+                if (msg.isNotBlank()) {
+                    WebDebugLogger.log(cat, msg)
+                }
             }
             "fingerprintingBlocked" -> {
                 if (json.optBoolean("isPrivate", false)) return
@@ -874,6 +884,11 @@ class AdblockManager(context: Context) {
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
     }
 
+    fun setWebDebugEnabled(enabled: Boolean) {
+        WebDebugLogger.setEnabled(appContext, enabled)
+        pushConfigToExtension()
+    }
+
     fun setFingerprintingMode(mode: FingerprintingMode) {
         prefs.edit().putString(KEY_FINGERPRINTING_MODE, mode.name).apply()
         _status.value = _status.value.copy(fingerprintingMode = mode)
@@ -1088,6 +1103,7 @@ class AdblockManager(context: Context) {
             put("reducedAcceptLanguage", reducedAcceptLang)
             put("timezoneOverride", snap.timezoneOverride)
             put("engineFirefoxVersion", BuildConfig.FIREFOX_VERSION)
+            put("debugLoggingEnabled", WebDebugLogger.isEnabled(appContext))
             put("sponsorBlockCategories", JSONArray(DEFAULT_SPONSORBLOCK_CATEGORIES))
             put("allowlistedHosts", JSONArray(snap.allowlistedHosts.toList()))
             put("customBlockedDomains", JSONArray(snap.customBlockedDomains.toList()))

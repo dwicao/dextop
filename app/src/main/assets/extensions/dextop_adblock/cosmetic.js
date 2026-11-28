@@ -276,6 +276,20 @@
     } catch (e) {}
   });
 
+  window.addEventListener("dextop-web-debug", (ev) => {
+    const detail = parseEventDetail(ev);
+    if (!detail || !detail.message) return;
+    try {
+      browser.runtime
+        .sendMessage({
+          type: "webDebugEvent",
+          category: String(detail.category || "JS"),
+          message: String(detail.message || "")
+        })
+        .catch(() => {});
+    } catch (e) {}
+  });
+
   try {
     browser.runtime
       .sendMessage({

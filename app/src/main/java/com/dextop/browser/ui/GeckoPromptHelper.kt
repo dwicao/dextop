@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.dextop.browser.crash.WebDebugLogger
 import com.dextop.browser.data.BrowserRepository
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.mozilla.geckoview.AllowOrDeny
@@ -483,6 +484,9 @@ class GeckoPromptHelper(
                 perm: GeckoSession.PermissionDelegate.ContentPermission
             ): GeckoResult<Int> {
                 val isPrivate = session.settings.usePrivateMode
+                if (!isPrivate && WebDebugLogger.isEnabled(activity)) {
+                    WebDebugLogger.log("PERM", "req=${perm.permission} uri=${perm.uri}")
+                }
                 if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
                     return GeckoResult.fromValue(
                         GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW

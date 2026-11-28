@@ -66,6 +66,7 @@ import com.dextop.browser.adblock.WebRtcPolicy
 import com.dextop.browser.agent.AgentAutoRunMode
 import com.dextop.browser.crash.CrashActivity
 import com.dextop.browser.crash.CrashLogger
+import com.dextop.browser.crash.WebDebugLogger
 import com.dextop.browser.data.DownloadHelper
 import com.dextop.browser.data.DownloadRecord
 import com.dextop.browser.data.DownloadStatus
@@ -89,6 +90,7 @@ import com.dextop.browser.databinding.DialogNewTabPageBinding
 import com.dextop.browser.databinding.DialogPrivacyStatsBinding
 import com.dextop.browser.databinding.DialogSecureDnsBinding
 import com.dextop.browser.databinding.DialogTabSearchBinding
+import com.dextop.browser.databinding.DialogWebDebugBinding
 import com.dextop.browser.databinding.PopupOmniboxSuggestionsBinding
 import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.extensions.ExtensionManager
@@ -1596,6 +1598,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     showEngineUpdaterDialog()
                     true
                 }
+                R.id.action_web_debug -> {
+                    showWebDebugDialog()
+                    true
+                }
                 R.id.action_crash_logs -> {
                     openDiagnosticsViewer()
                     true
@@ -2994,6 +3000,87 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         runCatching { startActivity(intent) }.onFailure {
             Toast.makeText(this, "Unable to open Default Apps settings", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun buildWebDebugReport(): String {
+        val active = tabManager.activeTab()
+        val s = app.adblockManager.status.value
+        val allowlisted = active?.url?.let { !app.adblockManager.isProtectedForUrl(it) } ?: false
+        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name}), siteAllowlisted=$allowlisted"
+        return WebDebugLogger.buildReport(
+            activeUrl = active?.url,
+            isDesktopMode = active?.isDesktopMode ?: dexState.effectiveDesktopUserAgent,
+            envSummary = env
+        )
+    }
+
+    private fun showWebDebugDialog() {
+        val dbgBinding = DialogWebDebugBinding.inflate(layoutInflater)
+        dbgBinding.switchWebDebugCapture.isChecked = WebDebugLogger.isEnabled(this)
+
+        fun renderLog() {
+            dbgBinding.tvWebDebugLog.text = buildWebDebugReport()
+            dbgBinding.svWebDebugLog.post {
+                dbgBinding.svWebDebugLog.fullScroll(View.FOCUS_DOWN)
+            }
+        }
+        renderLog()
+
+        dbgBinding.switchWebDebugCapture.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setWebDebugEnabled(isChecked)
+            renderLog()
+            if (isChecked) {
+                Toast.makeText(
+                    this,
+                    "Web debug capture ON — reload tab and reproduce the error",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        dbgBinding.btnWebDebugCopy.setOnClickListener {
+            val report = buildWebDebugReport()
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Dextop Web Debug Log", report))
+            Toast.makeText(this, "Copied Web Debug Log to clipboard", Toast.LENGTH_SHORT).show()
+        }
+
+        dbgBinding.btnWebDebugSave.setOnClickListener {
+            val report = buildWebDebugReport()
+            val savedPath = runCatching {
+                CrashLogger.saveToDownloadsFolder(
+                    context = this,
+                    fileName = "dextop-web-debug-${System.currentTimeMillis()}.txt",
+                    content = report
+                )
+            }.getOrElse { err ->
+                "Failed: ${err.message}"
+            }
+            Toast.makeText(this, "Saved: $savedPath", Toast.LENGTH_LONG).show()
+        }
+
+        dbgBinding.btnWebDebugClear.setOnClickListener {
+            WebDebugLogger.clear()
+            renderLog()
+        }
+
+        val collectJob = lifecycleScope.launch {
+            WebDebugLogger.logVersion.collect {
+                renderLog()
+            }
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Web Debug Log")
+            .setView(dbgBinding.root)
+            .setPositiveButton("Reload Tab") { _, _ ->
+                tabManager.reloadActiveTab(bypassCache = true)
+            }
+            .setNegativeButton("Close", null)
+            .setOnDismissListener {
+                collectJob.cancel()
+            }
+            .show()
     }
 
     private fun openDiagnosticsViewer() {

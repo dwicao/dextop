@@ -490,9 +490,195 @@
     }
   }
 
+  function buildDebugCaptureCode() {
+    return `(${dynamicDebugCapture.toString()})();`;
+  }
+
+  function dynamicDebugCapture() {
+    try {
+      const DBG_SYM = Symbol.for("dextop.webdebug.v1");
+      if (window[DBG_SYM]) return;
+      Object.defineProperty(window, DBG_SYM, {
+        value: true,
+        configurable: false,
+        enumerable: false,
+        writable: false
+      });
+
+      const host = (() => {
+        try {
+          return String((self.location && self.location.hostname) || "");
+        } catch (e) {
+          return "";
+        }
+      })();
+      const isTop = (() => {
+        try {
+          return window === window.top;
+        } catch (e) {
+          return false;
+        }
+      })();
+      const INTERESTING_RE = /(aisandbox|recaptcha|clients6|labs\.google|flow\.google|apis\.google|accounts\.google)/i;
+
+      function emit(category, message) {
+        try {
+          window.dispatchEvent(
+            new CustomEvent("dextop-web-debug", {
+              detail: JSON.stringify({
+                category: String(category || "JS"),
+                message: `[${host}${isTop ? "" : ":frame"}] ${String(message || "").slice(0, 1000)}`
+              })
+            })
+          );
+        } catch (e) {}
+      }
+
+      function safeText(val, maxLen = 550) {
+        try {
+          if (val === undefined) return "undefined";
+          if (val === null) return "null";
+          if (typeof val === "string") return val.slice(0, maxLen);
+          if (val instanceof Error) return `${val.name}: ${val.message}`;
+          return JSON.stringify(val).slice(0, maxLen);
+        } catch (e) {
+          return String(val).slice(0, maxLen);
+        }
+      }
+
+      if (isTop && INTERESTING_RE.test(host)) {
+        try {
+          let glInfo = "none";
+          try {
+            const c = document.createElement("canvas");
+            const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+            if (gl) {
+              const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+              glInfo = dbg
+                ? `${gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)} | ${gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)}`
+                : `${gl.getParameter(gl.VENDOR)} | ${gl.getParameter(gl.RENDERER)}`;
+            }
+          } catch (e) {}
+          emit(
+            "ENV",
+            `ua=${navigator.userAgent} | plat=${navigator.platform} | oscpu=${navigator.oscpu || ""} | buildID=${navigator.buildID || ""} | langs=${JSON.stringify(navigator.languages)} | cores=${navigator.hardwareConcurrency} | touch=${navigator.maxTouchPoints} | screen=${screen.width}x${screen.height}@${window.devicePixelRatio} | gl=${glInfo} | tt=${Boolean(window.trustedTypes)}`
+          );
+        } catch (e) {}
+      }
+
+      if (typeof window.fetch === "function") {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+          const url = typeof input === "string" ? input : (input && input.url) || "";
+          const method = (init && init.method) || (input && input.method) || "GET";
+          const t0 = Date.now();
+          const watch = INTERESTING_RE.test(url);
+          return origFetch(input, init).then(
+            (res) => {
+              const dt = Date.now() - t0;
+              if (!res.ok || watch) {
+                const ct = (res.headers && res.headers.get && res.headers.get("content-type")) || "";
+                const canReadBody = !/html|javascript|css|image|font|wasm/i.test(ct) || !res.ok;
+                if (canReadBody && typeof res.clone === "function") {
+                  res
+                    .clone()
+                    .text()
+                    .then(
+                      (txt) => {
+                        emit(
+                          res.ok ? "FETCH" : "FETCH_ERR",
+                          `${res.status} ${method} ${url} (${dt}ms ct=${ct}) body=${safeText(txt, 500)}`
+                        );
+                      },
+                      () => {
+                        emit(res.ok ? "FETCH" : "FETCH_ERR", `${res.status} ${method} ${url} (${dt}ms)`);
+                      }
+                    );
+                } else {
+                  emit(res.ok ? "FETCH" : "FETCH_ERR", `${res.status} ${method} ${url} (${dt}ms ct=${ct})`);
+                }
+              }
+              return res;
+            },
+            (err) => {
+              emit("FETCH_THROW", `${method} ${url} (${Date.now() - t0}ms) err=${safeText(err)}`);
+              throw err;
+            }
+          );
+        };
+      }
+
+      if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
+        const origOpen = XMLHttpRequest.prototype.open;
+        const origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          this.__dextopDbg = { method: String(method || "GET"), url: String(url || ""), t0: 0 };
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          const meta = this.__dextopDbg;
+          if (meta) {
+            meta.t0 = Date.now();
+            this.addEventListener("loadend", () => {
+              try {
+                const st = this.status || 0;
+                const watch = INTERESTING_RE.test(meta.url);
+                if (st === 0 || st >= 400 || watch) {
+                  const dt = Date.now() - meta.t0;
+                  const ct = (this.getResponseHeader && this.getResponseHeader("content-type")) || "";
+                  let bodySnippet = "";
+                  try {
+                    if ((!this.responseType || this.responseType === "text" || this.responseType === "json") &&
+                        (!/html|javascript|css|image|font/i.test(ct) || st === 0 || st >= 400)) {
+                      bodySnippet = ` body=${safeText(this.responseText || this.response, 500)}`;
+                    }
+                  } catch (e) {}
+                  emit(st >= 400 || st === 0 ? "XHR_ERR" : "XHR", `${st} ${meta.method} ${meta.url} (${dt}ms ct=${ct})${bodySnippet}`);
+                }
+              } catch (e) {}
+            });
+          }
+          return origSend.apply(this, arguments);
+        };
+      }
+
+      const origErr = console.error.bind(console);
+      console.error = function () {
+        try {
+          emit("CONSOLE_ERR", Array.from(arguments).map((a) => safeText(a, 240)).join(" | "));
+        } catch (e) {}
+        return origErr.apply(console, arguments);
+      };
+
+      const origWarn = console.warn.bind(console);
+      console.warn = function () {
+        try {
+          const msg = Array.from(arguments).map((a) => safeText(a, 240)).join(" | ");
+          if (/recaptcha|flow|aisandbox|error|fail|blocked|csp|trusted|cookie|storage/i.test(msg)) {
+            emit("CONSOLE_WARN", msg);
+          }
+        } catch (e) {}
+        return origWarn.apply(console, arguments);
+      };
+
+      window.addEventListener("error", (ev) => {
+        emit("JS_ERR", `${ev.message || "error"} @ ${ev.filename || ""}:${ev.lineno || 0}`);
+      });
+
+      window.addEventListener("unhandledrejection", (ev) => {
+        emit("PROMISE_REJ", safeText(ev && ev.reason));
+      });
+
+      document.addEventListener("securitypolicyviolation", (ev) => {
+        emit("CSP", `directive=${ev.violatedDirective} blocked=${ev.blockedURI} src=${ev.sourceFile}:${ev.lineNumber}`);
+      });
+    } catch (e) {}
+  }
+
   const exported = {
     shouldInjectDynamicShield,
-    buildDynamicPrivacyCode
+    buildDynamicPrivacyCode,
+    buildDebugCaptureCode
   };
 
   if (typeof module !== "undefined" && module.exports) {
