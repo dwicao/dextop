@@ -74,16 +74,22 @@ class ExtensionsAdapter(
                 onTogglePrivate(ext, !allowedPrivate)
             }
 
-            val hasAction = actions[ext.id] != null
             val hasOptions = !meta?.optionsPageUrl.isNullOrBlank()
             val isEnabled = meta?.enabled != false
-            binding.btnExtOpen.visibility = if (hasAction && isEnabled) View.VISIBLE else View.GONE
+            binding.btnExtOpen.visibility = if (isEnabled) View.VISIBLE else View.GONE
             binding.btnExtOpen.setOnClickListener {
                 onOpenAction(ext)
             }
-            binding.btnExtOptions.visibility = if (hasOptions && isEnabled) View.VISIBLE else View.GONE
+            binding.btnExtOptions.visibility = if (isEnabled) View.VISIBLE else View.GONE
+            binding.btnExtOptions.text = if (hasOptions) "Dashboard" else "Settings"
             binding.btnExtOptions.setOnClickListener {
                 onOpenOptions(ext)
+            }
+
+            binding.root.setOnClickListener {
+                if (isEnabled) {
+                    onOpenAction(ext)
+                }
             }
 
             binding.btnExtRemove.setOnClickListener {

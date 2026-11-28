@@ -34,6 +34,8 @@ interface TabSessionCallbacks {
     fun onExternalUriNavigation(uri: String): Boolean
     fun attachPromptDelegate(session: GeckoSession)
     fun attachPermissionDelegate(session: GeckoSession)
+    fun onSessionCreated(session: GeckoSession)
+    fun onSessionClosed(session: GeckoSession)
 }
 
 /**
@@ -58,10 +60,50 @@ class TabManager(
 
     private val closedTabStack = ArrayDeque<ClosedTabRecord>()
     private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
+    private var lastNotifiedActiveSession: GeckoSession? = null
 
     fun activeTab(): BrowserTab? {
         val id = _activeTabId.value ?: return null
         return _tabs.value.firstOrNull { it.id == id }
+    }
+
+    fun findTabBySession(session: GeckoSession): BrowserTab? =
+        _tabs.value.firstOrNull { it.session === session }
+
+    fun ensureActiveSessionNotified(session: GeckoSession) {
+        if (activeTab()?.session === session && session.isOpen) {
+            syncActiveTabForExtensions()
+        }
+    }
+
+    fun updateTabFromExtension(session: GeckoSession, active: Boolean?): Boolean {
+        val tab = findTabBySession(session) ?: return false
+        if (active == true) {
+            selectTab(tab.id)
+        }
+        return true
+    }
+
+    fun closeTabBySession(session: GeckoSession, defaultDesktopMode: Boolean): Boolean {
+        val tab = findTabBySession(session) ?: return false
+        return closeTab(tab.id, defaultDesktopMode)
+    }
+
+    private fun setActiveTabInternal(tabId: String?) {
+        _activeTabId.value = tabId
+        syncActiveTabForExtensions()
+    }
+
+    private fun syncActiveTabForExtensions() {
+        val next = activeTab()?.session
+        val prev = lastNotifiedActiveSession
+        if (prev != null && prev !== next && prev.isOpen) {
+            runCatching { runtime.webExtensionController.setTabActive(prev, false) }
+        }
+        lastNotifiedActiveSession = next
+        if (next != null && next.isOpen) {
+            runCatching { runtime.webExtensionController.setTabActive(next, true) }
+        }
     }
 
     fun openNewTab(
@@ -89,7 +131,7 @@ class TabManager(
             current + tab
         }
         if (select || _activeTabId.value == null) {
-            _activeTabId.value = tab.id
+            setActiveTabInternal(tab.id)
         }
         if (!initialUrl.isNullOrBlank()) {
             session.loadUri(initialUrl)
@@ -116,7 +158,7 @@ class TabManager(
         }
         _tabs.value = _tabs.value + tab
         if (select) {
-            _activeTabId.value = tab.id
+            setActiveTabInternal(tab.id)
         }
         return tab
     }
@@ -143,21 +185,21 @@ class TabManager(
         }
         _tabs.value = _tabs.value + tab
         if (select || _activeTabId.value == null) {
-            _activeTabId.value = tab.id
+            setActiveTabInternal(tab.id)
         }
         return session
     }
 
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
-            _activeTabId.value = tabId
+            setActiveTabInternal(tabId)
         }
     }
 
     fun selectTabByIndex(index: Int) {
         val list = _tabs.value
         if (index in list.indices) {
-            _activeTabId.value = list[index].id
+            setActiveTabInternal(list[index].id)
         }
     }
 
@@ -166,7 +208,7 @@ class TabManager(
         if (list.size <= 1) return
         val currentIdx = list.indexOfFirst { it.id == _activeTabId.value }
         val nextIdx = if (currentIdx < 0) 0 else (currentIdx + 1) % list.size
-        _activeTabId.value = list[nextIdx].id
+        setActiveTabInternal(list[nextIdx].id)
     }
 
     fun selectPreviousTab() {
@@ -174,7 +216,7 @@ class TabManager(
         if (list.size <= 1) return
         val currentIdx = list.indexOfFirst { it.id == _activeTabId.value }
         val prevIdx = if (currentIdx <= 0) list.lastIndex else currentIdx - 1
-        _activeTabId.value = list[prevIdx].id
+        setActiveTabInternal(list[prevIdx].id)
     }
 
     fun closeTab(tabId: String, defaultDesktopMode: Boolean): Boolean {
@@ -199,9 +241,10 @@ class TabManager(
 
         val updated = list.filterNot { it.id == tabId }
         if (updated.isEmpty()) {
+            callbacks.onSessionClosed(closing.session)
             closing.session.close()
             _tabs.value = emptyList()
-            _activeTabId.value = null
+            setActiveTabInternal(null)
             openNewTab(
                 initialUrl = repository.homeUrl,
                 isPrivate = false,
@@ -213,9 +256,12 @@ class TabManager(
 
         if (_activeTabId.value == tabId) {
             val nextIdx = idx.coerceAtMost(updated.lastIndex)
-            _activeTabId.value = updated[nextIdx].id
+            _tabs.value = updated
+            setActiveTabInternal(updated[nextIdx].id)
+        } else {
+            _tabs.value = updated
         }
-        _tabs.value = updated
+        callbacks.onSessionClosed(closing.session)
         closing.session.close()
         return true
     }
@@ -292,7 +338,11 @@ class TabManager(
 
     fun closeAllSessions() {
         tabScope.cancel()
-        _tabs.value.forEach { runCatching { it.session.close() } }
+        _tabs.value.forEach {
+            callbacks.onSessionClosed(it.session)
+            runCatching { it.session.close() }
+        }
+        lastNotifiedActiveSession = null
         _tabs.value = emptyList()
         _activeTabId.value = null
     }
@@ -363,6 +413,7 @@ class TabManager(
     private fun wireSessionDelegates(tabId: String, session: GeckoSession) {
         callbacks.attachPromptDelegate(session)
         callbacks.attachPermissionDelegate(session)
+        callbacks.onSessionCreated(session)
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -432,6 +483,7 @@ class TabManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                ensureActiveSessionNotified(session)
                 adblockManager.clearPageStats(url)
                 session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(url)
                 val nextOrigin = FaviconLoader.normalizeOriginKey(url)

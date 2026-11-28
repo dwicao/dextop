@@ -45,4 +45,24 @@ class FaviconAndExtensionTest {
             )
         )
     }
+
+    @Test
+    fun extensionManager_resolvesRelativeAndAbsoluteExtensionUrls() {
+        assertEquals(
+            "moz-extension://abc-123/dashboard.html",
+            ExtensionManager.resolveExtensionPageUri(
+                "dashboard.html",
+                "moz-extension://abc-123/"
+            )
+        )
+        assertEquals(
+            "moz-extension://abc-123/popup.html#tab=1",
+            ExtensionManager.resolveExtensionPageUri(
+                "moz-extension://abc-123/popup.html#tab=1",
+                "moz-extension://other/"
+            )
+        )
+        assertNull(ExtensionManager.resolveExtensionPageUri("   ", "moz-extension://abc-123/"))
+        assertNull(ExtensionManager.resolveExtensionPageUri("options.html", null))
+    }
 }

@@ -593,7 +593,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     ) {
         if (binding.geckoView.session !== tab.session) {
             binding.geckoView.setSession(tab.session)
+            app.extensionManager.onActiveTabSessionChanged()
         }
+        tabManager.ensureActiveSessionNotified(tab.session)
 
         if (!binding.etOmnibox.hasFocus() && binding.etOmnibox.text?.toString() != tab.url) {
             binding.etOmnibox.setText(tab.url)
@@ -1341,7 +1343,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             },
             onOpenOptions = { ext ->
                 dialog.dismiss()
-                app.extensionManager.openOptionsPage(ext)
+                app.extensionManager.openOptionsPage(ext, fallbackToPopup = true)
             },
             onUninstall = { ext ->
                 val label = ext.metaData?.name?.takeIf { it.isNotBlank() } ?: ext.id
@@ -1529,8 +1531,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     override fun openExtensionTab(url: String?, select: Boolean, openSession: Boolean): GeckoSession {
         if (select) {
-            activeExtensionPopupDialog?.dismiss()
+            val popupToDismiss = activeExtensionPopupDialog
             activeExtensionPopupDialog = null
+            binding.rootContainer.post { popupToDismiss?.dismiss() }
         }
         return tabManager.openExtensionTab(
             initialUrl = url,
@@ -1540,55 +1543,161 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         )
     }
 
-    override fun openExtensionPopupSession(extension: WebExtension, session: GeckoSession) {
+    override fun openExtensionPopupSession(
+        extension: WebExtension,
+        session: GeckoSession,
+        initialUrl: String?
+    ) {
         activeExtensionPopupDialog?.dismiss()
-        val geckoView = GeckoView(this)
+
+        val title = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: "Extension"
+        var currentPopupUrl = initialUrl
+        val geckoView = GeckoView(this).apply {
+            // Use TextureView backend so extension popups composite reliably above the main SurfaceView on DeX.
+            setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+        }
         promptHelper.attachToSession(session)
         geckoView.setSession(session)
 
-        val container = FrameLayout(this).apply {
+        val progressBar = android.widget.ProgressBar(
+            this,
+            null,
+            android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dpToPx(3)
+            )
+        }
+
+        val actionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL
+            setPadding(dpToPx(8), dpToPx(2), dpToPx(8), dpToPx(2))
+        }
+
+        val hasOptionsPage = !extension.metaData?.optionsPageUrl.isNullOrBlank()
+        val accentColor = ContextCompat.getColor(this, R.color.dextop_accent)
+        val btnDashboard = android.widget.Button(
+            this,
+            null,
+            android.R.attr.borderlessButtonStyle
+        ).apply {
+            text = "Dashboard"
+            textSize = 12f
+            setTextColor(accentColor)
+            visibility = if (hasOptionsPage) View.VISIBLE else View.GONE
+        }
+        val btnOpenInTab = android.widget.Button(
+            this,
+            null,
+            android.R.attr.borderlessButtonStyle
+        ).apply {
+            text = "Open in Tab"
+            textSize = 12f
+            setTextColor(accentColor)
+        }
+        actionBar.addView(btnDashboard)
+        actionBar.addView(btnOpenInTab)
+
+        val popupHeight = (resources.displayMetrics.heightPixels * 0.62f)
+            .roundToInt()
+            .coerceIn(dpToPx(340), dpToPx(560))
+
+        val geckoviewWrapper = FrameLayout(this).apply {
             addView(
                 geckoView,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    dpToPx(460)
+                    popupHeight
                 )
             )
         }
 
+        val rootContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(progressBar)
+            addView(actionBar)
+            addView(geckoviewWrapper)
+        }
+
         val popupDialog = MaterialAlertDialogBuilder(this)
-            .setTitle(extension.metaData?.name?.takeIf { it.isNotBlank() } ?: "Extension")
-            .setView(container)
+            .setTitle(title)
+            .setView(rootContainer)
             .setPositiveButton("Close", null)
             .setOnDismissListener { dialog ->
                 if (activeExtensionPopupDialog === dialog) {
                     activeExtensionPopupDialog = null
                 }
                 geckoView.releaseSession()
+                app.extensionManager.unbindSessionDelegates(session)
                 runCatching { session.close() }
             }
             .create()
 
         activeExtensionPopupDialog = popupDialog
 
+        btnDashboard.setOnClickListener {
+            geckoView.post { popupDialog.dismiss() }
+            app.extensionManager.openOptionsPage(extension, fallbackToPopup = false)
+        }
+        btnOpenInTab.setOnClickListener {
+            val targetUrl = currentPopupUrl
+                ?: extension.metaData?.optionsPageUrl
+                ?: extension.metaData?.baseUrl
+            if (!targetUrl.isNullOrBlank()) {
+                geckoView.post { popupDialog.dismiss() }
+                tabManager.openNewTab(
+                    initialUrl = targetUrl,
+                    isPrivate = false,
+                    desktopMode = dexState.effectiveDesktopUserAgent,
+                    select = true
+                )
+            } else {
+                Toast.makeText(this, "Popup URL is still loading…", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                currentPopupUrl = url
+                progressBar.visibility = View.VISIBLE
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                progressBar.visibility = View.GONE
+            }
+        }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) {
-                popupDialog.dismiss()
+                geckoView.post { popupDialog.dismiss() }
             }
         }
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (!url.isNullOrBlank()) {
+                    currentPopupUrl = url
+                }
+            }
+
             override fun onLoadRequest(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny>? {
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
-                    popupDialog.dismiss()
                     tabManager.openNewTab(
                         initialUrl = request.uri,
                         isPrivate = false,
                         desktopMode = dexState.effectiveDesktopUserAgent,
                         select = true
                     )
+                    geckoView.post { popupDialog.dismiss() }
                     return GeckoResult.deny()
                 }
                 return null
@@ -1598,17 +1707,70 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 session: GeckoSession,
                 uri: String
             ): GeckoResult<GeckoSession> {
-                popupDialog.dismiss()
                 val next = tabManager.openExtensionTab(
                     initialUrl = uri,
                     desktopMode = dexState.effectiveDesktopUserAgent,
                     select = true,
                     openSession = false
                 )
+                geckoView.post { popupDialog.dismiss() }
                 return GeckoResult.fromValue(next)
             }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: org.mozilla.geckoview.WebRequestError
+            ): GeckoResult<String>? {
+                progressBar.visibility = View.GONE
+                CrashLogger.logNonFatal(
+                    this@BrowserActivity,
+                    "ExtensionPopupLoadError",
+                    null,
+                    "ext=${extension.id}, uri=$uri, code=${error.code}, category=${error.category}"
+                )
+                Toast.makeText(
+                    this@BrowserActivity,
+                    "Extension popup load issue (code ${error.code})",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return null
+            }
         }
+
+        if (!initialUrl.isNullOrBlank()) {
+            session.loadUri(initialUrl)
+        }
+
         popupDialog.show()
+        popupDialog.window?.let { win ->
+            val maxDialogWidth = dpToPx(520)
+            val screenWidth = (resources.displayMetrics.widthPixels * 0.92f).roundToInt()
+            win.setLayout(
+                minOf(maxDialogWidth, screenWidth),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            )
+            win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+    }
+
+    override fun activateExtensionSessionTab(session: GeckoSession): Boolean {
+        val activated = tabManager.updateTabFromExtension(session, active = true)
+        if (activated) {
+            dismissExtensionPopup()
+        }
+        return activated
+    }
+
+    override fun closeExtensionSessionTab(session: GeckoSession): Boolean =
+        tabManager.closeTabBySession(session, dexState.effectiveDesktopUserAgent)
+
+    override fun activeExtensionTargetSession(): GeckoSession? = tabManager.activeTab()?.session
+
+    override fun dismissExtensionPopup() {
+        val popup = activeExtensionPopupDialog ?: return
+        activeExtensionPopupDialog = null
+        binding.rootContainer.post { popup.dismiss() }
     }
 
     override fun notifyExtensionEvent(message: String) {
@@ -1789,5 +1951,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     override fun attachPermissionDelegate(session: GeckoSession) {
         // Attached together in GeckoPromptHelper.attachToSession
+    }
+
+    override fun onSessionCreated(session: GeckoSession) {
+        app.extensionManager.bindSessionDelegates(session)
+    }
+
+    override fun onSessionClosed(session: GeckoSession) {
+        app.extensionManager.unbindSessionDelegates(session)
     }
 }

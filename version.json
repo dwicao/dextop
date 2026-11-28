@@ -1,9 +1,9 @@
 {
-  "versionName": "1.0.8",
-  "versionCode": 9,
-  "tag": "v1.0.8",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.8/Dextop-v1.0.8-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.8/Dextop-v1.0.8-release.apk.sha256",
-  "releaseNotes": "Fix GitHub profile infinite nested page recursion & shrinking caused by stripping X-Requested-With: XMLHttpRequest on AJAX requests.",
+  "versionName": "1.0.9",
+  "versionCode": 10,
+  "tag": "v1.0.9",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.9/Dextop-v1.0.9-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.9/Dextop-v1.0.9-release.apk.sha256",
+  "releaseNotes": "Fix Firefox extension popups (TextureView rendering, cold-start click fallback, active tab sync, per-session action delegates) and extension dashboard/settings opening (SessionTabDelegate tabs.update/remove, optionsPageUrl refresh & popup/tab fallbacks).",
   "publishedAt": "2026-11-28"
 }
