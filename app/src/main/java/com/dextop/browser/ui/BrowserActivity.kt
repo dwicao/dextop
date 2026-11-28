@@ -1,9 +1,12 @@
 package com.dextop.browser.ui
 
+import android.app.PictureInPictureParams
 import android.app.role.RoleManager
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
+import android.content.ContentValues
 import android.os.PersistableBundle
 import android.content.Context
 import android.content.Intent
@@ -16,9 +19,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Rational
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsetsController
@@ -96,9 +101,11 @@ import com.dextop.browser.dex.DexEnvironment
 import com.dextop.browser.dex.DexState
 import com.dextop.browser.dex.ShortcutDispatcher
 import com.dextop.browser.tabs.BrowserTab
+import com.dextop.browser.tabs.FaviconLoader
 import com.dextop.browser.tabs.TabManager
 import com.dextop.browser.tabs.TabSessionCallbacks
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,6 +120,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
 import kotlin.math.roundToInt
@@ -129,6 +137,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var dexState: DexState
     private var isFullscreen = false
     private var isInCaptionBarMode = false
+    private var isInPipMode = false
+    private var isImeVisible = false
     companion object {
         const val EXTRA_SKIP_SESSION_RESTORE = "dextop.extra.SKIP_SESSION_RESTORE"
     }
@@ -209,7 +219,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         app.adblockManager.setFaviconListener(attachedFaviconListener)
         app.adblockManager.setOpenTabListener(attachedOpenTabListener)
-        promptHelper = GeckoPromptHelper(this)
+        promptHelper = GeckoPromptHelper(this, app.repository)
         dexState = DexEnvironment.inspect(
             context = this,
             config = resources.configuration,
@@ -272,6 +282,54 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         ViewCompat.requestApplyInsets(binding.rootContainer)
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val active = tabManager.activeTab()
+        if (!isInPipMode && (isFullscreen || active?.isMediaPlaying == true)) {
+            enterPictureInPictureModeIfSupported(silent = true)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode)
+        handlePipChanged(isInPictureInPictureMode)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        handlePipChanged(isInPictureInPictureMode)
+    }
+
+    private fun handlePipChanged(inPip: Boolean) {
+        isInPipMode = inPip
+        if (inPip && binding.findBarContainer.visibility == View.VISIBLE) {
+            closeFindBar()
+        }
+        applyDexChromeLayout()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::tabManager.isInitialized) return
+        when {
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                tabManager.hibernateBackgroundTabs(includeMediaTabs = false)
+                FaviconLoader.clearMemoryCache()
+            }
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                tabManager.hibernateBackgroundTabs(includeMediaTabs = false)
+            }
+        }
+    }
+
     private fun configureCaptionBarAppearance(config: Configuration = resources.configuration) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             val isNight =
@@ -300,6 +358,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             val bottomInsets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime()
             )
+            val imeVisibleNow = windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
+            if (imeVisibleNow != isImeVisible) {
+                isImeVisible = imeVisibleNow
+                if (::dexState.isInitialized) {
+                    view.post { applyDexChromeLayout() }
+                }
+            }
 
             binding.rootContainer.setPadding(0, 0, 0, bottomInsets.bottom)
 
@@ -485,8 +550,26 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             else -> getString(R.string.dex_badge_mobile)
         }
 
+        val hideAllChrome = isFullscreen || isInPipMode
+        binding.chromeContainer.visibility = if (hideAllChrome) View.GONE else View.VISIBLE
+
+        val useMobileBottomBar = !hideAllChrome && !dexState.effectiveDesktopLayout && !isImeVisible
+        binding.mobileBottomBar.visibility = if (useMobileBottomBar) View.VISIBLE else View.GONE
+
+        // On compact phones, move secondary nav actions to mobileBottomBar so the omnibox stays wide.
+        val topSecondaryVisibility = if (!dexState.effectiveDesktopLayout && !hideAllChrome) {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
+        binding.btnBack.visibility = topSecondaryVisibility
+        binding.btnForward.visibility = topSecondaryVisibility
+        binding.btnHome.visibility = topSecondaryVisibility
+        binding.btnExtensions.visibility = topSecondaryVisibility
+        binding.btnDownloads.visibility = topSecondaryVisibility
+
         val showBookmarksBar =
-            !isFullscreen &&
+            !hideAllChrome &&
                 dexState.effectiveDesktopLayout &&
                 app.repository.showBookmarksBar &&
                 app.repository.bookmarks.value.isNotEmpty()
@@ -496,9 +579,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private fun setupRecyclerViews() {
         tabStripAdapter = TabStripAdapter(
             onSelectTab = { tabId -> tabManager.selectTab(tabId) },
-            onCloseTab = { tabId ->
-                tabManager.closeTab(tabId, dexState.effectiveDesktopUserAgent)
-            },
+            onCloseTab = { tabId -> closeTabWithUndo(tabId) },
             onTabContextMenu = { tabId, anchor ->
                 showTabContextMenu(tabId, anchor)
             }
@@ -594,11 +675,26 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         binding.btnReload.setOnClickListener {
             val tab = tabManager.activeTab() ?: return@setOnClickListener
-            if (tab.isLoading) tab.session.stop() else tab.session.reload()
+            if (tab.isLoading) tab.session.stop() else tabManager.reloadActiveTab(bypassCache = false)
         }
         binding.btnHome.setOnClickListener {
             tabManager.loadInActiveTab(app.repository.homeUrl)
         }
+
+        binding.btnMobileBack.setOnClickListener { tabManager.activeTab()?.session?.goBack() }
+        binding.btnMobileForward.setOnClickListener { tabManager.activeTab()?.session?.goForward() }
+        binding.btnMobileHome.setOnClickListener { tabManager.loadInActiveTab(app.repository.homeUrl) }
+        binding.btnMobileTabs.setOnClickListener { showSearchTabsDialog() }
+        binding.btnMobileShare.setOnClickListener { shareCurrentPage() }
+        binding.btnMobileMenu.setOnClickListener { showOverflowMenu(it) }
+
+        binding.btnCrashReload.setOnClickListener {
+            tabManager.reloadActiveTab(bypassCache = false)
+        }
+        binding.btnCrashClose.setOnClickListener {
+            tabManager.activeTab()?.id?.let { closeTabWithUndo(it) }
+        }
+        binding.btnCrashDiagnostics.setOnClickListener { openDiagnosticsViewer() }
 
         setupOmniboxSuggestions()
 
@@ -735,6 +831,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     ) { tabs, activeId ->
                         TabStripAdapter.fromTabs(tabs, activeId) to activeId
                     }.distinctUntilChanged().collect { (stripItems, activeId) ->
+                        binding.btnMobileTabs.text = stripItems.size.toString()
                         tabStripAdapter.submitList(stripItems) {
                             binding.tabStripRecycler.post {
                                 updateCaptionExclusionRects()
@@ -797,6 +894,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.btnBack.alpha = if (tab.canGoBack) 1.0f else 0.35f
         binding.btnForward.isEnabled = tab.canGoForward
         binding.btnForward.alpha = if (tab.canGoForward) 1.0f else 0.35f
+        binding.btnMobileBack.isEnabled = tab.canGoBack
+        binding.btnMobileBack.alpha = if (tab.canGoBack) 1.0f else 0.35f
+        binding.btnMobileForward.isEnabled = tab.canGoForward
+        binding.btnMobileForward.alpha = if (tab.canGoForward) 1.0f else 0.35f
+
+        binding.tabCrashOverlay.visibility = if (tab.hasCrashed) View.VISIBLE else View.GONE
 
         binding.btnReload.setImageResource(
             if (tab.isLoading) R.drawable.ic_close else R.drawable.ic_refresh
@@ -900,14 +1003,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             BrowserShortcut.CLOSE_TAB -> {
                 if (active != null) {
-                    tabManager.closeTab(active.id, dexState.effectiveDesktopUserAgent)
+                    closeTabWithUndo(active.id)
                 }
             }
             BrowserShortcut.NEXT_TAB -> tabManager.selectNextTab()
             BrowserShortcut.PREV_TAB -> tabManager.selectPreviousTab()
             BrowserShortcut.FOCUS_OMNIBOX -> focusOmnibox()
-            BrowserShortcut.RELOAD -> active?.session?.reload()
-            BrowserShortcut.HARD_RELOAD -> active?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            BrowserShortcut.RELOAD -> tabManager.reloadActiveTab(bypassCache = false)
+            BrowserShortcut.HARD_RELOAD -> tabManager.reloadActiveTab(bypassCache = true)
             BrowserShortcut.FIND_IN_PAGE -> openFindBar()
             BrowserShortcut.BOOKMARK_PAGE -> toggleBookmarkForCurrentPage()
             BrowserShortcut.OPEN_HISTORY -> showHistoryDialog()
@@ -1143,6 +1246,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             status.globalEnabled -> "Active"
             else -> "Globally off"
         }
+        val rules = app.repository.listSitePermissionsForUrl(tab.url)
         val details = buildString {
             append(connectionLine)
             append("\n\nHost: ").append(host)
@@ -1151,12 +1255,202 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             append("\nPrivate Mode: ").append(if (tab.isPrivate) "Yes (HTTPS-Only enforced)" else "No")
             append("\nAdShield: ").append(adShieldLine)
+            if (rules.isNotEmpty()) {
+                append("\nSaved Permissions: ").append(
+                    rules.joinToString(", ") { "${it.permissionKey}=${if (it.allow) "Allow" else "Block"}" }
+                )
+            }
         }
         MaterialAlertDialogBuilder(this)
             .setTitle("Page Security")
             .setMessage(details)
-            .setNeutralButton("AdShield Settings") { _, _ -> showAdShieldDialog() }
+            .setNeutralButton("Clear Site Data") { _, _ ->
+                if (normalizedHost != null) {
+                    val flags = StorageController.ClearFlags.COOKIES or
+                        StorageController.ClearFlags.DOM_STORAGES or
+                        StorageController.ClearFlags.SITE_DATA or
+                        StorageController.ClearFlags.NETWORK_CACHE or
+                        StorageController.ClearFlags.IMAGE_CACHE
+                    app.geckoRuntime.storageController.clearDataFromHost(normalizedHost, flags)
+                    app.repository.clearSitePermissionsForHost(normalizedHost)
+                    Toast.makeText(this, "Cleared cookies, cache & permissions for $normalizedHost", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "No active web host to clear", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("AdShield") { _, _ -> showAdShieldDialog() }
             .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun closeTabWithUndo(tabId: String) {
+        val closing = tabManager.tabs.value.firstOrNull { it.id == tabId }
+        val closed = tabManager.closeTab(tabId, dexState.effectiveDesktopUserAgent)
+        if (!closed || closing == null || closing.isPrivate || closing.url.isBlank()) return
+        val label = closing.title.ifBlank { closing.url }.take(28)
+        Snackbar.make(binding.rootContainer, "Closed \"$label\"", Snackbar.LENGTH_LONG)
+            .setAction("UNDO") { tabManager.reopenLastClosedTab() }
+            .show()
+    }
+
+    private fun shareCurrentPage() {
+        val tab = tabManager.activeTab() ?: return
+        val url = tab.url.trim()
+        if (url.isBlank() || url.startsWith("about:")) {
+            Toast.makeText(this, "Nothing to share on this tab", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, tab.title.ifBlank { "Dextop" })
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(shareIntent, "Share page via"))
+        }.onFailure {
+            Toast.makeText(this, "No share app available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun enterPictureInPictureModeIfSupported(silent: Boolean = false) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isDestroyed) {
+            if (!silent) {
+                Toast.makeText(this, "Picture-in-Picture requires Android 8.0+", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            if (!silent) {
+                Toast.makeText(this, "Picture-in-Picture not supported on this device", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        }.onFailure {
+            if (!silent) {
+                Toast.makeText(this, "Unable to enter Picture-in-Picture", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun saveActivePageAsPdf() {
+        val tab = tabManager.activeTab() ?: return
+        if (!tab.session.isOpen || tab.url.isBlank()) {
+            Toast.makeText(this, "Open a webpage before saving PDF", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val rawTitle = tab.title.ifBlank { UrlResolver.displayHost(tab.url) }.ifBlank { "page" }
+        val safeBase = rawTitle.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").trim('_').take(48).ifBlank { "page" }
+        val filename = "${safeBase}_${System.currentTimeMillis() % 100_000}.pdf"
+        val isPriv = tab.isPrivate
+        val pageUrl = tab.url
+        Toast.makeText(this, "Generating PDF…", Toast.LENGTH_SHORT).show()
+        tab.session.saveAsPdf().accept(
+            { inputStream ->
+                if (inputStream == null) {
+                    Toast.makeText(this, "Failed to generate PDF", Toast.LENGTH_SHORT).show()
+                    return@accept
+                }
+                val appCtx = applicationContext
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    val savedPath = runCatching {
+                        inputStream.use { src ->
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val values = ContentValues().apply {
+                                    put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                                    put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                    put(MediaStore.Downloads.IS_PENDING, 1)
+                                }
+                                val resolver = appCtx.contentResolver
+                                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                    ?: throw java.io.IOException("Unable to create Downloads entry")
+                                resolver.openOutputStream(uri)?.use { out ->
+                                    src.copyTo(out)
+                                } ?: throw java.io.IOException("Unable to write PDF stream")
+                                values.clear()
+                                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                                resolver.update(uri, values, null, null)
+                                uri.toString()
+                            } else {
+                                @Suppress("DEPRECATION")
+                                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                dir.mkdirs()
+                                val outFile = File(dir, filename)
+                                outFile.outputStream().use { out -> src.copyTo(out) }
+                                outFile.absolutePath
+                            }
+                        }
+                    }.getOrNull()
+                    withContext(Dispatchers.Main) {
+                        if (savedPath != null) {
+                            app.repository.recordDownload(
+                                DownloadRecord(
+                                    id = System.currentTimeMillis(),
+                                    filename = filename,
+                                    url = pageUrl,
+                                    mimeType = "application/pdf",
+                                    status = DownloadStatus.COMPLETED,
+                                    savedPathOrUri = savedPath,
+                                    isPrivate = isPriv
+                                )
+                            )
+                            Toast.makeText(appCtx, "Saved PDF: $filename", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(appCtx, "Failed to save PDF to Downloads", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            { err ->
+                CrashLogger.logNonFatal(this, "SaveAsPdf", err)
+                Toast.makeText(this, "Unable to save page as PDF", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    private fun showClearBrowsingDataDialog() {
+        val labels = arrayOf(
+            "Browsing History",
+            "Cookies & Site Storage",
+            "Cached Files & Images",
+            "Saved Site Permissions"
+        )
+        val checked = booleanArrayOf(true, true, true, false)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Clear Browsing Data")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Clear Data") { _, _ ->
+                if (checked[0]) {
+                    app.repository.clearHistory()
+                }
+                var flags = 0
+                if (checked[1]) {
+                    flags = flags or StorageController.ClearFlags.COOKIES or
+                        StorageController.ClearFlags.DOM_STORAGES or
+                        StorageController.ClearFlags.SITE_DATA or
+                        StorageController.ClearFlags.AUTH_SESSIONS
+                }
+                if (checked[2]) {
+                    flags = flags or StorageController.ClearFlags.NETWORK_CACHE or
+                        StorageController.ClearFlags.IMAGE_CACHE
+                }
+                if (checked[3]) {
+                    app.repository.clearAllSitePermissions()
+                    flags = flags or StorageController.ClearFlags.PERMISSIONS
+                }
+                if (flags != 0) {
+                    app.geckoRuntime.storageController.clearData(flags)
+                }
+                Toast.makeText(this, "Selected browsing data cleared", Toast.LENGTH_SHORT).show()
+            }
             .show()
     }
 
@@ -1221,6 +1515,18 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 R.id.action_find_in_page -> handleShortcut(BrowserShortcut.FIND_IN_PAGE)
+                R.id.action_share_page -> {
+                    shareCurrentPage()
+                    true
+                }
+                R.id.action_save_pdf -> {
+                    saveActivePageAsPdf()
+                    true
+                }
+                R.id.action_pip -> {
+                    enterPictureInPictureModeIfSupported(silent = false)
+                    true
+                }
                 R.id.action_bookmarks -> {
                     showBookmarksDialog()
                     true
@@ -1228,6 +1534,19 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 R.id.action_toggle_bookmarks_bar -> handleShortcut(BrowserShortcut.TOGGLE_BOOKMARKS_BAR)
                 R.id.action_history -> handleShortcut(BrowserShortcut.OPEN_HISTORY)
                 R.id.action_downloads -> handleShortcut(BrowserShortcut.OPEN_DOWNLOADS)
+                R.id.action_hibernate_tabs -> {
+                    val slept = tabManager.hibernateBackgroundTabs(includeMediaTabs = false)
+                    Toast.makeText(
+                        this,
+                        if (slept > 0) "Put $slept inactive tab(s) to sleep" else "No active background tabs to sleep",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    true
+                }
+                R.id.action_clear_data -> {
+                    showClearBrowsingDataDialog()
+                    true
+                }
                 R.id.action_extensions -> {
                     showExtensionsDialog()
                     true
@@ -1863,22 +2182,40 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun showBookmarksDialog() {
         val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
+        panelBinding.etPanelSearch.visibility = View.VISIBLE
+        panelBinding.etPanelSearch.hint = "Filter bookmarks by title or URL…"
         lateinit var dialog: androidx.appcompat.app.AlertDialog
-        val adapter = SimplePanelAdapter(
-            rows = app.repository.bookmarks.value.map {
-                PanelRow(it.id, it.title, it.url, it.url, deletable = true)
-            },
+        var query = ""
+
+        fun filteredRows(): List<PanelRow> {
+            val all = app.repository.bookmarks.value
+            val matching = if (query.isBlank()) {
+                all
+            } else {
+                all.filter {
+                    it.title.contains(query, ignoreCase = true) ||
+                        it.url.contains(query, ignoreCase = true)
+                }
+            }
+            return matching.map { PanelRow(it.id, it.title, it.url, it.url, deletable = true) }
+        }
+
+        lateinit var adapter: SimplePanelAdapter
+        fun refreshList() {
+            val rows = filteredRows()
+            adapter.updateRows(rows)
+            panelBinding.tvEmptyList.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        }
+
+        adapter = SimplePanelAdapter(
+            rows = filteredRows(),
             onClick = { row ->
                 dialog.dismiss()
                 tabManager.loadInActiveTab(row.payloadUrl)
             },
             onDelete = { row ->
                 app.repository.removeBookmark(row.id)
-                val updated = app.repository.bookmarks.value.map {
-                    PanelRow(it.id, it.title, it.url, it.url, deletable = true)
-                }
-                (panelBinding.panelRecyclerView.adapter as? SimplePanelAdapter)?.updateRows(updated)
-                panelBinding.tvEmptyList.visibility = if (updated.isEmpty()) View.VISIBLE else View.GONE
+                refreshList()
             }
         )
         panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(this)
@@ -1886,20 +2223,57 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         panelBinding.tvEmptyList.visibility =
             if (app.repository.bookmarks.value.isEmpty()) View.VISIBLE else View.GONE
 
+        panelBinding.etPanelSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString()?.trim().orEmpty()
+                refreshList()
+            }
+        })
+
         dialog = MaterialAlertDialogBuilder(this)
             .setTitle("Bookmarks")
             .setView(panelBinding.root)
+            .setNeutralButton("Export HTML") { _, _ ->
+                val html = app.repository.exportBookmarksAsNetscapeHtml()
+                val exportIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/html"
+                    putExtra(Intent.EXTRA_SUBJECT, "Dextop Bookmarks Export")
+                    putExtra(Intent.EXTRA_TEXT, html)
+                }
+                runCatching {
+                    startActivity(Intent.createChooser(exportIntent, "Export Bookmarks HTML"))
+                }.onFailure {
+                    copyToClipboard("Bookmarks HTML", html)
+                }
+            }
             .setPositiveButton("Close", null)
             .show()
     }
 
     private fun showHistoryDialog() {
         val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
+        panelBinding.etPanelSearch.visibility = View.VISIBLE
+        panelBinding.etPanelSearch.hint = "Filter history by title or URL…"
         lateinit var dialog: androidx.appcompat.app.AlertDialog
+        var query = ""
+
+        fun filteredRows(): List<PanelRow> {
+            val all = app.repository.history.value
+            val matching = if (query.isBlank()) {
+                all
+            } else {
+                all.filter {
+                    it.title.contains(query, ignoreCase = true) ||
+                        it.url.contains(query, ignoreCase = true)
+                }
+            }
+            return matching.map { PanelRow(it.url, it.title, it.url, it.url) }
+        }
+
         val adapter = SimplePanelAdapter(
-            rows = app.repository.history.value.map {
-                PanelRow(it.url, it.title, it.url, it.url)
-            },
+            rows = filteredRows(),
             onClick = { row ->
                 dialog.dismiss()
                 tabManager.loadInActiveTab(row.payloadUrl)
@@ -1909,6 +2283,17 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         panelBinding.panelRecyclerView.adapter = adapter
         panelBinding.tvEmptyList.visibility =
             if (app.repository.history.value.isEmpty()) View.VISIBLE else View.GONE
+
+        panelBinding.etPanelSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString()?.trim().orEmpty()
+                val rows = filteredRows()
+                adapter.updateRows(rows)
+                panelBinding.tvEmptyList.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            }
+        })
 
         dialog = MaterialAlertDialogBuilder(this)
             .setTitle("History (Ctrl+H)")
@@ -2402,14 +2787,48 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         ) { it.isPinned }.isNotEmpty()
 
         val menu = PopupMenu(this, anchor)
-        menu.menu.add(0, 1, 0, if (tab.isPinned) "Unpin tab" else "Pin tab")
-        menu.menu.add(0, 2, 1, "Close tab")
-        menu.menu.add(0, 3, 2, "Close tabs to the left").isEnabled = hasLeftTargets
-        menu.menu.add(0, 4, 3, "Close tabs to the right").isEnabled = hasRightTargets
-        menu.menu.add(0, 5, 4, "Close other tabs").isEnabled = hasOtherTargets
+        val isActiveTab = tab.id == tabManager.activeTabId.value
+        menu.menu.add(0, 6, 0, "Reload tab")
+        menu.menu.add(0, 7, 1, "Duplicate tab")
+        menu.menu.add(0, 8, 2, if (tab.isMuted) "Unmute tab" else "Mute tab")
+        menu.menu.add(0, 9, 3, "Put tab to sleep").isEnabled = !isActiveTab && !tab.isHibernated
+        menu.menu.add(0, 1, 4, if (tab.isPinned) "Unpin tab" else "Pin tab")
+        menu.menu.add(0, 2, 5, "Close tab")
+        menu.menu.add(0, 3, 6, "Close tabs to the left").isEnabled = hasLeftTargets
+        menu.menu.add(0, 4, 7, "Close tabs to the right").isEnabled = hasRightTargets
+        menu.menu.add(0, 5, 8, "Close other tabs").isEnabled = hasOtherTargets
 
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                6 -> {
+                    tabManager.reloadTab(tabId, bypassCache = false)
+                    onMutated()
+                    true
+                }
+                7 -> {
+                    tabManager.duplicateTab(tabId)
+                    onMutated()
+                    true
+                }
+                8 -> {
+                    val muted = tabManager.toggleMuteTab(tabId)
+                    if (muted != null) {
+                        Toast.makeText(
+                            this,
+                            if (muted) "Tab muted" else "Tab unmuted",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    onMutated()
+                    true
+                }
+                9 -> {
+                    if (tabManager.hibernateTab(tabId)) {
+                        Toast.makeText(this, "Tab put to sleep", Toast.LENGTH_SHORT).show()
+                    }
+                    onMutated()
+                    true
+                }
                 1 -> {
                     val pinned = tabManager.togglePinTab(tabId)
                     if (pinned != null) {
@@ -2423,7 +2842,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 2 -> {
-                    tabManager.closeTab(tabId, dexState.effectiveDesktopUserAgent)
+                    closeTabWithUndo(tabId)
                     onMutated()
                     true
                 }
@@ -3417,18 +3836,58 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             if (intent.`package` == packageName) {
                 intent.`package` = null
             }
+            val fallbackUrl = intent.getStringExtra("browser_fallback_url")?.trim()
+                ?.takeIf {
+                    it.startsWith("http://", ignoreCase = true) ||
+                        it.startsWith("https://", ignoreCase = true)
+                }
+            val resolvedHandler = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            if (resolvedHandler == null) {
+                if (fallbackUrl != null) {
+                    tabManager.loadInActiveTab(fallbackUrl)
+                    return@runCatching true
+                }
+                return@runCatching false
+            }
             if (isFinishing || isDestroyed) return@runCatching false
             val targetLabel = intent.`package` ?: intent.scheme ?: "external app"
             MaterialAlertDialogBuilder(this)
                 .setTitle("Open in External App?")
                 .setMessage("Allow opening $targetLabel link outside Dextop?")
                 .setPositiveButton("Open") { _, _ ->
-                    runCatching { startActivity(intent) }
+                    runCatching { startActivity(intent) }.onFailure {
+                        if (fallbackUrl != null) {
+                            tabManager.loadInActiveTab(fallbackUrl)
+                        } else {
+                            Toast.makeText(this, "No app available to open link", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
             true
         }.getOrDefault(false)
+    }
+
+    override fun onPopupBlocked(tab: BrowserTab, uri: String) {
+        if (isFinishing || isDestroyed) return
+        val cleanUri = uri.trim()
+        if (cleanUri.isBlank()) return
+        Snackbar.make(binding.rootContainer, "Popup blocked", Snackbar.LENGTH_LONG)
+            .setAction("Allow") {
+                tabManager.openNewTab(
+                    initialUrl = cleanUri,
+                    isPrivate = tab.isPrivate,
+                    desktopMode = tab.isDesktopMode,
+                    select = true,
+                    openAdjacent = true
+                )
+            }
+            .show()
+    }
+
+    override fun resetSessionPromptState(session: GeckoSession) {
+        promptHelper.resetSessionPromptState(session)
     }
 
     override fun attachPromptDelegate(session: GeckoSession) {

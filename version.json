@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.26",
-  "versionCode": 27,
-  "tag": "v1.0.26",
+  "versionName": "1.0.27",
+  "versionCode": 28,
+  "tag": "v1.0.27",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.26/Dextop-v1.0.26-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.26/Dextop-v1.0.26-release.apk.sha256",
-  "releaseNotes": "Second-pass stability, compatibility, security, privacy, and performance polish: safer background MCP foreground-service lifecycle, external private-display filtering, AltGr/Shift shortcut guards, decoupled tab-strip and omnibox diffing, debounced search/find bars, page security details + AdShield custom rule removal, APK install/download fallback hardening, and private-mode state cleanup.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.27/Dextop-v1.0.27-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.27/Dextop-v1.0.27-release.apk.sha256",
+  "releaseNotes": "Modern Desktop & Mobile Browser Resilience Upgrade: lazy tab session restoration + low-memory hibernation (onTrimMemory), repeat-crash circuit breaker with Aw-Snap recovery card, custom network/SSL/HTTPS-Only error pages, JS dialog flood protection, WebRTC camera/mic + persistent per-site permissions, MediaSession audio mute & Picture-in-Picture (PiP), Save Page as PDF + Share Page, Clear Browsing Data + per-site storage clearing, popup burst gating, intent browser_fallback_url handling, transient download auto-retry, searchable bookmarks/history with HTML export, Undo Closed Tab snackbar, and adaptive mobile bottom toolbar.",
   "publishedAt": "2026-11-29"
 }

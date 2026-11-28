@@ -60,6 +60,11 @@ object FaviconLoader {
         return bitmapCache.get(origin)
     }
 
+    fun clearMemoryCache() {
+        bitmapCache.evictAll()
+        failedUrlTimestamps.clear()
+    }
+
     suspend fun loadFavicon(
         pageUrl: String?,
         iconHintUrl: String?,

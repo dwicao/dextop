@@ -409,6 +409,159 @@
                 android:padding="4dp"
                 android:src="@drawable/ic_close" />
         </LinearLayout>
+
+        <!-- Resilient Tab Crash Circuit-Breaker Card -->
+        <LinearLayout
+            android:id="@+id/tabCrashOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/dextop_bg"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="28dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Aw, Snap! This Tab Crashed"
+                android:textColor="@color/dextop_text_primary"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:maxWidth="420dp"
+                android:text="The page process stopped repeatedly. Dextop isolated the failure so your other tabs remain safe."
+                android:textColor="@color/dextop_text_secondary"
+                android:textSize="13.5sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnCrashReload"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Reload Tab" />
+
+                <Button
+                    android:id="@+id/btnCrashClose"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:text="Close Tab" />
+
+                <Button
+                    android:id="@+id/btnCrashDiagnostics"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:text="Logs" />
+            </LinearLayout>
+        </LinearLayout>
     </FrameLayout>
+
+    <!-- Adaptive Mobile Bottom Navigation Bar (shown on compact phone layouts only) -->
+    <LinearLayout
+        android:id="@+id/mobileBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="@color/dextop_surface"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/dextop_divider" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp">
+
+            <ImageButton
+                android:id="@+id/btnMobileBack"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/back"
+                android:padding="10dp"
+                android:src="@drawable/ic_back" />
+
+            <ImageButton
+                android:id="@+id/btnMobileForward"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/forward"
+                android:padding="10dp"
+                android:src="@drawable/ic_forward" />
+
+            <ImageButton
+                android:id="@+id/btnMobileHome"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Home"
+                android:padding="10dp"
+                android:src="@drawable/ic_home" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1">
+
+                <TextView
+                    android:id="@+id/btnMobileTabs"
+                    android:layout_width="26dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_dex_badge"
+                    android:gravity="center"
+                    android:text="1"
+                    android:textColor="@color/dextop_accent"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <ImageButton
+                android:id="@+id/btnMobileShare"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Share page"
+                android:padding="10dp"
+                android:src="@drawable/ic_share" />
+
+            <ImageButton
+                android:id="@+id/btnMobileMenu"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/more_options"
+                android:padding="10dp"
+                android:src="@drawable/ic_more_vert" />
+        </LinearLayout>
+    </LinearLayout>
 
 </LinearLayout>

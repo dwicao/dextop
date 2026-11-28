@@ -25,7 +25,11 @@ class TabStripAdapter(
         val favicon: Bitmap?,
         val isPrivate: Boolean,
         val isPinned: Boolean,
-        val isActive: Boolean
+        val isActive: Boolean,
+        val isHibernated: Boolean = false,
+        val isMediaPlaying: Boolean = false,
+        val isMuted: Boolean = false,
+        val hasCrashed: Boolean = false
     )
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TabViewHolder {
@@ -97,11 +101,18 @@ class TabStripAdapter(
                 }
             }
 
-            binding.tvTabTitle.text = item.title
+            val displayTitle = when {
+                item.hasCrashed -> "⚠ ${item.title}"
+                item.isMuted -> "🔇 ${item.title}"
+                item.isMediaPlaying -> "🔊 ${item.title}"
+                else -> item.title
+            }
+            binding.tvTabTitle.text = displayTitle
             binding.ivTabPin.visibility = if (item.isPinned) View.VISIBLE else View.GONE
             binding.btnCloseTab.visibility = if (item.isPinned) View.GONE else View.VISIBLE
 
             binding.ivTabIcon.imageTintList = null
+            binding.ivTabIcon.alpha = if (item.isHibernated) 0.5f else 1.0f
             if (item.favicon != null) {
                 binding.ivTabIcon.setImageBitmap(item.favicon)
             } else {
@@ -118,7 +129,11 @@ class TabStripAdapter(
                 }
             )
 
-            binding.tvTabTitle.alpha = if (item.isActive) 1.0f else 0.78f
+            binding.tvTabTitle.alpha = when {
+                item.isHibernated -> 0.52f
+                item.isActive -> 1.0f
+                else -> 0.78f
+            }
             binding.btnCloseTab.alpha = if (item.isActive) 1.0f else 0.7f
         }
     }
@@ -132,7 +147,11 @@ class TabStripAdapter(
                     favicon = it.favicon,
                     isPrivate = it.isPrivate,
                     isPinned = it.isPinned,
-                    isActive = it.id == activeTabId
+                    isActive = it.id == activeTabId,
+                    isHibernated = it.isHibernated,
+                    isMediaPlaying = it.isMediaPlaying,
+                    isMuted = it.isMuted,
+                    hasCrashed = it.hasCrashed
                 )
             }
 

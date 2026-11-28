@@ -23,6 +23,15 @@
         android:id="@+id/action_find_in_page"
         android:title="Find in Page (Ctrl+F)" />
     <item
+        android:id="@+id/action_share_page"
+        android:title="Share Page…" />
+    <item
+        android:id="@+id/action_save_pdf"
+        android:title="Save Page as PDF" />
+    <item
+        android:id="@+id/action_pip"
+        android:title="Picture-in-Picture (PiP)" />
+    <item
         android:id="@+id/action_bookmarks"
         android:title="Bookmarks" />
     <item
@@ -35,6 +44,12 @@
     <item
         android:id="@+id/action_downloads"
         android:title="Downloads (Ctrl+J)" />
+    <item
+        android:id="@+id/action_hibernate_tabs"
+        android:title="Put Inactive Tabs to Sleep" />
+    <item
+        android:id="@+id/action_clear_data"
+        android:title="Clear Browsing Data…" />
     <item
         android:id="@+id/action_extensions"
         android:title="Firefox Extensions (Add-ons)" />

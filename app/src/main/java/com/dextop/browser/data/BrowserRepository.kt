@@ -26,6 +26,7 @@ class BrowserRepository(context: Context) {
         private const val KEY_DESKTOP_MODE_PREF = "desktop_mode_pref"
         private const val KEY_SHOW_BOOKMARKS_BAR = "show_bookmarks_bar"
         private const val KEY_SAVED_TABS = "saved_open_tabs_json"
+        private const val KEY_SITE_PERMISSIONS = "site_permissions_json"
         private const val MAX_HISTORY_ITEMS = 300
         private const val MAX_DOWNLOAD_ITEMS = 100
         private const val MAX_SAVED_TABS = 40
@@ -323,6 +324,133 @@ class BrowserRepository(context: Context) {
         }
         prefs.edit().putString(KEY_DOWNLOADS, arr.toString()).apply()
     }
+
+    data class SitePermissionRule(
+        val origin: String,
+        val permissionKey: String,
+        val allow: Boolean
+    )
+
+    private val sitePermissionsLock = Any()
+    private val sitePermissionsCache: MutableMap<String, Boolean> by lazy { loadSitePermissions() }
+
+    fun getSitePermissionDecision(rawUrl: String?, permissionKey: String): Boolean? {
+        val origin = normalizeOrigin(rawUrl) ?: return null
+        val composite = "$origin|$permissionKey"
+        synchronized(sitePermissionsLock) {
+            return sitePermissionsCache[composite]
+        }
+    }
+
+    fun setSitePermissionDecision(rawUrl: String?, permissionKey: String, allow: Boolean) {
+        val origin = normalizeOrigin(rawUrl) ?: return
+        val composite = "$origin|$permissionKey"
+        synchronized(sitePermissionsLock) {
+            sitePermissionsCache[composite] = allow
+            persistSitePermissionsLocked()
+        }
+    }
+
+    fun listSitePermissionsForUrl(rawUrl: String?): List<SitePermissionRule> {
+        val origin = normalizeOrigin(rawUrl) ?: return emptyList()
+        synchronized(sitePermissionsLock) {
+            return sitePermissionsCache.entries.mapNotNull { (k, allow) ->
+                val sep = k.indexOf('|')
+                if (sep <= 0) return@mapNotNull null
+                val itemOrigin = k.substring(0, sep)
+                val permKey = k.substring(sep + 1)
+                if (itemOrigin == origin) SitePermissionRule(itemOrigin, permKey, allow) else null
+            }.sortedBy { it.permissionKey }
+        }
+    }
+
+    fun clearSitePermissionsForHost(rawHostOrUrl: String?) {
+        val targetHost = normalizeHost(rawHostOrUrl) ?: return
+        synchronized(sitePermissionsLock) {
+            val iter = sitePermissionsCache.keys.iterator()
+            var changed = false
+            while (iter.hasNext()) {
+                val origin = iter.next().substringBefore('|')
+                val originHost = normalizeHost(origin)
+                if (originHost == targetHost) {
+                    iter.remove()
+                    changed = true
+                }
+            }
+            if (changed) persistSitePermissionsLocked()
+        }
+    }
+
+    fun clearAllSitePermissions() {
+        synchronized(sitePermissionsLock) {
+            sitePermissionsCache.clear()
+            prefs.edit().remove(KEY_SITE_PERMISSIONS).apply()
+        }
+    }
+
+    fun exportBookmarksAsNetscapeHtml(): String {
+        val items = _bookmarks.value
+        return buildString {
+            appendLine("<!DOCTYPE NETSCAPE-Bookmark-file-1>")
+            appendLine("<!-- Dextop Browser Bookmarks Export -->")
+            appendLine("<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">")
+            appendLine("<TITLE>Bookmarks</TITLE>")
+            appendLine("<H1>Bookmarks</H1>")
+            appendLine("<DL><p>")
+            items.forEach { bm ->
+                val safeUrl = escapeHtmlAttr(bm.url)
+                val safeTitle = escapeHtmlText(bm.title.ifBlank { bm.url })
+                val addDate = (bm.createdAt / 1000L).coerceAtLeast(0L)
+                appendLine("    <DT><A HREF=\"$safeUrl\" ADD_DATE=\"$addDate\">$safeTitle</A>")
+            }
+            appendLine("</DL><p>")
+        }
+    }
+
+    private fun normalizeOrigin(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        return runCatching {
+            val uri = java.net.URI(rawUrl.trim())
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.lowercase() ?: return null
+            val port = if (uri.port > 0) ":${uri.port}" else ""
+            "$scheme://$host$port"
+        }.getOrNull()
+    }
+
+    private fun normalizeHost(rawHostOrUrl: String?): String? {
+        if (rawHostOrUrl.isNullOrBlank()) return null
+        val trimmed = rawHostOrUrl.trim().lowercase()
+        return runCatching {
+            if (trimmed.contains("://")) java.net.URI(trimmed).host?.lowercase()
+            else trimmed.substringBefore(':').substringBefore('/')
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun loadSitePermissions(): MutableMap<String, Boolean> {
+        val raw = prefs.getString(KEY_SITE_PERMISSIONS, null) ?: return mutableMapOf()
+        return runCatching {
+            val obj = JSONObject(raw)
+            mutableMapOf<String, Boolean>().apply {
+                obj.keys().forEach { k -> put(k, obj.optBoolean(k)) }
+            }
+        }.getOrDefault(mutableMapOf())
+    }
+
+    private fun persistSitePermissionsLocked() {
+        val snapshot = JSONObject()
+        sitePermissionsCache.forEach { (k, v) -> snapshot.put(k, v) }
+        persistExecutor.execute {
+            prefs.edit().putString(KEY_SITE_PERMISSIONS, snapshot.toString()).apply()
+        }
+    }
+
+    private fun escapeHtmlAttr(s: String): String =
+        s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun escapeHtmlText(s: String): String =
+        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     private fun loadDownloads(): List<DownloadRecord> {
         val raw = prefs.getString(KEY_DOWNLOADS, null) ?: return emptyList()

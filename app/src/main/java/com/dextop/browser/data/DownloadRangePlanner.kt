@@ -1,6 +1,14 @@
 package com.dextop.browser.data
 
+import java.io.EOFException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
+import javax.net.ssl.SSLHandshakeException
 
 /**
  * Pure chunk planner & formatting utilities for multi-connection HTTP Range downloads.
@@ -100,5 +108,46 @@ object DownloadRangePlanner {
         }
         val ext = expectedFilename.substringAfterLast('.', "").lowercase(Locale.US)
         return ext !in setOf("html", "htm", "xhtml", "mhtml")
+    }
+
+    fun isTransientHttpStatus(code: Int): Boolean =
+        code == 408 || code == 429 || code in 500..504
+
+    fun retryDelayMs(attempt: Int): Long = when (attempt) {
+        0 -> 1_500L
+        1 -> 3_500L
+        else -> 6_000L
+    }
+
+    fun isRetryableException(err: Throwable, isResumableHttpUrl: Boolean): Boolean {
+        if (!isResumableHttpUrl) return false
+        var current: Throwable? = err
+        while (current != null) {
+            when (current) {
+                is SSLHandshakeException,
+                is SecurityException -> return false
+                is SocketTimeoutException,
+                is ConnectException,
+                is UnknownHostException,
+                is SocketException,
+                is EOFException,
+                is ProtocolException,
+                is InterruptedIOException -> return true
+            }
+            val msg = current.message.orEmpty()
+            if (msg.contains("HTML instead of downloadable file", ignoreCase = true)) {
+                return false
+            }
+            val httpMatch = Regex("\\bHTTP (\\d{3})\\b").find(msg)
+            if (httpMatch != null) {
+                val code = httpMatch.groupValues[1].toIntOrNull() ?: 0
+                return isTransientHttpStatus(code)
+            }
+            if (msg.contains("Incomplete download", ignoreCase = true)) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 }

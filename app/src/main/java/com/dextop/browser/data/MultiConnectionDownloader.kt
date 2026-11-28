@@ -24,6 +24,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -285,7 +286,7 @@ class MultiConnectionDownloader(
                 runCatching { previousJob.cancelAndJoin() }
             }
             try {
-                executeDownload(id, ctrl)
+                executeDownloadWithAutoRetry(id, ctrl)
             } catch (ce: CancellationException) {
                 if (ctrl.cancelRequested.get()) {
                     return@launch
@@ -317,6 +318,31 @@ class MultiConnectionDownloader(
             } finally {
                 ctrl.cancelResources()
                 activeControls.remove(id, ctrl)
+            }
+        }
+    }
+
+    private suspend fun executeDownloadWithAutoRetry(id: Long, ctrl: ActiveControl) {
+        val maxAutoRetries = 2
+        var attempt = 0
+        while (true) {
+            try {
+                executeDownload(id, ctrl)
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (ctrl.cancelRequested.get() || ctrl.pauseRequested.get()) throw err
+                val current = _downloads.value.firstOrNull { it.id == id }
+                val isHttp = current?.url?.let {
+                    it.startsWith("http://", ignoreCase = true) ||
+                        it.startsWith("https://", ignoreCase = true)
+                } == true
+                if (attempt >= maxAutoRetries || !DownloadRangePlanner.isRetryableException(err, isHttp)) {
+                    throw err
+                }
+                delay(DownloadRangePlanner.retryDelayMs(attempt))
+                attempt++
             }
         }
     }

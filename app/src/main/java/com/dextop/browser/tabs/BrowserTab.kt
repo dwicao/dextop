@@ -30,5 +30,12 @@ data class BrowserTab(
     val securityOrigin: String = "",
     val securityMode: Int = 0,
     val nativeBlockedCount: Int = 0,
+    val isHibernated: Boolean = false,
+    val hasCrashed: Boolean = false,
+    val crashCount: Int = 0,
+    val lastCrashAtMs: Long = 0L,
+    val isMediaPlaying: Boolean = false,
+    val mediaTitle: String = "",
+    val isMuted: Boolean = false,
     val sessionState: GeckoSession.SessionState? = null
 )

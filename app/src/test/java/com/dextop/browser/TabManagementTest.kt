@@ -3,9 +3,12 @@ package com.dextop.browser
 import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.tabs.TabManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.WebRequestError
 
 class TabManagementTest {
 
@@ -190,5 +193,39 @@ class TabManagementTest {
                 targetDesktopMode = true
             )
         )
+    }
+
+    @Test
+    fun crashRecoveryCircuitBreaker_tripsOnRapidRepeatCrash() {
+        assertTrue(TabManager.shouldAutoRecoverCrash(previousCrashCountInWindow = 0, elapsedSinceLastCrashMs = Long.MAX_VALUE))
+        assertFalse(TabManager.shouldAutoRecoverCrash(previousCrashCountInWindow = 1, elapsedSinceLastCrashMs = 2_000L))
+        assertTrue(TabManager.shouldAutoRecoverCrash(previousCrashCountInWindow = 2, elapsedSinceLastCrashMs = 20_000L))
+    }
+
+    @Test
+    fun popupBurstGuard_throttlesRapidWindowSpam() {
+        val now = 10_000L
+        assertFalse(TabManager.shouldThrottlePopupBurst(listOf(8_500L), now))
+        assertTrue(TabManager.shouldThrottlePopupBurst(listOf(8_500L, 9_200L), now))
+        assertFalse(TabManager.shouldThrottlePopupBurst(listOf(1_000L, 2_000L, 9_500L), now))
+    }
+
+    @Test
+    fun loadErrorHtml_escapesXssAndExplainsHttpsOnly() {
+        val html = TabManager.buildLoadErrorHtml(
+            uri = """https://example.com/?q="><script>alert(1)</script>""",
+            errorCode = WebRequestError.ERROR_HTTPS_ONLY,
+            errorCategory = WebRequestError.ERROR_CATEGORY_SECURITY
+        )
+        assertTrue(html.contains("HTTPS-Only Protection Blocked This Page"))
+        assertFalse(html.contains("<script>alert(1)</script>"))
+        assertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+
+        val unsafeJs = TabManager.buildLoadErrorHtml(
+            uri = "javascript:alert(1)",
+            errorCode = WebRequestError.ERROR_UNKNOWN_HOST,
+            errorCategory = WebRequestError.ERROR_CATEGORY_NETWORK
+        )
+        assertFalse(unsafeJs.contains("""href="javascript:"""))
     }
 }

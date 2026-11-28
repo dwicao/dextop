@@ -1,6 +1,7 @@
 package com.dextop.browser.tabs
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -30,7 +31,10 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
+import java.util.concurrent.ConcurrentHashMap
 
 interface TabSessionCallbacks {
     fun onExternalDownload(response: WebResponse, pageUrl: String? = null, isPrivate: Boolean = false)
@@ -42,8 +46,10 @@ interface TabSessionCallbacks {
     )
     fun onFullScreenChanged(tab: BrowserTab, fullScreen: Boolean)
     fun onExternalUriNavigation(uri: String): Boolean
+    fun onPopupBlocked(tab: BrowserTab, uri: String) {}
     fun attachPromptDelegate(session: GeckoSession)
     fun attachPermissionDelegate(session: GeckoSession)
+    fun resetSessionPromptState(session: GeckoSession) {}
     fun onSessionCreated(session: GeckoSession)
     fun onSessionClosed(session: GeckoSession)
 }
@@ -76,6 +82,8 @@ class TabManager(
 
     private val closedTabStack = ArrayDeque<ClosedTabRecord>()
     private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
+    private val recentPopupTimestamps = mutableMapOf<String, ArrayDeque<Long>>()
+    private val activeMediaSessions = ConcurrentHashMap<String, MediaSession>()
     private var lastNotifiedActiveSession: GeckoSession? = null
     private var lastNotifiedWasOpen = false
     private val persistHandler = Handler(Looper.getMainLooper())
@@ -110,13 +118,51 @@ class TabManager(
     }
 
     private fun setActiveTabInternal(tabId: String?) {
+        val prevId = _activeTabId.value
+        if (prevId != null && prevId != tabId) {
+            findTab(prevId)?.session?.let { prevSession ->
+                if (prevSession.isOpen) {
+                    runCatching { prevSession.setFocused(false) }
+                }
+            }
+        }
         _activeTabId.value = tabId
         val nextTab = _tabs.value.firstOrNull { it.id == tabId }
         if (nextTab != null) {
+            ensureSessionOpened(nextTab, restoreContent = true)
+            if (nextTab.session.isOpen) {
+                runCatching {
+                    nextTab.session.setActive(true)
+                    nextTab.session.setFocused(true)
+                }
+            }
             adblockManager.syncNativeFingerprintPrefs(nextTab.isDesktopMode)
         }
         syncActiveTabForExtensions()
         schedulePersistOpenTabs()
+    }
+
+    private fun ensureSessionOpened(tab: BrowserTab, restoreContent: Boolean): Boolean {
+        val session = tab.session
+        var openedNow = false
+        if (!session.isOpen) {
+            session.open(runtime)
+            openedNow = true
+            if (restoreContent) {
+                val state = tab.sessionState
+                if (state != null) {
+                    session.restoreState(state)
+                } else if (tab.url.isNotBlank()) {
+                    session.loadUri(tab.url)
+                }
+            }
+        }
+        if (openedNow || tab.isHibernated) {
+            updateTab(tab.id) {
+                it.copy(isHibernated = false, hasCrashed = false)
+            }
+        }
+        return openedNow
     }
 
     fun schedulePersistOpenTabs() {
@@ -159,7 +205,8 @@ class TabManager(
         val snapshot = repository.loadOpenTabsSession() ?: return false
         if (snapshot.tabs.isEmpty()) return false
         val pref = repository.desktopModePreference
-        val restored = snapshot.tabs.map { record ->
+        val rawActiveIdx = snapshot.activeIndex.coerceIn(snapshot.tabs.indices)
+        val restored = snapshot.tabs.mapIndexed { index, record ->
             val parsedState = record.sessionStateJson?.let { raw ->
                 runCatching { GeckoSession.SessionState.fromString(raw) }.getOrNull()
             }
@@ -168,6 +215,7 @@ class TabManager(
                 com.dextop.browser.dex.DesktopModePreference.MOBILE -> false
                 com.dextop.browser.dex.DesktopModePreference.AUTO_DEX -> record.isDesktopMode
             }
+            val isInitiallyActive = index == rawActiveIdx
             val session = createConfiguredSession(isPrivate = false, desktopMode = effectiveDesktop)
             val fallbackTitle = UrlResolver.displayHost(record.url).ifBlank { "Restored Tab" }
             val tab = BrowserTab(
@@ -178,20 +226,25 @@ class TabManager(
                 isPinned = record.isPinned,
                 title = record.title.ifBlank { fallbackTitle },
                 url = record.url,
+                isHibernated = !isInitiallyActive,
                 sessionState = parsedState
             )
             wireSessionDelegates(tab.id, session)
-            session.open(runtime)
-            if (parsedState != null) {
-                session.restoreState(parsedState)
-            } else if (record.url.isNotBlank()) {
-                session.loadUri(record.url)
+            // Lazy restore: only boot GeckoSession for the foreground tab at cold start;
+            // background tabs stay hibernated until the user selects them.
+            if (isInitiallyActive) {
+                session.open(runtime)
+                if (parsedState != null) {
+                    session.restoreState(parsedState)
+                } else if (record.url.isNotBlank()) {
+                    session.loadUri(record.url)
+                }
             }
             tab
         }
         if (restored.isEmpty()) return false
         val ordered = restored.filter { it.isPinned } + restored.filterNot { it.isPinned }
-        val activeRestored = restored[snapshot.activeIndex.coerceIn(restored.indices)]
+        val activeRestored = restored[rawActiveIdx]
         adblockManager.syncNativeFingerprintPrefs(activeRestored.isDesktopMode)
         _tabs.value = ordered
         _activeTabId.value = activeRestored.id
@@ -356,6 +409,8 @@ class TabManager(
 
         val updated = list.filterNot { it.id == tabId }
         recentDesktopRewrites.remove(tabId)
+        recentPopupTimestamps.remove(tabId)
+        activeMediaSessions.remove(tabId)
         if (updated.isEmpty()) {
             callbacks.onSessionClosed(closing.session)
             closing.session.close()
@@ -391,7 +446,104 @@ class TabManager(
         val nextPinned = !target.isPinned
         val updatedTab = target.copy(isPinned = nextPinned)
         _tabs.value = reorderTabsAfterPinToggle(current, updatedTab, { it.isPinned }) { it.id == tabId }
+        schedulePersistOpenTabs()
         return nextPinned
+    }
+
+    fun duplicateTab(tabId: String): BrowserTab? {
+        val source = findTab(tabId) ?: return null
+        return openNewTab(
+            initialUrl = source.url.ifBlank { repository.homeUrl },
+            isPrivate = source.isPrivate,
+            desktopMode = source.isDesktopMode,
+            select = true,
+            openAdjacent = true
+        )
+    }
+
+    fun reloadTab(tabId: String, bypassCache: Boolean = false): Boolean {
+        val tab = findTab(tabId) ?: return false
+        if (tab.hasCrashed || !tab.session.isOpen) {
+            val activeSession = if (tab.session.isOpen) {
+                tab.session
+            } else {
+                ensureSessionOpened(tab, restoreContent = false)
+                findTab(tabId)?.session ?: tab.session
+            }
+            updateTab(tabId) {
+                it.copy(
+                    hasCrashed = false,
+                    isHibernated = false,
+                    crashCount = 0
+                )
+            }
+            when {
+                tab.url.isNotBlank() -> activeSession.loadUri(tab.url)
+                tab.sessionState != null -> activeSession.restoreState(tab.sessionState)
+                else -> activeSession.loadUri(repository.homeUrl)
+            }
+            return true
+        }
+        val flags = if (bypassCache) GeckoSession.LOAD_FLAGS_BYPASS_CACHE else GeckoSession.LOAD_FLAGS_NONE
+        tab.session.reload(flags)
+        return true
+    }
+
+    fun reloadActiveTab(bypassCache: Boolean = false): Boolean {
+        val activeId = _activeTabId.value ?: return false
+        return reloadTab(activeId, bypassCache)
+    }
+
+    fun toggleMuteTab(tabId: String): Boolean? {
+        val tab = findTab(tabId) ?: return null
+        val nextMuted = !tab.isMuted
+        updateTab(tabId) { it.copy(isMuted = nextMuted) }
+        activeMediaSessions[tabId]?.let { media ->
+            runCatching { media.muteAudio(nextMuted) }
+        }
+        return nextMuted
+    }
+
+    fun hibernateTab(tabId: String): Boolean {
+        if (tabId == _activeTabId.value) return false
+        val tab = findTab(tabId) ?: return false
+        if (tab.isHibernated && !tab.session.isOpen) return false
+        replaceSessionWithHibernatedShell(tab)
+        return true
+    }
+
+    fun hibernateBackgroundTabs(includeMediaTabs: Boolean = false): Int {
+        val activeId = _activeTabId.value
+        val candidates = _tabs.value.filter { tab ->
+            tab.id != activeId &&
+                (!tab.isHibernated || tab.session.isOpen) &&
+                (includeMediaTabs || !tab.isMediaPlaying)
+        }
+        candidates.forEach { replaceSessionWithHibernatedShell(it) }
+        return candidates.size
+    }
+
+    private fun replaceSessionWithHibernatedShell(tab: BrowserTab) {
+        val oldSession = tab.session
+        activeMediaSessions.remove(tab.id)
+        callbacks.onSessionClosed(oldSession)
+        if (oldSession.isOpen) {
+            runCatching { oldSession.close() }
+        }
+        val freshSession = createConfiguredSession(
+            isPrivate = tab.isPrivate,
+            desktopMode = tab.isDesktopMode
+        )
+        wireSessionDelegates(tab.id, freshSession)
+        updateTab(tab.id) {
+            it.copy(
+                session = freshSession,
+                isHibernated = true,
+                isLoading = false,
+                hasCrashed = false,
+                isMediaPlaying = false
+            )
+        }
     }
 
     fun closeTabsToLeft(tabId: String): Int = closeTabsMatching(tabId, BulkCloseDirection.LEFT)
@@ -428,7 +580,11 @@ class TabManager(
             }
         }
         _tabs.value = current.filterNot { it.id in closingIds }
-        closingIds.forEach { recentDesktopRewrites.remove(it) }
+        closingIds.forEach {
+            recentDesktopRewrites.remove(it)
+            recentPopupTimestamps.remove(it)
+            activeMediaSessions.remove(it)
+        }
         schedulePersistOpenTabs()
         toClose.forEach { closing ->
             callbacks.onSessionClosed(closing.session)
@@ -601,6 +757,115 @@ class TabManager(
                     tab.url.contains(clean, ignoreCase = true)
             }
         }
+
+        fun shouldAutoRecoverCrash(
+            previousCrashCountInWindow: Int,
+            elapsedSinceLastCrashMs: Long,
+            crashWindowMs: Long = 15_000L
+        ): Boolean = elapsedSinceLastCrashMs > crashWindowMs || previousCrashCountInWindow < 1
+
+        fun shouldThrottlePopupBurst(
+            recentTimestampsMs: Collection<Long>,
+            nowMs: Long,
+            windowMs: Long = 3_000L,
+            maxPopupsInWindow: Int = 2
+        ): Boolean = recentTimestampsMs.count { (nowMs - it) in 0..windowMs } >= maxPopupsInWindow
+
+        fun buildLoadErrorHtml(uri: String?, errorCode: Int, errorCategory: Int): String {
+            val (heading, subtitle) = when (errorCode) {
+                WebRequestError.ERROR_HTTPS_ONLY ->
+                    "HTTPS-Only Protection Blocked This Page" to
+                        "This site does not support an encrypted HTTPS connection, and HTTPS-Only protection is enabled for this session."
+                WebRequestError.ERROR_BAD_HSTS_CERT,
+                WebRequestError.ERROR_SECURITY_SSL,
+                WebRequestError.ERROR_SECURITY_BAD_CERT ->
+                    "Connection Not Trusted" to
+                        "The security certificate for this site could not be verified. Check your network connection or device clock."
+                WebRequestError.ERROR_UNKNOWN_HOST,
+                WebRequestError.ERROR_OFFLINE ->
+                    "You Appear to Be Offline" to
+                        "Could not resolve or reach this host. Check your Wi-Fi or mobile data connection."
+                WebRequestError.ERROR_NET_TIMEOUT ->
+                    "Connection Timed Out" to
+                        "The server took too long to respond."
+                WebRequestError.ERROR_CONNECTION_REFUSED ->
+                    "Connection Refused" to
+                        "The remote server actively refused the connection."
+                else -> when (errorCategory) {
+                    WebRequestError.ERROR_CATEGORY_SECURITY ->
+                        "Secure Connection Error" to "A security policy prevented loading this page (code $errorCode)."
+                    WebRequestError.ERROR_CATEGORY_NETWORK ->
+                        "Network Error" to "A network failure interrupted this page load (code $errorCode)."
+                    else ->
+                        "Unable to Load Page" to "GeckoView encountered an error loading this address (code $errorCode)."
+                }
+            }
+            val safeUriText = escapeHtml(uri.orEmpty().ifBlank { "unknown" })
+            val canRetryDirectly = uri != null &&
+                (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true))
+            val retryHref = if (canRetryDirectly) escapeHtml(uri!!) else ""
+            val retryButton = if (retryHref.isNotEmpty()) {
+                """<a class="btn" href="$retryHref">Try Again</a>"""
+            } else {
+                ""
+            }
+            return """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                    <title>$heading</title>
+                    <style>
+                        :root { color-scheme: light dark; }
+                        body {
+                            font-family: system-ui, -apple-system, sans-serif;
+                            margin: 0; padding: 32px 20px;
+                            display: flex; justify-content: center; align-items: center; min-height: 75vh;
+                            background: #f3f5f8; color: #121721;
+                        }
+                        .card {
+                            max-width: 520px; width: 100%; background: #fff;
+                            border-radius: 14px; padding: 24px; box-shadow: 0 6px 24px rgba(0,0,0,0.08);
+                        }
+                        h1 { font-size: 20px; margin: 0 0 10px 0; }
+                        p { font-size: 14px; line-height: 1.5; color: #566074; margin: 0 0 14px 0; }
+                        .url { font-family: monospace; font-size: 12px; word-break: break-all; background: #e7ebf1; padding: 8px 10px; border-radius: 8px; margin-bottom: 18px; }
+                        .btn {
+                            display: inline-block; background: #2563eb; color: #fff; text-decoration: none;
+                            padding: 10px 18px; border-radius: 8px; font-weight: 600; font-size: 14px;
+                        }
+                        @media (prefers-color-scheme: dark) {
+                            body { background: #11161f; color: #eef2f7; }
+                            .card { background: #1a2230; }
+                            p { color: #a7b3c6; }
+                            .url { background: #252f42; color: #cfd8e3; }
+                        }
+                    </style>
+                </head>
+                <body>
+                    <div class="card">
+                        <h1>$heading</h1>
+                        <p>$subtitle</p>
+                        <div class="url">$safeUriText</div>
+                        $retryButton
+                    </div>
+                </body>
+                </html>
+            """.trimIndent()
+        }
+
+        private fun escapeHtml(raw: String): String = buildString(raw.length) {
+            for (ch in raw) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&#39;")
+                    else -> append(ch)
+                }
+            }
+        }
     }
 
     fun reopenLastClosedTab(): BrowserTab? {
@@ -616,9 +881,11 @@ class TabManager(
     fun loadInActiveTab(rawInput: String) {
         val resolved = UrlResolver.resolveInput(rawInput, repository.searchEngine)
         val tab = activeTab() ?: return
+        ensureSessionOpened(tab, restoreContent = false)
+        val currentSession = findTab(tab.id)?.session ?: tab.session
         adblockManager.clearPageStats(resolved)
-        updateTab(tab.id) { it.copy(nativeBlockedCount = 0) }
-        tab.session.loadUri(resolved)
+        updateTab(tab.id) { it.copy(nativeBlockedCount = 0, hasCrashed = false, isHibernated = false) }
+        currentSession.loadUri(resolved)
     }
 
     fun toggleDesktopModeForActiveTab(): Boolean? {
@@ -685,6 +952,8 @@ class TabManager(
     fun closeAllSessions() {
         persistHandler.removeCallbacks(persistRunnable)
         tabScope.cancel()
+        activeMediaSessions.clear()
+        recentPopupTimestamps.clear()
         _tabs.value.forEach {
             callbacks.onSessionClosed(it.session)
             runCatching { it.session.close() }
@@ -838,10 +1107,7 @@ class TabManager(
                     null,
                     msg
                 )
-                session.open(runtime)
-                if (tab.url.isNotBlank()) {
-                    session.loadUri(tab.url)
-                }
+                handleSessionTermination(tab, session, isCrash = true)
             }
 
             override fun onKill(session: GeckoSession) {
@@ -857,17 +1123,53 @@ class TabManager(
                     null,
                     msg
                 )
-                session.open(runtime)
-                if (tab.sessionState != null) {
-                    session.restoreState(tab.sessionState)
-                } else if (tab.url.isNotBlank()) {
-                    session.loadUri(tab.url)
+                handleSessionTermination(tab, session, isCrash = false)
+            }
+        }
+
+        session.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions[tabId] = mediaSession
+                val muted = findTab(tabId)?.isMuted == true
+                if (muted) {
+                    runCatching { mediaSession.muteAudio(true) }
                 }
+                updateTab(tabId) { it.copy(isMediaPlaying = true) }
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions.remove(tabId)
+                updateTab(tabId) { it.copy(isMediaPlaying = false, mediaTitle = "") }
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                metadata: MediaSession.Metadata
+            ) {
+                val title = metadata.title?.trim().orEmpty()
+                if (title.isNotEmpty()) {
+                    updateTab(tabId) { it.copy(mediaTitle = title) }
+                }
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                activeMediaSessions[tabId] = mediaSession
+                updateTab(tabId) { it.copy(isMediaPlaying = true) }
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                updateTab(tabId) { it.copy(isMediaPlaying = false) }
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                updateTab(tabId) { it.copy(isMediaPlaying = false) }
             }
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                callbacks.resetSessionPromptState(session)
                 ensureActiveSessionNotified(session)
                 val tabSnapshot = findTab(tabId)
                 val isPriv = tabSnapshot?.isPrivate == true
@@ -889,6 +1191,8 @@ class TabManager(
                         securityHost = "",
                         securityOrigin = "",
                         securityMode = 0,
+                        hasCrashed = false,
+                        isHibernated = false,
                         nativeBlockedCount = 0
                     )
                 }
@@ -904,7 +1208,13 @@ class TabManager(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                updateTab(tabId) {
+                    it.copy(
+                        isLoading = false,
+                        progress = 100,
+                        crashCount = if (success) 0 else it.crashCount
+                    )
+                }
                 findTab(tabId)?.let { tab ->
                     if (success && !tab.isPrivate && tab.url.isNotBlank()) {
                         repository.recordVisit(tab.title, tab.url)
@@ -1035,8 +1345,13 @@ class TabManager(
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
                     !request.isDirectNavigation
                 ) {
-                    val currentDesktop = findTab(tabId)?.isDesktopMode ?: true
-                    val isPriv = findTab(tabId)?.isPrivate ?: false
+                    val currentTab = findTab(tabId)
+                    if (currentTab != null && recordAndCheckPopupBurst(tabId)) {
+                        callbacks.onPopupBlocked(currentTab, uri)
+                        return GeckoResult.deny()
+                    }
+                    val currentDesktop = currentTab?.isDesktopMode ?: true
+                    val isPriv = currentTab?.isPrivate ?: false
                     openNewTab(
                         initialUrl = uri,
                         isPrivate = isPriv,
@@ -1053,6 +1368,10 @@ class TabManager(
                 uri: String
             ): GeckoResult<GeckoSession> {
                 val currentTab = findTab(tabId)
+                if (currentTab != null && recordAndCheckPopupBurst(tabId)) {
+                    callbacks.onPopupBlocked(currentTab, uri)
+                    return GeckoResult.fromValue(null)
+                }
                 val newSession = createConfiguredSession(
                     isPrivate = currentTab?.isPrivate ?: false,
                     desktopMode = currentTab?.isDesktopMode ?: true
@@ -1064,6 +1383,16 @@ class TabManager(
                     openIfClosed = false
                 )
                 return GeckoResult.fromValue(newSession)
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError
+            ): GeckoResult<String>? {
+                updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                val html = buildLoadErrorHtml(uri, error.code, error.category)
+                return GeckoResult.fromValue("data:text/html;charset=utf-8," + Uri.encode(html))
             }
         }
 
@@ -1078,6 +1407,83 @@ class TabManager(
                     adblockManager.recordNativeBlock(tab.url, event.uri)
                 }
                 updateTab(tabId) { it.copy(nativeBlockedCount = it.nativeBlockedCount + 1) }
+            }
+        }
+    }
+
+    private fun recordAndCheckPopupBurst(tabId: String): Boolean {
+        val now = System.currentTimeMillis()
+        val queue = recentPopupTimestamps.getOrPut(tabId) { ArrayDeque() }
+        while (queue.isNotEmpty() && now - queue.first() > 3_000L) {
+            queue.removeFirst()
+        }
+        val throttled = shouldThrottlePopupBurst(queue, now)
+        queue.addLast(now)
+        return throttled
+    }
+
+    private fun handleSessionTermination(tab: BrowserTab, deadSession: GeckoSession, isCrash: Boolean) {
+        activeMediaSessions.remove(tab.id)
+        val isActive = tab.id == _activeTabId.value
+        if (!isActive) {
+            // Background tab killed/crashed: keep hibernated shell instead of respawning under memory pressure.
+            callbacks.onSessionClosed(deadSession)
+            if (deadSession.isOpen) {
+                runCatching { deadSession.close() }
+            }
+            val fresh = createConfiguredSession(isPrivate = tab.isPrivate, desktopMode = tab.isDesktopMode)
+            wireSessionDelegates(tab.id, fresh)
+            updateTab(tab.id) {
+                it.copy(
+                    session = fresh,
+                    isHibernated = true,
+                    isLoading = false,
+                    isMediaPlaying = false
+                )
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val elapsed = if (tab.lastCrashAtMs > 0L) now - tab.lastCrashAtMs else Long.MAX_VALUE
+        val inWindow = elapsed <= 15_000L
+        val nextCount = if (inWindow) tab.crashCount + 1 else 1
+        val autoRecover = shouldAutoRecoverCrash(tab.crashCount, elapsed)
+
+        if (autoRecover) {
+            updateTab(tab.id) {
+                it.copy(
+                    crashCount = nextCount,
+                    lastCrashAtMs = now,
+                    hasCrashed = false,
+                    isLoading = false,
+                    isMediaPlaying = false
+                )
+            }
+            deadSession.open(runtime)
+            if (!isCrash && tab.sessionState != null) {
+                deadSession.restoreState(tab.sessionState)
+            } else if (tab.url.isNotBlank()) {
+                deadSession.loadUri(tab.url)
+            }
+        } else {
+            // Circuit breaker tripped after repeated crashes: surface recovery card cleanly.
+            callbacks.onSessionClosed(deadSession)
+            if (deadSession.isOpen) {
+                runCatching { deadSession.close() }
+            }
+            val fresh = createConfiguredSession(isPrivate = tab.isPrivate, desktopMode = tab.isDesktopMode)
+            wireSessionDelegates(tab.id, fresh)
+            updateTab(tab.id) {
+                it.copy(
+                    session = fresh,
+                    hasCrashed = true,
+                    isHibernated = false,
+                    isLoading = false,
+                    isMediaPlaying = false,
+                    crashCount = nextCount,
+                    lastCrashAtMs = now
+                )
             }
         }
     }

@@ -8,6 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLHandshakeException
 
 class DownloadRangePlannerTest {
 
@@ -111,5 +114,20 @@ class DownloadRangePlannerTest {
             )
         )
         assertFalse(DownloadRangePlanner.isValidResumeChunkSet(emptyList(), 100L))
+    }
+
+    @Test
+    fun retryHelpers_distinguishTransientVsFatalDownloadFailures() {
+        assertTrue(DownloadRangePlanner.isTransientHttpStatus(503))
+        assertTrue(DownloadRangePlanner.isTransientHttpStatus(429))
+        assertFalse(DownloadRangePlanner.isTransientHttpStatus(404))
+
+        assertTrue(DownloadRangePlanner.retryDelayMs(0) < DownloadRangePlanner.retryDelayMs(1))
+        assertTrue(DownloadRangePlanner.isRetryableException(SocketTimeoutException("timeout"), isResumableHttpUrl = true))
+        assertTrue(DownloadRangePlanner.isRetryableException(IOException("HTTP 502"), isResumableHttpUrl = true))
+        assertFalse(DownloadRangePlanner.isRetryableException(SocketTimeoutException("timeout"), isResumableHttpUrl = false))
+        assertFalse(DownloadRangePlanner.isRetryableException(IOException("HTTP 403"), isResumableHttpUrl = true))
+        assertFalse(DownloadRangePlanner.isRetryableException(SSLHandshakeException("cert error"), isResumableHttpUrl = true))
+        assertFalse(DownloadRangePlanner.isRetryableException(IOException("Server returned HTML instead of downloadable file"), isResumableHttpUrl = true))
     }
 }
