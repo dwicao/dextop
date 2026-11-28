@@ -249,18 +249,22 @@ class AdblockManager(context: Context) {
                 settings.setFdlibmMathEnabled(false)
             }
             FingerprintingMode.STANDARD -> {
-                settings.setBaselineFingerprintingProtection(true)
-                val baselineOverrides = if (snap.stealthModeEnabled) {
-                    // Disable synthetic canvas pixel noise in Stealth Mode so anti-tamper checks see genuine GPU output
-                    // while keeping network-level anti-fingerprinting blocker & touch/screen protections active.
-                    "-CSSPrefersColorScheme,-EfficientCanvasRandomization"
+                if (snap.stealthModeEnabled) {
+                    // True Stealth Mode: rely on network-level ContentBlocking.AntiTracking.FINGERPRINTING
+                    // and keep all JS/DOM outputs (Canvas, ScreenAvailToResolution, MaxTouchPoints, Math)
+                    // 100% genuine in both normal and private tabs so anti-tamper checks never fire.
+                    settings.setBaselineFingerprintingProtection(false)
+                    settings.setBaselineFingerprintingProtectionOverrides("")
+                    settings.setFingerprintingProtection(false)
+                    settings.setFingerprintingProtectionPrivateBrowsing(false)
+                    settings.setFingerprintingProtectionOverrides("")
                 } else {
-                    "-CSSPrefersColorScheme"
+                    settings.setBaselineFingerprintingProtection(true)
+                    settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                    settings.setFingerprintingProtection(false)
+                    settings.setFingerprintingProtectionPrivateBrowsing(true)
+                    settings.setFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
                 }
-                settings.setBaselineFingerprintingProtectionOverrides(baselineOverrides)
-                settings.setFingerprintingProtection(false)
-                settings.setFingerprintingProtectionPrivateBrowsing(true)
-                settings.setFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
                 settings.setFdlibmMathEnabled(false)
             }
             FingerprintingMode.STRICT -> {

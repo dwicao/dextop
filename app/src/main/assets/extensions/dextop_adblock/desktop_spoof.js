@@ -17,10 +17,8 @@
       if (compatApplied) return;
       compatApplied = true;
 
-      const DESKTOP_PLATFORM = "Win32";
-      const DESKTOP_OSCPU = "Windows NT 10.0; Win64; x64";
-      const DESKTOP_APP_VERSION = "5.0 (Windows)";
-
+      // appVersion, platform, and oscpu are aligned natively in C++ via GeckoPreferenceController;
+      // Compatibility Mode only patches maxTouchPoints, screen geometry, and matchMedia pointer queries.
       const navProto = Object.getPrototypeOf(navigator);
       const defineNavProp = (prop, getter) => {
         try {
@@ -40,9 +38,6 @@
         }
       };
 
-      defineNavProp("appVersion", () => DESKTOP_APP_VERSION);
-      defineNavProp("platform", () => DESKTOP_PLATFORM);
-      defineNavProp("oscpu", () => DESKTOP_OSCPU);
       defineNavProp("maxTouchPoints", () => 0);
 
       const rawW = Number(window.screen && window.screen.width) || 0;

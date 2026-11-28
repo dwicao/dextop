@@ -5,10 +5,12 @@ import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.MultiConnectionDownloader
+import com.dextop.browser.dex.DexEnvironment
 import com.dextop.browser.extensions.ExtensionManager
 import com.dextop.browser.mcp.DextopMcpBridge
 import com.dextop.browser.mcp.DextopMcpServer
 import com.dextop.browser.mcp.DextopMcpService
+import com.dextop.browser.tabs.TabManager
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -109,6 +111,15 @@ class DextopApp : Application() {
             )
         }
         adblockManager.installAndAttach(geckoRuntime)
+        val initialDexState = DexEnvironment.inspect(
+            context = this,
+            config = resources.configuration,
+            preference = repository.desktopModePreference
+        )
+        TabManager.syncNativeIdentityPrefs(
+            desktopMode = initialDexState.effectiveDesktopUserAgent,
+            stealthModeEnabled = status.stealthModeEnabled
+        )
         extensionManager.attach(geckoRuntime)
 
         mcpBridge = DextopMcpBridge(this)

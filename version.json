@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.15",
-  "versionCode": 16,
-  "tag": "v1.0.15",
+  "versionName": "1.0.16",
+  "versionCode": 17,
+  "tag": "v1.0.16",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.15/Dextop-v1.0.15-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.15/Dextop-v1.0.15-release.apk.sha256",
-  "releaseNotes": "Fix GitHub Release updater detection (auto-generated release version.json + GitHub Releases API fallback) and restore Desktop Mode viewport (< 1024dp) + Desktop Compatibility toggle alongside True Stealth Mode.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.16/Dextop-v1.0.16-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.16/Dextop-v1.0.16-release.apk.sha256",
+  "releaseNotes": "Align native C++ navigator.appVersion, platform, oscpu, and WorkerNavigator via GeckoPreferenceController and disable synthetic DOM fingerprinting overrides in Standard True Stealth Mode.",
   "publishedAt": "2026-11-28"
 }

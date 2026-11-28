@@ -553,14 +553,17 @@ browser.webRequest.onBeforeSendHeaders.addListener(
 
     const filtered = [];
     let sawAcceptLanguage = false;
+    let modified = false;
 
     for (const h of headers) {
       const lower = (h.name || "").toLowerCase();
       if (reduceLang && lower === "accept-language") {
         sawAcceptLanguage = true;
+        const nextLang = reduceAcceptLanguageValue(h.value);
+        if (nextLang !== h.value) modified = true;
         filtered.push({
           name: h.name,
-          value: reduceAcceptLanguageValue(h.value)
+          value: nextLang
         });
         continue;
       }
@@ -572,28 +575,33 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         const val = (h.value || "").trim();
         // Never strip "X-Requested-With: XMLHttpRequest" (required by GitHub include-fragment, Rails, HTMX, etc.).
         if (!val || /^com\.dextop\.browser$/i.test(val)) {
+          modified = true;
           continue;
         }
       }
       // Never emit Chromium Sec-CH-UA-* headers from a Firefox browser (triggers anti-detect tampering).
       if (lower.startsWith("sec-ch-ua")) {
+        modified = true;
         continue;
       }
       if (lower === "user-agent" && !state.stealthMode) {
-        filtered.push({ name: h.name, value: buildDesktopUaHeader(h.value) });
+        const nextUa = buildDesktopUaHeader(h.value);
+        if (nextUa !== h.value) modified = true;
+        filtered.push({ name: h.name, value: nextUa });
       } else {
         filtered.push(h);
       }
     }
 
     if (reduceLang && !sawAcceptLanguage) {
+      modified = true;
       filtered.push({
         name: "Accept-Language",
         value: reduceAcceptLanguageValue("")
       });
     }
 
-    return { requestHeaders: filtered };
+    return modified ? { requestHeaders: filtered } : {};
   },
   { urls: ["<all_urls>"] },
   ["blocking", "requestHeaders"]

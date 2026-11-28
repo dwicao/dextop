@@ -84,8 +84,14 @@ class TabManagementTest {
             TabManager.resolveDesktopViewportMode(desktopMode = false, screenWidthDp = 412)
         )
 
-        assertNull(
-            TabManager.resolveDesktopUserAgentOverride(
+        assertEquals(
+            TabManager.DesktopIdentityProfile(
+                userAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0",
+                appVersion = "5.0 (X11)",
+                platform = "Linux x86_64",
+                oscpu = "Linux x86_64"
+            ),
+            TabManager.resolveDesktopIdentityProfile(
                 desktopMode = true,
                 stealthModeEnabled = true,
                 firefoxVersion = "161.0",
@@ -93,9 +99,36 @@ class TabManagementTest {
             )
         )
         assertEquals(
-            "Mozilla/5.0 (X11; Linux aarch64; rv:161.0) Gecko/20100101 Firefox/161.0",
-            TabManager.resolveDesktopUserAgentOverride(
+            TabManager.DesktopIdentityProfile(
+                userAgent = "Mozilla/5.0 (X11; Linux aarch64; rv:161.0) Gecko/20100101 Firefox/161.0",
+                appVersion = "5.0 (X11)",
+                platform = "Linux aarch64",
+                oscpu = "Linux aarch64"
+            ),
+            TabManager.resolveDesktopIdentityProfile(
                 desktopMode = true,
+                stealthModeEnabled = true,
+                firefoxVersion = "161.0",
+                primaryAbi = "arm64-v8a"
+            )
+        )
+        assertEquals(
+            TabManager.DesktopIdentityProfile(
+                userAgent = "Mozilla/5.0 (X11; Linux armv7l; rv:161.0) Gecko/20100101 Firefox/161.0",
+                appVersion = "5.0 (X11)",
+                platform = "Linux armv7l",
+                oscpu = "Linux armv7l"
+            ),
+            TabManager.resolveDesktopIdentityProfile(
+                desktopMode = true,
+                stealthModeEnabled = true,
+                firefoxVersion = "161.0",
+                primaryAbi = "armeabi-v7a"
+            )
+        )
+        assertNull(
+            TabManager.resolveDesktopIdentityProfile(
+                desktopMode = false,
                 stealthModeEnabled = true,
                 firefoxVersion = "161.0",
                 primaryAbi = "arm64-v8a"
@@ -104,6 +137,20 @@ class TabManagementTest {
         assertNull(
             TabManager.resolveDesktopUserAgentOverride(
                 desktopMode = false,
+                stealthModeEnabled = false,
+                firefoxVersion = "161.0",
+                primaryAbi = "arm64-v8a"
+            )
+        )
+        assertEquals(
+            TabManager.DesktopIdentityProfile(
+                userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0",
+                appVersion = "5.0 (Windows)",
+                platform = "Win32",
+                oscpu = "Windows NT 10.0; Win64; x64"
+            ),
+            TabManager.resolveDesktopIdentityProfile(
+                desktopMode = true,
                 stealthModeEnabled = false,
                 firefoxVersion = "161.0",
                 primaryAbi = "arm64-v8a"

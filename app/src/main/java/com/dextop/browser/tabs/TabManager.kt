@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -104,6 +106,10 @@ class TabManager(
 
     private fun setActiveTabInternal(tabId: String?) {
         _activeTabId.value = tabId
+        val nextTab = _tabs.value.firstOrNull { it.id == tabId }
+        if (nextTab != null) {
+            syncNativeIdentityPrefs(nextTab.isDesktopMode, adblockManager.status.value.stealthModeEnabled)
+        }
         syncActiveTabForExtensions()
         schedulePersistOpenTabs()
     }
@@ -167,9 +173,10 @@ class TabManager(
         }
         if (restored.isEmpty()) return false
         val ordered = restored.filter { it.isPinned } + restored.filterNot { it.isPinned }
-        val targetActive = restored[snapshot.activeIndex.coerceIn(restored.indices)].id
+        val activeRestored = restored[snapshot.activeIndex.coerceIn(restored.indices)]
+        syncNativeIdentityPrefs(activeRestored.isDesktopMode, adblockManager.status.value.stealthModeEnabled)
         _tabs.value = ordered
-        _activeTabId.value = targetActive
+        _activeTabId.value = activeRestored.id
         syncActiveTabForExtensions()
         return true
     }
@@ -400,8 +407,26 @@ class TabManager(
         return toClose.size
     }
 
+    data class DesktopIdentityProfile(
+        val userAgent: String,
+        val appVersion: String,
+        val platform: String,
+        val oscpu: String
+    )
+
     companion object {
         const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
+
+        private const val PREF_UA_OVERRIDE = "general.useragent.override"
+        private const val PREF_APPVERSION_OVERRIDE = "general.appversion.override"
+        private const val PREF_PLATFORM_OVERRIDE = "general.platform.override"
+        private const val PREF_OSCPU_OVERRIDE = "general.oscpu.override"
+
+        private val mainLooperHandler = Handler(Looper.getMainLooper())
+        @Volatile
+        private var lastSyncedIdentityProfile: DesktopIdentityProfile? = null
+        @Volatile
+        private var hasSyncedIdentityOnce = false
 
         fun resolveDesktopViewportMode(desktopMode: Boolean, screenWidthDp: Int): Int {
             if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
@@ -414,26 +439,95 @@ class TabManager(
             }
         }
 
+        /**
+         * Resolves a coherent desktop C++ Navigator + WorkerNavigator + HTTP User-Agent identity profile.
+         * GeckoView's userAgentOverride alone leaves navigator.appVersion as "5.0 (Android ...)" and
+         * navigator.platform / navigator.oscpu as "Linux armv81", which triggers anti-tamper OS mismatches.
+         */
+        fun resolveDesktopIdentityProfile(
+            desktopMode: Boolean,
+            stealthModeEnabled: Boolean,
+            firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
+            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
+        ): DesktopIdentityProfile? {
+            if (!desktopMode) return null
+            if (!stealthModeEnabled) {
+                return DesktopIdentityProfile(
+                    userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
+                    appVersion = "5.0 (Windows)",
+                    platform = "Win32",
+                    oscpu = "Windows NT 10.0; Win64; x64"
+                )
+            }
+            val abi = primaryAbi.lowercase()
+            val archToken = when {
+                abi.startsWith("arm64") -> "Linux aarch64"
+                abi.startsWith("armeabi") -> "Linux armv7l"
+                else -> "Linux x86_64"
+            }
+            return DesktopIdentityProfile(
+                userAgent = "Mozilla/5.0 (X11; $archToken; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
+                appVersion = "5.0 (X11)",
+                platform = archToken,
+                oscpu = archToken
+            )
+        }
+
         fun resolveDesktopUserAgentOverride(
             desktopMode: Boolean,
             stealthModeEnabled: Boolean,
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
             primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
-        ): String? {
-            if (!desktopMode) return null
-            if (!stealthModeEnabled) {
-                return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
+        ): String? = resolveDesktopIdentityProfile(
+            desktopMode = desktopMode,
+            stealthModeEnabled = stealthModeEnabled,
+            firefoxVersion = firefoxVersion,
+            primaryAbi = primaryAbi
+        )?.userAgent
+
+        @OptIn(ExperimentalGeckoViewApi::class)
+        fun syncNativeIdentityPrefs(
+            desktopMode: Boolean,
+            stealthModeEnabled: Boolean,
+            firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
+            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
+        ) {
+            val profile = resolveDesktopIdentityProfile(
+                desktopMode = desktopMode,
+                stealthModeEnabled = stealthModeEnabled,
+                firefoxVersion = firefoxVersion,
+                primaryAbi = primaryAbi
+            )
+            if (hasSyncedIdentityOnce && lastSyncedIdentityProfile == profile) {
+                return
             }
-            // GeckoView's built-in USER_AGENT_MODE_DESKTOP hardcodes "X11; Linux x86_64", which contradicts
-            // navigator.platform/oscpu ("Linux aarch64" / "Linux armv7l") on ARM Android devices.
-            // Aligning the desktop UA architecture to the device ABI removes UA-vs-platform tampering natively.
-            val abi = primaryAbi.lowercase()
-            return when {
-                abi.startsWith("arm64") ->
-                    "Mozilla/5.0 (X11; Linux aarch64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
-                abi.startsWith("armeabi") ->
-                    "Mozilla/5.0 (X11; Linux armv7l; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
-                else -> null
+            hasSyncedIdentityOnce = true
+            lastSyncedIdentityProfile = profile
+
+            val applyPrefs = Runnable {
+                runCatching {
+                    if (profile == null) {
+                        GeckoPreferenceController.clearGeckoUserPref(PREF_UA_OVERRIDE)
+                        GeckoPreferenceController.clearGeckoUserPref(PREF_APPVERSION_OVERRIDE)
+                        GeckoPreferenceController.clearGeckoUserPref(PREF_PLATFORM_OVERRIDE)
+                        GeckoPreferenceController.clearGeckoUserPref(PREF_OSCPU_OVERRIDE)
+                    } else {
+                        val branch = GeckoPreferenceController.PREF_BRANCH_USER
+                        GeckoPreferenceController.setGeckoPrefs(
+                            listOf(
+                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_UA_OVERRIDE, profile.userAgent, branch),
+                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_APPVERSION_OVERRIDE, profile.appVersion, branch),
+                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_PLATFORM_OVERRIDE, profile.platform, branch),
+                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_OSCPU_OVERRIDE, profile.oscpu, branch)
+                            )
+                        )
+                    }
+                }
+            }
+            if (Looper.myLooper() != null) {
+                applyPrefs.run()
+            } else {
+                mainLooperHandler.post(applyPrefs)
             }
         }
 
@@ -497,6 +591,7 @@ class TabManager(
     fun toggleDesktopModeForActiveTab(): Boolean? {
         val tab = activeTab() ?: return null
         val next = !tab.isDesktopMode
+        syncNativeIdentityPrefs(next, adblockManager.status.value.stealthModeEnabled)
         applyDesktopSettings(tab.session, next)
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
         val currentUrl = tab.url
@@ -510,6 +605,7 @@ class TabManager(
     }
 
     fun syncDesktopModeForAutoDex(desktopMode: Boolean) {
+        syncNativeIdentityPrefs(desktopMode, adblockManager.status.value.stealthModeEnabled)
         _tabs.value.forEach { tab ->
             if (tab.isDesktopMode != desktopMode) {
                 applyDesktopSettings(tab.session, desktopMode)
@@ -519,6 +615,8 @@ class TabManager(
     }
 
     fun refreshDesktopSettingsForAllTabs() {
+        val activeDesktop = activeTab()?.isDesktopMode ?: true
+        syncNativeIdentityPrefs(activeDesktop, adblockManager.status.value.stealthModeEnabled)
         _tabs.value.forEach { tab ->
             applyDesktopSettings(tab.session, tab.isDesktopMode)
         }
