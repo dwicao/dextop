@@ -27,6 +27,8 @@ object CrashLogger {
 
     private const val TAG = "DextopCrashLogger"
     private const val LAST_CRASH_FILE = "last_crash_report.txt"
+    private const val LAST_CRASH_VERSION_FILE = "last_crash_version.txt"
+    private val REPORT_VERSION_CODE_REGEX = Regex("""^App:\s+.*\((\d+)\)\s*$""", RegexOption.MULTILINE)
     private var installed = false
 
     fun currentProcessName(context: Context): String? {
@@ -56,6 +58,9 @@ object CrashLogger {
         installed = true
 
         val isMain = isMainProcess(application)
+        if (isMain) {
+            clearStaleCrashReports(application)
+        }
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
 
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -67,11 +72,13 @@ object CrashLogger {
                     throwable = throwable
                 )
                 saveInternalCrashReport(application, report)
-                val downloadPath = saveToDownloadsFolder(
-                    context = application,
-                    fileName = "dextop-crash-${timestampForFilename()}.txt",
-                    content = report
-                )
+                val downloadPath = runCatching {
+                    saveToDownloadsFolder(
+                        context = application,
+                        fileName = "dextop-crash-${timestampForFilename()}.txt",
+                        content = report
+                    )
+                }.getOrNull()
                 if (isMain) {
                     launchCrashUi(application, report, downloadPath)
                 }
@@ -110,10 +117,61 @@ object CrashLogger {
         }
     }
 
-    fun readLastCrashReport(context: Context): String? {
+    fun extractReportVersionCode(report: String?): Int? {
+        if (report.isNullOrBlank()) return null
+        return REPORT_VERSION_CODE_REGEX.find(report)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    fun isReportForVersion(report: String?, versionCode: Int): Boolean {
+        val reportCode = extractReportVersionCode(report) ?: return false
+        return reportCode == versionCode
+    }
+
+    fun clearStaleCrashReports(
+        context: Context,
+        currentVersionCode: Int = BuildConfig.VERSION_CODE
+    ) {
+        runCatching {
+            val reportFile = File(context.filesDir, LAST_CRASH_FILE)
+            val versionFile = File(context.filesDir, LAST_CRASH_VERSION_FILE)
+            val recordedVersion = versionFile.takeIf { it.exists() }
+                ?.runCatching { readText().trim().toIntOrNull() }
+                ?.getOrNull()
+                ?: reportFile.takeIf { it.exists() }
+                    ?.runCatching { extractReportVersionCode(readText()) }
+                    ?.getOrNull()
+            if (recordedVersion != null && recordedVersion != currentVersionCode) {
+                reportFile.delete()
+                versionFile.delete()
+            } else if (!reportFile.exists() && versionFile.exists()) {
+                versionFile.delete()
+            } else if (reportFile.exists() && recordedVersion == null) {
+                reportFile.delete()
+                versionFile.delete()
+            }
+        }
+    }
+
+    fun readLastCrashReport(
+        context: Context,
+        currentVersionOnly: Boolean = true
+    ): String? {
         val file = File(context.filesDir, LAST_CRASH_FILE)
+        val versionFile = File(context.filesDir, LAST_CRASH_VERSION_FILE)
         if (!file.exists()) return null
-        return runCatching { file.readText() }.getOrNull()
+        val content = runCatching { file.readText() }.getOrNull() ?: return null
+        if (!currentVersionOnly) return content
+
+        val savedCode = versionFile.takeIf { it.exists() }
+            ?.runCatching { readText().trim().toIntOrNull() }
+            ?.getOrNull()
+            ?: extractReportVersionCode(content)
+        if (savedCode != BuildConfig.VERSION_CODE) {
+            runCatching { file.delete() }
+            runCatching { versionFile.delete() }
+            return null
+        }
+        return content
     }
 
     fun buildCrashReport(
@@ -162,6 +220,7 @@ object CrashLogger {
     private fun saveInternalCrashReport(context: Context, content: String) {
         runCatching {
             File(context.filesDir, LAST_CRASH_FILE).writeText(content)
+            File(context.filesDir, LAST_CRASH_VERSION_FILE).writeText(BuildConfig.VERSION_CODE.toString())
         }
     }
 

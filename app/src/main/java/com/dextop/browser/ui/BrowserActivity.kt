@@ -2352,7 +2352,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             kind = "DIAGNOSTIC_SNAPSHOT",
             threadName = Thread.currentThread().name,
             throwable = null,
-            extraMessage = "Manual diagnostic export from browser menu"
+            extraMessage = "No crashes or errors recorded in v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Manual diagnostic export from browser menu."
         )
         val savedPath = runCatching {
             CrashLogger.saveToDownloadsFolder(

@@ -15,20 +15,24 @@ import com.dextop.browser.R
 import com.dextop.browser.crash.CrashLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebRequest
@@ -102,11 +106,51 @@ class MultiConnectionDownloader(
         val pauseRequested = AtomicBoolean(false)
         val cancelRequested = AtomicBoolean(false)
         var job: Job? = null
+        private val activeStreams = ConcurrentHashMap.newKeySet<Closeable>()
+        private val activeResults = ConcurrentHashMap.newKeySet<GeckoResult<*>>()
+
+        fun trackStream(resource: Closeable) {
+            activeStreams.add(resource)
+            if (pauseRequested.get() || cancelRequested.get()) {
+                activeStreams.remove(resource)
+                runCatching { resource.close() }
+            }
+        }
+
+        fun untrackStream(resource: Closeable) {
+            activeStreams.remove(resource)
+        }
+
+        fun trackResult(result: GeckoResult<*>) {
+            activeResults.add(result)
+            if (pauseRequested.get() || cancelRequested.get()) {
+                activeResults.remove(result)
+                runCatching { result.cancel() }
+            }
+        }
+
+        fun untrackResult(result: GeckoResult<*>) {
+            activeResults.remove(result)
+        }
+
+        fun cancelResources() {
+            val results = activeResults.toList()
+            activeResults.clear()
+            results.forEach { res -> runCatching { res.cancel() } }
+
+            val streams = activeStreams.toList()
+            activeStreams.clear()
+            streams.forEach { stream -> runCatching { stream.close() } }
+        }
     }
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recordLock = Any()
+    private val workerExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        CrashLogger.logNonFatal(appContext, "MultiConnectionDownloader", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + workerExceptionHandler)
     @Volatile
     private var geckoExecutor: GeckoWebExecutor? = null
 
@@ -178,6 +222,7 @@ class MultiConnectionDownloader(
     fun pause(id: Long) {
         activeControls[id]?.let { ctrl ->
             ctrl.pauseRequested.set(true)
+            ctrl.cancelResources()
             ctrl.job?.cancel()
         }
         val current = _downloads.value.firstOrNull { it.id == id } ?: return
@@ -187,7 +232,9 @@ class MultiConnectionDownloader(
     }
 
     fun resume(id: Long, onComplete: ((DownloadRecord) -> Unit)? = null) {
-        val existing = _downloads.value.firstOrNull { it.id == id } ?: return
+        val existing = synchronized(recordLock) {
+            _downloads.value.firstOrNull { it.id == id }
+        } ?: return
         if (existing.status == DownloadStatus.RUNNING || existing.status == DownloadStatus.COMPLETED) {
             return
         }
@@ -207,26 +254,36 @@ class MultiConnectionDownloader(
     fun remove(id: Long) {
         activeControls[id]?.let { ctrl ->
             ctrl.cancelRequested.set(true)
+            ctrl.cancelResources()
             ctrl.job?.cancel()
         }
         activeControls.remove(id)
         pendingStreams.remove(id)?.let { runCatching { it.stream.close() } }
         completionCallbacks.remove(id)
-        val existing = _downloads.value.firstOrNull { it.id == id }
-        if (existing != null && existing.localPartPath.isNotBlank()) {
-            runCatching { File(existing.localPartPath).delete() }
+        synchronized(recordLock) {
+            val existing = _downloads.value.firstOrNull { it.id == id }
+            if (existing != null && existing.localPartPath.isNotBlank()) {
+                runCatching { File(existing.localPartPath).delete() }
+            }
+            runCatching { metaFileFor(id).delete() }
+            repository.removeDownload(id)
+            _downloads.value = _downloads.value.filterNot { it.id == id }
         }
-        runCatching { metaFileFor(id).delete() }
-        repository.removeDownload(id)
-        _downloads.value = _downloads.value.filterNot { it.id == id }
     }
 
     private fun startWorker(id: Long) {
-        activeControls[id]?.job?.cancel()
+        val previousCtrl = activeControls[id]
+        previousCtrl?.cancelRequested?.set(true)
+        previousCtrl?.cancelResources()
+        val previousJob = previousCtrl?.job
+
         val ctrl = ActiveControl()
         activeControls[id] = ctrl
 
         ctrl.job = scope.launch {
+            if (previousJob != null && previousJob.isActive) {
+                runCatching { previousJob.cancelAndJoin() }
+            }
             try {
                 executeDownload(id, ctrl)
             } catch (ce: CancellationException) {
@@ -234,18 +291,22 @@ class MultiConnectionDownloader(
                     return@launch
                 }
                 if (ctrl.pauseRequested.get()) {
-                    updateRecord(id) { it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) }
+                    runCatching {
+                        updateRecord(id) { it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) }
+                    }
                 }
             } catch (err: Throwable) {
                 CrashLogger.logNonFatal(appContext, "MultiConnectionDownloader", err)
                 if (!ctrl.cancelRequested.get() && !ctrl.pauseRequested.get()) {
                     val msg = err.message?.takeIf { it.isNotBlank() } ?: "Download failed"
-                    updateRecord(id) {
-                        it.copy(
-                            status = DownloadStatus.FAILED,
-                            speedBytesPerSec = 0L,
-                            errorMessage = msg
-                        )
+                    runCatching {
+                        updateRecord(id) {
+                            it.copy(
+                                status = DownloadStatus.FAILED,
+                                speedBytesPerSec = 0L,
+                                errorMessage = msg
+                            )
+                        }
                     }
                     postNotification(
                         id = id.toInt(),
@@ -254,6 +315,7 @@ class MultiConnectionDownloader(
                     )
                 }
             } finally {
+                ctrl.cancelResources()
                 activeControls.remove(id, ctrl)
             }
         }
@@ -261,8 +323,16 @@ class MultiConnectionDownloader(
 
     private suspend fun executeDownload(id: Long, ctrl: ActiveControl) {
         val initial = _downloads.value.firstOrNull { it.id == id } ?: return
-        val partFile = File(initial.localPartPath.ifBlank { File(baseDir, "$id.part").absolutePath })
-        partFile.parentFile?.mkdirs()
+        val candidatePart = if (initial.localPartPath.isNotBlank()) {
+            File(initial.localPartPath)
+        } else {
+            File(baseDir, "$id.part")
+        }
+        val partFile = if (candidatePart.parentFile?.let { it.exists() || it.mkdirs() } == true) {
+            candidatePart
+        } else {
+            File(baseDir, "$id.part").apply { parentFile?.mkdirs() }
+        }
 
         val metaFile = metaFileFor(id)
         val pending = pendingStreams.remove(id)
@@ -308,19 +378,26 @@ class MultiConnectionDownloader(
                 saveChunkMeta(metaFile, probe.finalUrl, probe.etag, chunks)
             }
         } else {
+            val isHttpResume = initial.url.startsWith("http://", ignoreCase = true) ||
+                initial.url.startsWith("https://", ignoreCase = true)
+            if (!isHttpResume) {
+                throw IOException("Temporary page download cannot be resumed; start the download from the page again")
+            }
             probe = probeUrl(
                 rawUrl = initial.url,
                 headers = initial.requestHeaders,
                 isPrivate = initial.isPrivate,
                 expectedFilename = initial.filename,
-                expectedMimeType = initial.mimeType
+                expectedMimeType = initial.mimeType,
+                ctrl = ctrl
             )
             val existingChunks = loadChunkMeta(metaFile, probe.finalUrl, probe.etag)
             val isResumingValidChunks = probe.openStream == null &&
-                existingChunks.isNotEmpty() &&
-                partFile.exists() &&
                 probe.supportsRange &&
-                (probe.totalBytes <= 0L || partFile.length() == probe.totalBytes)
+                partFile.exists() &&
+                probe.totalBytes > 0L &&
+                partFile.length() == probe.totalBytes &&
+                DownloadRangePlanner.isValidResumeChunkSet(existingChunks, probe.totalBytes)
 
             if (isResumingValidChunks) {
                 chunks = existingChunks.toMutableList()
@@ -504,20 +581,25 @@ class MultiConnectionDownloader(
         ctrl: ActiveControl,
         onBytesWritten: (Int) -> Unit
     ) = coroutineScope {
-        stream.use { resp ->
-            RandomAccessFile(partFile, "rw").use { raf ->
-                raf.seek(chunk.currentByte)
-                val buffer = ByteArray(BUFFER_SIZE)
-                while (isActive && !ctrl.pauseRequested.get() && !ctrl.cancelRequested.get()) {
-                    val read = resp.body.read(buffer)
-                    if (read == -1) break
-                    if (read > 0) {
-                        raf.write(buffer, 0, read)
-                        chunk.currentByte += read
-                        onBytesWritten(read)
+        ctrl.trackStream(stream)
+        try {
+            stream.use { resp ->
+                RandomAccessFile(partFile, "rw").use { raf ->
+                    raf.seek(chunk.currentByte.coerceAtLeast(0L))
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (isActive && !ctrl.pauseRequested.get() && !ctrl.cancelRequested.get()) {
+                        val read = resp.body.read(buffer)
+                        if (read == -1) break
+                        if (read > 0) {
+                            raf.write(buffer, 0, read)
+                            chunk.currentByte += read
+                            onBytesWritten(read)
+                        }
                     }
                 }
             }
+        } finally {
+            ctrl.untrackStream(stream)
         }
     }
 
@@ -542,37 +624,43 @@ class MultiConnectionDownloader(
             rawUrl = url,
             headers = headers,
             rangeHeader = rangeHeader,
-            isPrivate = isPrivate
+            isPrivate = isPrivate,
+            ctrl = ctrl
         )
-        stream.use { resp ->
-            val code = resp.statusCode
-            if (supportsRange && code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
-                throw IOException("HTTP $code")
-            }
-            if (!supportsRange && code !in 200..299) {
-                throw IOException("HTTP $code")
-            }
-            if (DownloadRangePlanner.isUnexpectedHtmlResponse(expectedFilename, expectedMimeType, resp.contentType)) {
-                throw IOException("Server returned HTML instead of downloadable file")
-            }
-            if (supportsRange && code == HttpURLConnection.HTTP_OK && chunk.index > 0) {
-                // Server ignored Range header mid-resume
-                return@coroutineScope
-            }
+        ctrl.trackStream(stream)
+        try {
+            stream.use { resp ->
+                val code = resp.statusCode
+                if (supportsRange && code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                    throw IOException("HTTP $code")
+                }
+                if (!supportsRange && code !in 200..299) {
+                    throw IOException("HTTP $code")
+                }
+                if (DownloadRangePlanner.isUnexpectedHtmlResponse(expectedFilename, expectedMimeType, resp.contentType)) {
+                    throw IOException("Server returned HTML instead of downloadable file")
+                }
+                if (supportsRange && code == HttpURLConnection.HTTP_OK && chunk.index > 0) {
+                    // Server ignored Range header mid-resume
+                    return@coroutineScope
+                }
 
-            RandomAccessFile(partFile, "rw").use { raf ->
-                raf.seek(chunk.currentByte)
-                val buffer = ByteArray(BUFFER_SIZE)
-                while (isActive && !ctrl.pauseRequested.get() && !ctrl.cancelRequested.get()) {
-                    val read = resp.body.read(buffer)
-                    if (read == -1) break
-                    if (read > 0) {
-                        raf.write(buffer, 0, read)
-                        chunk.currentByte += read
-                        onBytesWritten(read)
+                RandomAccessFile(partFile, "rw").use { raf ->
+                    raf.seek(chunk.currentByte.coerceAtLeast(0L))
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (isActive && !ctrl.pauseRequested.get() && !ctrl.cancelRequested.get()) {
+                        val read = resp.body.read(buffer)
+                        if (read == -1) break
+                        if (read > 0) {
+                            raf.write(buffer, 0, read)
+                            chunk.currentByte += read
+                            onBytesWritten(read)
+                        }
                     }
                 }
             }
+        } finally {
+            ctrl.untrackStream(stream)
         }
     }
 
@@ -581,14 +669,29 @@ class MultiConnectionDownloader(
         headers: Map<String, String>,
         isPrivate: Boolean,
         expectedFilename: String,
-        expectedMimeType: String
+        expectedMimeType: String,
+        ctrl: ActiveControl
     ): ProbeResult {
-        val resp = openDownloadStream(
+        var resp = openDownloadStream(
             rawUrl = rawUrl,
             headers = headers,
             rangeHeader = "bytes=0-0",
-            isPrivate = isPrivate
+            isPrivate = isPrivate,
+            ctrl = ctrl
         )
+        ctrl.trackStream(resp)
+        if (resp.statusCode == 416) {
+            ctrl.untrackStream(resp)
+            resp.close()
+            resp = openDownloadStream(
+                rawUrl = rawUrl,
+                headers = headers,
+                rangeHeader = null,
+                isPrivate = isPrivate,
+                ctrl = ctrl
+            )
+            ctrl.trackStream(resp)
+        }
         var keepStreamOpen = false
         try {
             val code = resp.statusCode
@@ -616,7 +719,8 @@ class MultiConnectionDownloader(
                     rawUrl = resp.finalUrl,
                     headers = headers,
                     rangeHeader = null,
-                    isPrivate = isPrivate
+                    isPrivate = isPrivate,
+                    ctrl = ctrl
                 )
                 return ProbeResult(
                     finalUrl = fullResp.finalUrl,
@@ -639,6 +743,7 @@ class MultiConnectionDownloader(
                 openStream = resp
             )
         } finally {
+            ctrl.untrackStream(resp)
             if (!keepStreamOpen) {
                 resp.close()
             }
@@ -649,11 +754,26 @@ class MultiConnectionDownloader(
         rawUrl: String,
         headers: Map<String, String>,
         rangeHeader: String?,
-        isPrivate: Boolean
+        isPrivate: Boolean,
+        ctrl: ActiveControl
     ): StreamResponse {
         val executor = geckoExecutor
         if (executor != null) {
-            return fetchWithGecko(executor, rawUrl, headers, rangeHeader, isPrivate)
+            try {
+                return fetchWithGecko(executor, rawUrl, headers, rangeHeader, isPrivate, ctrl)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (geckoErr: Throwable) {
+                if (ctrl.pauseRequested.get() || ctrl.cancelRequested.get()) {
+                    throw CancellationException("Download stopped")
+                }
+                // Fallback to direct HTTP client for public CDNs/hosts if GeckoWebExecutor fails on Range/resume.
+                if (!rawUrl.startsWith("http://", ignoreCase = true) &&
+                    !rawUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    throw geckoErr
+                }
+            }
         }
         val conn = openConnectionWithRedirects(rawUrl, headers, rangeHeader)
         val contentType = conn.contentType?.substringBefore(';')?.trim()
@@ -676,7 +796,8 @@ class MultiConnectionDownloader(
         rawUrl: String,
         headers: Map<String, String>,
         rangeHeader: String?,
-        isPrivate: Boolean
+        isPrivate: Boolean,
+        ctrl: ActiveControl
     ): StreamResponse {
         val reqBuilder = WebRequest.Builder(rawUrl)
             .cacheMode(WebRequest.CACHE_MODE_NO_STORE)
@@ -702,10 +823,15 @@ class MultiConnectionDownloader(
 
         val deferred = CompletableDeferred<WebResponse>()
         val completedResp = AtomicReference<WebResponse?>(null)
-        executor.fetch(reqBuilder.build(), flags)
-            .withHandler(mainHandler)
-            .accept(
+        val rawResultRef = AtomicReference<GeckoResult<WebResponse>?>(null)
+
+        withContext(Dispatchers.Main.immediate) {
+            val rawResult = executor.fetch(reqBuilder.build(), flags)
+            rawResultRef.set(rawResult)
+            ctrl.trackResult(rawResult)
+            rawResult.withHandler(mainHandler).accept(
                 { resp ->
+                    ctrl.untrackResult(rawResult)
                     if (resp != null) {
                         completedResp.set(resp)
                         if (!deferred.complete(resp)) {
@@ -716,13 +842,19 @@ class MultiConnectionDownloader(
                     }
                 },
                 { err ->
+                    ctrl.untrackResult(rawResult)
                     deferred.completeExceptionally(err ?: IOException("GeckoWebExecutor fetch failed"))
                 }
             )
+        }
 
         val webResponse = try {
             deferred.await()
         } catch (ce: CancellationException) {
+            rawResultRef.get()?.let { raw ->
+                ctrl.untrackResult(raw)
+                runCatching { raw.cancel() }
+            }
             runCatching { completedResp.get()?.body?.close() }
             throw ce
         }
@@ -909,16 +1041,20 @@ class MultiConnectionDownloader(
     }
 
     private fun persistAndEmit(record: DownloadRecord) {
-        repository.recordDownload(record)
-        _downloads.value = repository.downloads.value
+        synchronized(recordLock) {
+            repository.recordDownload(record)
+            _downloads.value = repository.downloads.value
+        }
     }
 
     private fun updateRecord(id: Long, transform: (DownloadRecord) -> DownloadRecord): DownloadRecord? {
-        val current = _downloads.value.firstOrNull { it.id == id } ?: return null
-        val updated = transform(current)
-        repository.updateDownload(updated)
-        _downloads.value = repository.downloads.value
-        return updated
+        synchronized(recordLock) {
+            val current = _downloads.value.firstOrNull { it.id == id } ?: return null
+            val updated = transform(current)
+            repository.updateDownload(updated)
+            _downloads.value = repository.downloads.value
+            return updated
+        }
     }
 
     private fun metaFileFor(id: Long): File = File(baseDir, "$id.meta.json")

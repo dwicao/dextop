@@ -1,5 +1,6 @@
 package com.dextop.browser
 
+import com.dextop.browser.data.DownloadChunk
 import com.dextop.browser.data.DownloadHelper
 import com.dextop.browser.data.DownloadRangePlanner
 import org.junit.Assert.assertEquals
@@ -82,5 +83,33 @@ class DownloadRangePlannerTest {
             DownloadHelper.extractContentDispositionFilename("""attachment; filename="release-v1.0.17.apk"""")
         )
         assertNull(DownloadHelper.extractContentDispositionFilename("inline"))
+    }
+
+    @Test
+    fun isValidResumeChunkSet_acceptsValidChunksAndRejectsCorruptMetadata() {
+        val total = 10_000_000L
+        val chunks = DownloadRangePlanner.computeChunks(totalBytes = total, supportsRange = true)
+        assertTrue(DownloadRangePlanner.isValidResumeChunkSet(chunks, total))
+
+        // Partially completed + completed chunk boundaries remain valid
+        chunks[0].currentByte = chunks[0].endByte + 1L
+        chunks[1].currentByte = chunks[1].startByte + 512L
+        assertTrue(DownloadRangePlanner.isValidResumeChunkSet(chunks, total))
+        assertFalse(DownloadRangePlanner.isValidResumeChunkSet(chunks, total + 1L))
+
+        // Negative offset or past-end currentByte must be rejected
+        assertFalse(
+            DownloadRangePlanner.isValidResumeChunkSet(
+                listOf(DownloadChunk(index = 0, startByte = -1L, endByte = 99L, currentByte = 0L)),
+                100L
+            )
+        )
+        assertFalse(
+            DownloadRangePlanner.isValidResumeChunkSet(
+                listOf(DownloadChunk(index = 0, startByte = 0L, endByte = 99L, currentByte = 105L)),
+                100L
+            )
+        )
+        assertFalse(DownloadRangePlanner.isValidResumeChunkSet(emptyList(), 100L))
     }
 }

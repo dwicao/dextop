@@ -33,6 +33,7 @@ class BrowserRepository(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val downloadsLock = Any()
 
     private val _bookmarks = MutableStateFlow(loadBookmarks())
     val bookmarks: StateFlow<List<BookmarkItem>> = _bookmarks.asStateFlow()
@@ -202,24 +203,30 @@ class BrowserRepository(context: Context) {
     }
 
     fun recordDownload(record: DownloadRecord) {
-        val filtered = _downloads.value.filterNot { it.id == record.id }
-        val updated = (listOf(record) + filtered).take(MAX_DOWNLOAD_ITEMS)
-        saveDownloads(updated)
+        synchronized(downloadsLock) {
+            val filtered = _downloads.value.filterNot { it.id == record.id }
+            val updated = (listOf(record) + filtered).take(MAX_DOWNLOAD_ITEMS)
+            saveDownloadsLocked(updated)
+        }
     }
 
     fun updateDownload(record: DownloadRecord) {
-        val current = _downloads.value.toMutableList()
-        val idx = current.indexOfFirst { it.id == record.id }
-        if (idx >= 0) {
-            current[idx] = record
-        } else {
-            current.add(0, record)
+        synchronized(downloadsLock) {
+            val current = _downloads.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == record.id }
+            if (idx >= 0) {
+                current[idx] = record
+            } else {
+                current.add(0, record)
+            }
+            saveDownloadsLocked(current.take(MAX_DOWNLOAD_ITEMS))
         }
-        saveDownloads(current.take(MAX_DOWNLOAD_ITEMS))
     }
 
     fun removeDownload(id: Long) {
-        saveDownloads(_downloads.value.filterNot { it.id == id })
+        synchronized(downloadsLock) {
+            saveDownloadsLocked(_downloads.value.filterNot { it.id == id })
+        }
     }
 
     fun saveOpenTabsSession(snapshot: SavedSessionSnapshot) {
@@ -274,7 +281,7 @@ class BrowserRepository(context: Context) {
         }.getOrNull()
     }
 
-    private fun saveDownloads(items: List<DownloadRecord>) {
+    private fun saveDownloadsLocked(items: List<DownloadRecord>) {
         val arr = JSONArray()
         items.forEach { item ->
             arr.put(JSONObject().apply {

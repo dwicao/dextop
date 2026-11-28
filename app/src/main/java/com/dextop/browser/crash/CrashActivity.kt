@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.dextop.browser.BuildConfig
 import com.dextop.browser.databinding.ActivityCrashBinding
 import com.dextop.browser.ui.BrowserActivity
 
@@ -30,7 +31,7 @@ class CrashActivity : AppCompatActivity() {
 
         val report = intent.getStringExtra(EXTRA_REPORT)
             ?: CrashLogger.readLastCrashReport(this)
-            ?: "No crash report details available."
+            ?: "No crash report details recorded for Dextop v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})."
         val savedPath = intent.getStringExtra(EXTRA_SAVED_PATH) ?: "Download/Dextop"
 
         val summaryLine = report.lineSequence()

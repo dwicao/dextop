@@ -65,7 +65,7 @@ data class DownloadChunk(
     val index: Int,
     val startByte: Long,
     val endByte: Long,
-    var currentByte: Long = startByte
+    @Volatile var currentByte: Long = startByte
 ) {
     val isComplete: Boolean get() = endByte >= 0L && currentByte > endByte
     val bytesCompleted: Long get() = (currentByte - startByte).coerceAtLeast(0L)

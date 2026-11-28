@@ -37,6 +37,20 @@ object DownloadRangePlanner {
         }
     }
 
+    fun isValidResumeChunkSet(chunks: List<DownloadChunk>, totalBytes: Long): Boolean {
+        if (chunks.isEmpty() || totalBytes <= 0L) return false
+        var expectedOffset = 0L
+        for (i in chunks.indices) {
+            val c = chunks[i]
+            if (c.index != i) return false
+            if (c.startByte != expectedOffset) return false
+            if (c.endByte < c.startByte) return false
+            if (c.currentByte < c.startByte || c.currentByte > c.endByte + 1L) return false
+            expectedOffset = c.endByte + 1L
+        }
+        return expectedOffset == totalBytes
+    }
+
     fun sumDownloadedBytes(chunks: List<DownloadChunk>): Long {
         return chunks.sumOf { it.bytesCompleted }
     }
