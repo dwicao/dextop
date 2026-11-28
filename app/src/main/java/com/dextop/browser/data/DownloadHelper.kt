@@ -44,15 +44,7 @@ object DownloadHelper {
         val supportsRange = isHttp && acceptRanges.equals("bytes", ignoreCase = true) && contentLength > 0L
         val etag = headerIgnoreCase(response.headers, "etag").orEmpty()
 
-        val headers = buildMap {
-            val cleanReferer = refererUrl?.trim()?.takeIf {
-                it.startsWith("http://", ignoreCase = true) ||
-                    it.startsWith("https://", ignoreCase = true)
-            }
-            if (cleanReferer != null) {
-                put("Referer", cleanReferer)
-            }
-        }
+        val headers = buildOriginRefererHeaders(refererUrl, uriString)
 
         val app = context.applicationContext as? DextopApp ?: run {
             runCatching { response.body?.close() }
@@ -95,15 +87,7 @@ object DownloadHelper {
         }
         val guessed = filename?.takeIf { it.isNotBlank() }
             ?: resolveFileName(url, null, mimeType)
-        val headers = buildMap {
-            val cleanReferer = refererUrl?.trim()?.takeIf {
-                it.startsWith("http://", ignoreCase = true) ||
-                    it.startsWith("https://", ignoreCase = true)
-            }
-            if (cleanReferer != null) {
-                put("Referer", cleanReferer)
-            }
-        }
+        val headers = buildOriginRefererHeaders(refererUrl, uriString)
         val app = context.applicationContext as? DextopApp ?: return null
         return app.downloader.enqueue(
             url = url,
@@ -147,6 +131,27 @@ object DownloadHelper {
         if (!fromHeader.isNullOrBlank()) return fromHeader
         return URLUtil.guessFileName(url, contentDisposition, mimeType)
             .ifBlank { "download.bin" }
+    }
+
+    private fun buildOriginRefererHeaders(refererUrl: String?, targetUrl: String): Map<String, String> {
+        val clean = refererUrl?.trim()?.takeIf {
+            it.startsWith("http://", ignoreCase = true) ||
+                it.startsWith("https://", ignoreCase = true)
+        } ?: return emptyMap()
+        return runCatching {
+            val refUri = java.net.URI(clean)
+            val tgtUri = java.net.URI(targetUrl)
+            // Trim cross-origin Referer to origin (scheme://host[:port]/) to avoid leaking paths/queries.
+            val sameOrigin = refUri.scheme.equals(tgtUri.scheme, ignoreCase = true) &&
+                refUri.host.equals(tgtUri.host, ignoreCase = true) &&
+                refUri.port == tgtUri.port
+            if (sameOrigin) {
+                mapOf("Referer" to clean)
+            } else {
+                val portPart = if (refUri.port > 0) ":${refUri.port}" else ""
+                mapOf("Referer" to "${refUri.scheme}://${refUri.host}$portPart/")
+            }
+        }.getOrDefault(emptyMap())
     }
 
     private fun headerIgnoreCase(headers: Map<String, String>, target: String): String? =

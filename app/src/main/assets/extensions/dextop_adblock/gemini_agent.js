@@ -378,7 +378,7 @@
     host.id = "dextop-gemini-agent-host";
     host.style.cssText =
       "position:fixed;bottom:84px;right:16px;z-index:2147483646;font-family:system-ui,-apple-system,sans-serif;";
-    shadowRoot = host.attachShadow({ mode: "open" });
+    shadowRoot = host.attachShadow({ mode: "closed" });
     (document.body || document.documentElement).appendChild(host);
     return shadowRoot;
   }

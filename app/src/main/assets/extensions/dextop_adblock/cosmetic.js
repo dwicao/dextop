@@ -137,20 +137,18 @@
   function applyYoutubeShortsProceduralFilters() {
     if (!shortsBlockerActive || !isYoutubePageHost()) return;
     try {
-      const isMobileYt = /(^|\.)m\.youtube\.com$/i.test(window.location.hostname || "");
       const shelfCandidates = document.querySelectorAll(
-        ".ytGridShelfViewModelHost, .ytd-rich-shelf-renderer, .ytChipShapeHost, ytd-rich-section-renderer, ytm-rich-section-renderer, .rich-section-content"
+        ".ytGridShelfViewModelHost, .ytd-rich-shelf-renderer, ytd-rich-section-renderer, ytm-rich-section-renderer, .rich-section-content"
       );
       for (const el of shelfCandidates) {
         if (!el || el.dataset.dextopShortsHidden === "1") continue;
-        if (el.matches(".rich-section-content") && isMobileYt) {
-          if (el.querySelector('a[href^="/shorts/"]') || /\bShorts\b/i.test((el.textContent || "").slice(0, 120))) {
-            el.style.setProperty("display", "none", "important");
-            el.dataset.dextopShortsHidden = "1";
-          }
+        if (el.querySelector('a[href^="/shorts/"]')) {
+          el.style.setProperty("display", "none", "important");
+          el.dataset.dextopShortsHidden = "1";
           continue;
         }
-        if (el.querySelector('a[href^="/shorts/"]') || /\bShorts\b/i.test((el.textContent || "").trim())) {
+        const headerEl = el.querySelector("#title-text, #title, .shelf-title, h2");
+        if (headerEl && /^\s*Shorts\s*$/i.test(headerEl.textContent || "")) {
           el.style.setProperty("display", "none", "important");
           el.dataset.dextopShortsHidden = "1";
         }
@@ -364,6 +362,7 @@
   }
 
   function scheduleFaviconReport() {
+    if (window !== window.top) return;
     clearTimeout(faviconTimer);
     faviconTimer = setTimeout(() => {
       try {
@@ -379,25 +378,31 @@
     }, 180);
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", scheduleFaviconReport, { once: true });
-  } else {
-    scheduleFaviconReport();
-  }
-  window.addEventListener("load", scheduleFaviconReport, { once: true });
-  window.addEventListener("yt-navigate-finish", scheduleFaviconReport);
-  try {
-    const iconObserver = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        if (m.target && m.target.nodeName === "HEAD") {
-          scheduleFaviconReport();
-          break;
-        }
-      }
-    });
-    const root = document.documentElement;
-    if (root) {
-      iconObserver.observe(root, { childList: true, subtree: true });
+  if (window === window.top) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", scheduleFaviconReport, { once: true });
+    } else {
+      scheduleFaviconReport();
     }
-  } catch (e) {}
+    window.addEventListener("load", scheduleFaviconReport, { once: true });
+    window.addEventListener("yt-navigate-finish", scheduleFaviconReport);
+    try {
+      const attachHeadObserver = () => {
+        if (!document.head) return false;
+        const iconObserver = new MutationObserver(() => {
+          scheduleFaviconReport();
+        });
+        iconObserver.observe(document.head, { childList: true });
+        return true;
+      };
+      if (!attachHeadObserver() && document.documentElement) {
+        const waitHead = new MutationObserver(() => {
+          if (attachHeadObserver()) {
+            waitHead.disconnect();
+          }
+        });
+        waitHead.observe(document.documentElement, { childList: true });
+      }
+    } catch (e) {}
+  }
 })();

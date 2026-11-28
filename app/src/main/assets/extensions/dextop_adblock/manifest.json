@@ -52,7 +52,7 @@
     },
     {
       "matches": [
-        "*://gemini.google.com/*"
+        "https://gemini.google.com/*"
       ],
       "js": ["gemini_agent.js"],
       "run_at": "document_idle"

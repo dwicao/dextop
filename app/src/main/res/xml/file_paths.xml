@@ -1,12 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-files-path
-        name="ext_files"
-        path="." />
+        name="downloads_packages"
+        path="Download/dextop_dl/packages/" />
     <files-path
-        name="internal_files"
-        path="." />
-    <cache-path
-        name="cache"
-        path="." />
+        name="internal_updates"
+        path="updates/" />
 </paths>

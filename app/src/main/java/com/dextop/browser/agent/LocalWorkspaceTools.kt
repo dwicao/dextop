@@ -23,7 +23,8 @@ class LocalWorkspaceTools(
             Regex(""">:\s*/dev/"""),
             Regex(""":\(\)\s*\{\s*:\|:\s*&\s*\}\s*;"""),
             Regex("""chmod\s+-R\s+777\s+/(\s|$)"""),
-            Regex("""\bwipefs\b""")
+            Regex("""\bwipefs\b"""),
+            Regex("""/data/(data|user/\d+)/com\.dextop\.browser\b""")
         )
 
         private fun isLikelyBinary(file: File): Boolean {
@@ -153,6 +154,9 @@ class LocalWorkspaceTools(
         val file = resolveSafePath(rootDir, rawPath)
         if (!file.exists() || !file.isFile) return McpCallResponse(false, "File not found: ${file.path}")
         if (file.length() > 2 * 1024 * 1024) {
+            return McpCallResponse(false, "File too large (${file.length()} bytes); edit aborted.")
+        }
+        if (file.length() > 2 * 1024 * 1024) {
             return McpCallResponse(false, "File too large (${file.length()} bytes); inspect specific range or command.")
         }
         if (isLikelyBinary(file)) {
@@ -186,6 +190,9 @@ class LocalWorkspaceTools(
         }
         val file = resolveSafePath(rootDir, rawPath)
         if (!file.exists() || !file.isFile) return McpCallResponse(false, "File not found: ${file.path}")
+        if (file.length() > 2 * 1024 * 1024) {
+            return McpCallResponse(false, "File too large (${file.length()} bytes); edit aborted.")
+        }
 
         val original = file.readText()
         val firstIdx = original.indexOf(oldText)

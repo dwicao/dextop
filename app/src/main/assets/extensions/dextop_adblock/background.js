@@ -94,12 +94,15 @@ function persistCachedPrivacyState() {
   } catch (e) {}
 }
 
+let receivedNativeConfig = false;
+
 (function hydrateCachedPrivacyState() {
   try {
     if (browser.storage && browser.storage.local) {
       browser.storage.local
         .get("dextop_privacy_cfg")
         .then((res) => {
+          if (receivedNativeConfig) return;
           const cached = res && res.dextop_privacy_cfg;
           if (!cached || typeof cached !== "object") return;
           Object.assign(state, cached);
@@ -261,7 +264,8 @@ function attachYoutubeJsonFilter(details) {
           notifyBlockedHost(
             tabOriginHosts.get(details.tabId) || extractHost(details.url),
             "youtube-ad-payload",
-            "json-prune"
+            "json-prune",
+            isDetailsPrivate(details, null)
           );
           filter.write(encoder.encode(JSON.stringify(parsed)));
         } else {
@@ -287,10 +291,19 @@ function attachYoutubeJsonFilter(details) {
 }
 
 function shouldBlockRequest(details) {
-  if (!state.enabled) return false;
-
   const url = details.url || "";
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    if (details.type === "main_frame" && details.tabId >= 0) {
+      tabOriginHosts.delete(details.tabId);
+    }
+    return false;
+  }
+
+  if (!state.enabled) {
+    if (details.type === "main_frame" && details.tabId >= 0) {
+      const host = extractHost(url);
+      if (host) tabOriginHosts.set(details.tabId, host);
+    }
     return false;
   }
 
@@ -298,11 +311,11 @@ function shouldBlockRequest(details) {
   if (!reqHost) return false;
 
   if (details.type === "main_frame") {
-    if (details.tabId >= 0) {
-      tabOriginHosts.set(details.tabId, reqHost);
-    }
     if (!isPageAllowlisted(reqHost) && matchesDomainSet(reqHost, DEXTOP_POPUNDER_DOMAINS)) {
       return true;
+    }
+    if (details.tabId >= 0) {
+      tabOriginHosts.set(details.tabId, reqHost);
     }
     return false;
   }
@@ -419,6 +432,7 @@ function connectNativeBridge() {
         if (typeof msg.engineFirefoxVersion === "string" && msg.engineFirefoxVersion) {
           state.engineFirefoxVersion = msg.engineFirefoxVersion;
         }
+        receivedNativeConfig = true;
         persistCachedPrivacyState();
         syncDynamicPrivacyScript();
         if (Array.isArray(msg.sponsorBlockCategories) && msg.sponsorBlockCategories.length > 0) {
@@ -467,13 +481,21 @@ function connectNativeBridge() {
 async function runMcpExec(targetUrl, code) {
   try {
     const tabs = await browser.tabs.query({});
-    const target =
-      (targetUrl && tabs.find((t) => t.url === targetUrl && t.active)) ||
-      (targetUrl && tabs.find((t) => t.url === targetUrl)) ||
-      tabs.find((t) => t.active) ||
-      tabs[0];
+    const nonPrivateTabs = tabs.filter((t) => !t.incognito);
+    let target = null;
+    if (targetUrl) {
+      target =
+        nonPrivateTabs.find((t) => t.url === targetUrl && t.active) ||
+        nonPrivateTabs.find((t) => t.url === targetUrl) ||
+        null;
+      if (!target) {
+        return { ok: false, error: "Matching non-private target tab not found" };
+      }
+    } else {
+      target = nonPrivateTabs.find((t) => t.active) || nonPrivateTabs[0] || null;
+    }
     if (!target || typeof target.id !== "number") {
-      return { ok: false, error: "No active browser tab available" };
+      return { ok: false, error: "No active non-private browser tab available" };
     }
     const results = await browser.tabs.executeScript(target.id, {
       code,
@@ -493,11 +515,21 @@ async function runMcpExec(targetUrl, code) {
   }
 }
 
-function notifyBlockedHost(pageHost, blockedHost, resourceType) {
-  if (!nativePort) return;
+const privateTabIds = new Set();
+
+function isDetailsPrivate(details, sender) {
+  if (sender && sender.tab && sender.tab.incognito) return true;
+  if (details && details.incognito) return true;
+  const tid = details ? details.tabId : -1;
+  return typeof tid === "number" && tid >= 0 && privateTabIds.has(tid);
+}
+
+function notifyBlockedHost(pageHost, blockedHost, resourceType, isPrivate = false) {
+  if (isPrivate || !nativePort) return;
   try {
     nativePort.postMessage({
       type: "blocked",
+      isPrivate: false,
       pageHost: pageHost || "",
       blockedHost: blockedHost || "tracker",
       resourceType: resourceType || "other"
@@ -508,39 +540,56 @@ function notifyBlockedHost(pageHost, blockedHost, resourceType) {
 }
 
 function notifyBlocked(details, reqHost) {
+  if (isDetailsPrivate(details, null)) return;
   const pageHost =
     (details.tabId >= 0 ? tabOriginHosts.get(details.tabId) : "") ||
     extractHost(details.originUrl || details.documentUrl || "");
-  notifyBlockedHost(pageHost, reqHost, details.type);
+  notifyBlockedHost(pageHost, reqHost, details.type, false);
 }
 
-function notifyFaviconDiscovered(pageUrl, iconUrl) {
-  if (!nativePort || !pageUrl || !iconUrl) return;
+function notifyFaviconDiscovered(pageUrl, iconUrl, isPrivate = false) {
+  if (isPrivate || !nativePort || !pageUrl || !iconUrl) return;
   try {
     nativePort.postMessage({
       type: "favicon",
+      isPrivate: false,
       pageUrl,
       iconUrl
     });
   } catch (e) {}
 }
 
+browser.tabs.onCreated.addListener((tab) => {
+  if (tab && typeof tab.id === "number" && tab.incognito) {
+    privateTabIds.add(tab.id);
+  }
+});
+
 browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (tab && tab.incognito) {
+    privateTabIds.add(tabId);
+  } else if (tab && tab.incognito === false) {
+    privateTabIds.delete(tabId);
+  }
   const url = changeInfo.url || (tab && tab.url) || "";
   if (url) {
     const host = extractHost(url);
     if (host) {
       tabOriginHosts.set(tabId, host);
+    } else {
+      tabOriginHosts.delete(tabId);
     }
   }
-  const fav = changeInfo.favIconUrl || (tab && tab.favIconUrl) || "";
+  if (tab && tab.incognito) return;
+  const fav = changeInfo.favIconUrl || "";
   if (fav && url) {
-    notifyFaviconDiscovered(url, fav);
+    notifyFaviconDiscovered(url, fav, false);
   }
 });
 
 browser.tabs.onRemoved.addListener((tabId) => {
   tabOriginHosts.delete(tabId);
+  privateTabIds.delete(tabId);
 });
 
 browser.webRequest.onBeforeRequest.addListener(
@@ -606,9 +655,9 @@ async function sha256Prefix4(input) {
   return hex.slice(0, 4);
 }
 
-async function fetchSponsorBlockSegments(videoId) {
+async function fetchSponsorBlockSegments(videoId, isPrivate = false) {
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return [];
-  if (sponsorBlockCache.has(videoId)) {
+  if (!isPrivate && sponsorBlockCache.has(videoId)) {
     return sponsorBlockCache.get(videoId);
   }
   const controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -642,11 +691,13 @@ async function fetchSponsorBlockSegments(videoId) {
         }
       }
     }
-    if (sponsorBlockCache.size >= MAX_SB_CACHE) {
-      const oldestKey = sponsorBlockCache.keys().next().value;
-      if (oldestKey !== undefined) sponsorBlockCache.delete(oldestKey);
+    if (!isPrivate) {
+      if (sponsorBlockCache.size >= MAX_SB_CACHE) {
+        const oldestKey = sponsorBlockCache.keys().next().value;
+        if (oldestKey !== undefined) sponsorBlockCache.delete(oldestKey);
+      }
+      sponsorBlockCache.set(videoId, matched);
     }
-    sponsorBlockCache.set(videoId, matched);
     return matched;
   } catch (e) {
     return [];
@@ -776,11 +827,14 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   if (message.type === "fingerprintingBlocked") {
+    const isPriv = Boolean(sender && sender.tab && sender.tab.incognito);
+    if (isPriv) return Promise.resolve({ ok: true });
     const host = extractHost(sender.url || "") || message.pageHost || "global";
     if (nativePort) {
       try {
         nativePort.postMessage({
           type: "fingerprintingBlocked",
+          isPrivate: false,
           pageHost: host,
           vector: message.vector || "fp-shield"
         });
@@ -790,12 +844,13 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   if (message.type === "fetchSponsorBlock") {
+    const isPriv = Boolean(sender && sender.tab && sender.tab.incognito);
     const host = (message.host || extractHost(sender.url || "")).toLowerCase();
-    const allowed = state.enabled && state.sponsorBlockEnabled && !isPageAllowlisted(host);
+    const allowed = !isPriv && state.enabled && state.sponsorBlockEnabled && !isPageAllowlisted(host);
     if (!allowed) {
       return Promise.resolve({ enabled: false, videoId: message.videoId || "", segments: [] });
     }
-    return fetchSponsorBlockSegments(message.videoId).then((segments) => ({
+    return fetchSponsorBlockSegments(message.videoId, false).then((segments) => ({
       enabled: true,
       videoId: message.videoId || "",
       segments
@@ -803,23 +858,28 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   if (message.type === "scriptletBlocked") {
-    const host = extractHost(sender.url || "") || message.pageHost || "youtube.com";
-    notifyBlockedHost(host, message.blockedHost || "youtube-ad-scriptlet", "scriptlet");
+    const isPriv = Boolean(sender && sender.tab && sender.tab.incognito);
+    if (!isPriv) {
+      const host = extractHost(sender.url || "") || message.pageHost || "youtube.com";
+      notifyBlockedHost(host, message.blockedHost || "youtube-ad-scriptlet", "scriptlet", false);
+    }
     return Promise.resolve({ ok: true });
   }
 
   if (message.type === "reportFavicon") {
+    const isPriv = Boolean(sender && sender.tab && sender.tab.incognito);
+    if (isPriv) return Promise.resolve({ ok: true });
     const pageUrl = message.pageUrl || (sender && sender.url) || "";
     const iconUrl = message.iconUrl || "";
     if (pageUrl && iconUrl) {
-      notifyFaviconDiscovered(pageUrl, iconUrl);
+      notifyFaviconDiscovered(pageUrl, iconUrl, false);
     }
     return Promise.resolve({ ok: true });
   }
 
   if (message.type === "openInNewTab") {
     const url = message.url || "";
-    if (url && nativePort) {
+    if (url && /^https?:\/\//i.test(url) && nativePort) {
       try {
         nativePort.postMessage({
           type: "openInNewTab",
@@ -832,6 +892,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
   }
 
   if (message.type === "geminiMcpAction") {
+    const senderUrl = String((sender && sender.url) || "");
+    if (!/^https:\/\/gemini\.google\.com(\/|$)/i.test(senderUrl)) {
+      return Promise.resolve({ ok: false, output: "Unauthorized Gemini bridge sender origin" });
+    }
     if (!nativePort) {
       return Promise.resolve({ ok: false, output: "Native bridge not connected" });
     }

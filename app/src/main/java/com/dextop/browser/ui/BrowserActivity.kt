@@ -2,7 +2,9 @@ package com.dextop.browser.ui
 
 import android.app.role.RoleManager
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.os.PersistableBundle
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -129,6 +131,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var isSyncingOmniboxText = false
     private var omniboxSuggestionsPopup: PopupWindow? = null
     private var omniboxSuggestionsAdapter: OmniboxSuggestionAdapter? = null
+    private var isPrimaryTaskWindow = true
+    private var attachedFaviconListener: ((String, String) -> Unit)? = null
+    private var attachedOpenTabListener: ((String, Boolean) -> Unit)? = null
 
     private val requestBrowserRoleLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -168,23 +173,30 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         setupWindowInsets()
 
         app = application as DextopApp
+        isPrimaryTaskWindow = !intent.getBooleanExtra(EXTRA_SKIP_SESSION_RESTORE, false)
         app.extensionManager.setUiHost(this)
         app.mcpBridge.attachHost(this)
-        app.adblockManager.setFaviconListener { pageUrl, iconUrl ->
-            runOnUiThread { tabManager.onFaviconDiscovered(pageUrl, iconUrl) }
-        }
-        app.adblockManager.setOpenTabListener { url, select ->
+        attachedFaviconListener = { pageUrl, iconUrl ->
             runOnUiThread {
-                val active = tabManager.activeTab()
-                tabManager.openNewTab(
-                    initialUrl = url,
-                    isPrivate = active?.isPrivate ?: false,
-                    desktopMode = active?.isDesktopMode ?: dexState.effectiveDesktopUserAgent,
-                    select = select,
-                    openAdjacent = true
-                )
+                if (!isDestroyed) tabManager.onFaviconDiscovered(pageUrl, iconUrl)
             }
         }
+        attachedOpenTabListener = { url, select ->
+            runOnUiThread {
+                if (!isDestroyed) {
+                    val active = tabManager.activeTab()
+                    tabManager.openNewTab(
+                        initialUrl = url,
+                        isPrivate = active?.isPrivate ?: false,
+                        desktopMode = active?.isDesktopMode ?: dexState.effectiveDesktopUserAgent,
+                        select = select,
+                        openAdjacent = true
+                    )
+                }
+            }
+        }
+        app.adblockManager.setFaviconListener(attachedFaviconListener)
+        app.adblockManager.setOpenTabListener(attachedOpenTabListener)
         promptHelper = GeckoPromptHelper(this)
         dexState = DexEnvironment.inspect(
             context = this,
@@ -198,7 +210,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             adblockManager = app.adblockManager,
             repository = app.repository,
             callbacks = this
-        )
+        ).apply {
+            persistSessionEnabled = isPrimaryTaskWindow
+        }
 
         setupRecyclerViews()
         setupToolbarControls()
@@ -207,7 +221,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         observeState()
 
         val intentUrl = extractUrlFromIntent(intent)
-        val skipRestore = intent.getBooleanExtra(EXTRA_SKIP_SESSION_RESTORE, false)
+        val skipRestore = !isPrimaryTaskWindow
         val restored = if (!skipRestore) tabManager.restoreSavedTabs() else false
         if (!restored) {
             tabManager.openNewTab(
@@ -393,23 +407,32 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).roundToInt()
 
+    override fun onResume() {
+        super.onResume()
+        app.extensionManager.setUiHost(this)
+        app.mcpBridge.attachHost(this)
+        attachedFaviconListener?.let { app.adblockManager.setFaviconListener(it) }
+        attachedOpenTabListener?.let { app.adblockManager.setOpenTabListener(it) }
+    }
+
     override fun onPause() {
         tabManager.persistOpenTabsNow()
         super.onPause()
     }
 
     override fun onStop() {
-        tabManager.persistOpenTabsNow()
         super.onStop()
     }
 
     override fun onDestroy() {
         dismissOmniboxSuggestions()
+        runCatching { activeExtensionPopupDialog?.dismiss() }
+        activeExtensionPopupDialog = null
         tabManager.persistOpenTabsNow()
-        app.mcpBridge.attachHost(null)
-        app.extensionManager.setUiHost(null)
-        app.adblockManager.setFaviconListener(null)
-        app.adblockManager.setOpenTabListener(null)
+        app.mcpBridge.detachHost(this)
+        app.extensionManager.detachUiHost(this)
+        attachedFaviconListener?.let { app.adblockManager.removeFaviconListener(it) }
+        attachedOpenTabListener?.let { app.adblockManager.removeOpenTabListener(it) }
         binding.geckoView.releaseSession()
         tabManager.closeAllSessions()
         super.onDestroy()
@@ -417,7 +440,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun extractUrlFromIntent(intent: Intent?): String? {
         if (intent?.action == Intent.ACTION_VIEW) {
-            return intent.dataString?.takeIf { it.isNotBlank() }
+            val raw = intent.dataString?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("https://", ignoreCase = true)
+            ) {
+                return raw
+            }
         }
         return null
     }
@@ -661,15 +689,18 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
+                    app.repository.bookmarks.collect { bookmarks ->
+                        bookmarksBarAdapter.submitList(bookmarks)
+                    }
+                }
+                launch {
                     combine(
                         tabManager.tabs,
                         tabManager.activeTabId,
-                        app.adblockManager.status,
-                        app.repository.bookmarks
-                    ) { tabs, activeId, adStatus, bookmarks ->
-                        Triple(tabs, activeId, Pair(adStatus, bookmarks))
-                    }.collect { (tabs, activeId, extra) ->
-                        val (adStatus, bookmarks) = extra
+                        app.adblockManager.status
+                    ) { tabs, activeId, adStatus ->
+                        Triple(tabs, activeId, adStatus)
+                    }.collect { (tabs, activeId, adStatus) ->
                         tabStripAdapter.submitList(TabStripAdapter.fromTabs(tabs, activeId)) {
                             binding.tabStripRecycler.post {
                                 updateCaptionExclusionRects()
@@ -683,7 +714,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                                 }
                             }
                         }
-                        bookmarksBarAdapter.submitList(bookmarks)
                         applyDexChromeLayout()
 
                         val activeTab = tabs.firstOrNull { it.id == activeId }
@@ -1937,6 +1967,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             mimeType = "application/vnd.android.package-archive"
         ) { completed ->
             lifecycleScope.launch {
+                if (isFinishing || isDestroyed) return@launch
                 val apkFile = File(completed.savedPathOrUri)
                 if (!apkFile.exists()) {
                     Toast.makeText(
@@ -2538,6 +2569,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dataCollectionPermissions: Array<out String>,
         result: GeckoResult<WebExtension.PermissionPromptResponse>
     ) {
+        if (isFinishing || isDestroyed) {
+            result.complete(WebExtension.PermissionPromptResponse(false, false, false))
+            return
+        }
         val meta = extension.metaData
         val title = meta?.name?.takeIf { it.isNotBlank() } ?: extension.id
         val container = LinearLayout(this).apply {
@@ -2596,6 +2631,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         origins: Array<out String>,
         result: GeckoResult<AllowOrDeny>
     ) {
+        if (isFinishing || isDestroyed) {
+            result.complete(AllowOrDeny.DENY)
+            return
+        }
         val name = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: extension.id
         val combined = (permissions.toList() + origins.toList()).distinct().take(10)
         val body = buildString {
@@ -2920,12 +2959,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             if (!s.requireAuth || s.authToken.isBlank()) {
                 Toast.makeText(this, "Bearer auth is disabled", Toast.LENGTH_SHORT).show()
             } else {
-                copyToClipboard("MCP Auth Header", "Bearer ${s.authToken}")
+                copyToClipboard("MCP Auth Header", "Bearer ${s.authToken}", isSensitive = true)
             }
         }
         mcpBinding.btnMcpCopyJson.setOnClickListener {
             val snippet = DextopMcpServer.buildAntigravityConfigSnippet(app.mcpServer.state.value)
-            copyToClipboard("mcp_config.json", snippet)
+            copyToClipboard("mcp_config.json", snippet, isSensitive = true)
         }
         mcpBinding.btnMcpRegenToken.setOnClickListener {
             app.mcpServer.regenerateToken()
@@ -3071,13 +3110,17 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     select = true
                 )
             }
-            actions += "Open link in new DeX window" to {
-                val intent = Intent(this, BrowserActivity::class.java).apply {
-                    action = Intent.ACTION_VIEW
-                    data = Uri.parse(linkUri)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            if (linkUri.startsWith("http://", ignoreCase = true) ||
+                linkUri.startsWith("https://", ignoreCase = true)
+            ) {
+                actions += "Open link in new DeX window" to {
+                    val intent = Intent(this, BrowserActivity::class.java).apply {
+                        action = Intent.ACTION_VIEW
+                        data = Uri.parse(linkUri)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                    }
+                    startActivity(intent)
                 }
-                startActivity(intent)
             }
             actions += "Copy link address" to { copyToClipboard("Link", linkUri) }
             actions += "Download link" to {
@@ -3125,9 +3168,16 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .show()
     }
 
-    private fun copyToClipboard(label: String, text: String) {
+    private fun copyToClipboard(label: String, text: String, isSensitive: Boolean = false) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        val clip = ClipData.newPlainText(label, text).apply {
+            if (isSensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+        }
+        cm.setPrimaryClip(clip)
         Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
     }
 
@@ -3138,10 +3188,45 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     override fun onExternalUriNavigation(uri: String): Boolean {
+        val lower = uri.trim().lowercase()
+        if (lower.startsWith("file:") ||
+            lower.startsWith("content:") ||
+            lower.startsWith("javascript:") ||
+            lower.startsWith("data:")
+        ) {
+            return false
+        }
         return runCatching {
-            val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
-            intent.addCategory(Intent.CATEGORY_BROWSABLE)
-            startActivity(intent)
+            val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).apply {
+                component = null
+                selector = null
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                removeFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                )
+            }
+            val dataScheme = intent.data?.scheme?.lowercase().orEmpty()
+            if (dataScheme == "file" || dataScheme == "content" ||
+                dataScheme == "javascript" || dataScheme == "data"
+            ) {
+                return@runCatching false
+            }
+            if (intent.`package` == packageName) {
+                intent.`package` = null
+            }
+            if (isFinishing || isDestroyed) return@runCatching false
+            val targetLabel = intent.`package` ?: intent.scheme ?: "external app"
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Open in External App?")
+                .setMessage("Allow opening $targetLabel link outside Dextop?")
+                .setPositiveButton("Open") { _, _ ->
+                    runCatching { startActivity(intent) }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
             true
         }.getOrDefault(false)
     }

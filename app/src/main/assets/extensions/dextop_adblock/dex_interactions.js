@@ -33,15 +33,21 @@
     return href;
   }
 
+  function isEditableTarget(ev) {
+    const t = ev && ev.target;
+    if (!t || t.nodeType !== 1) return false;
+    if (t.isContentEditable) return true;
+    const tag = t.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+
   function openLinkInNewTab(ev) {
+    if (ev.defaultPrevented || isEditableTarget(ev)) return false;
     const link = findLinkFromEvent(ev);
     const url = extractHttpUrl(link);
     if (!url) return false;
     ev.preventDefault();
     ev.stopPropagation();
-    if (typeof ev.stopImmediatePropagation === "function") {
-      ev.stopImmediatePropagation();
-    }
     try {
       browser.runtime
         .sendMessage({
@@ -58,16 +64,16 @@
   document.addEventListener(
     "mousedown",
     (ev) => {
-      if (ev.button !== 1) return;
+      if (ev.button !== 1 || isEditableTarget(ev)) return;
       const link = findLinkFromEvent(ev);
       if (extractHttpUrl(link)) {
         ev.preventDefault();
       }
     },
-    true
+    false
   );
 
-  // Mouse wheel click (middle button)
+  // Mouse wheel click (middle button) in bubble phase so web apps can handle clicks first
   document.addEventListener(
     "auxclick",
     (ev) => {
@@ -75,7 +81,7 @@
         openLinkInNewTab(ev);
       }
     },
-    true
+    false
   );
 
   // Ctrl + Left Click (or Meta + Left Click)
@@ -86,6 +92,6 @@
         openLinkInNewTab(ev);
       }
     },
-    true
+    false
   );
 })();

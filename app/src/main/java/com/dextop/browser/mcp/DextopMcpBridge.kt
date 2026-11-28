@@ -211,6 +211,9 @@ class DextopMcpBridge(private val app: DextopApp) {
                 if (script.isBlank()) return DextopMcpServer.ToolExecutionResult.text("Missing script", true)
                 val target = resolveTab(host.browserTabManager(), args.optString("tabId", ""))
                     ?: return DextopMcpServer.ToolExecutionResult.text("No active tab", true)
+                if (target.isPrivate) {
+                    return DextopMcpServer.ToolExecutionResult.text("Blocked JS evaluation on private tab", true)
+                }
                 val wrapped = """
                     (function () {
                       try {
@@ -238,6 +241,9 @@ class DextopMcpBridge(private val app: DextopApp) {
                 if (host == null) return noUiError()
                 val target = resolveTab(host.browserTabManager(), args.optString("tabId", ""))
                     ?: return DextopMcpServer.ToolExecutionResult.text("No active tab", true)
+                if (target.isPrivate) {
+                    return DextopMcpServer.ToolExecutionResult.text("Blocked snapshot on private tab", true)
+                }
                 val maxChars = args.optInt("maxChars", 12_000).coerceIn(500, 40_000)
                 val js = """
                     (function () {

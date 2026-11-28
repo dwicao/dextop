@@ -483,9 +483,10 @@ object FingerprintProfileEngine {
             prefs += GeckoPrefSpec("privacy.spoof_english", null)
         }
 
-        // 09. Headers & Tracking Hygiene
+        // 09. Headers, HTTPS-Only Private Browsing & Tracking Hygiene
         prefs += GeckoPrefSpec("browser.send_pings", GeckoPrefValue.Bool(false))
         prefs += GeckoPrefSpec("network.http.referer.XOriginTrimmingPolicy", GeckoPrefValue.IntVal(2))
+        prefs += GeckoPrefSpec("dom.security.https_only_mode_pbm", GeckoPrefValue.Bool(true))
 
         return prefs
     }

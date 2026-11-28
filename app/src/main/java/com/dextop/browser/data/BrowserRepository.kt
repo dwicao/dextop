@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.Executors
 
 /**
  * Lightweight local persistence for bookmarks, browsing history, downloads, and DeX preferences.
@@ -34,6 +35,7 @@ class BrowserRepository(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val downloadsLock = Any()
+    private val persistExecutor = Executors.newSingleThreadExecutor()
 
     private val _bookmarks = MutableStateFlow(loadBookmarks())
     val bookmarks: StateFlow<List<BookmarkItem>> = _bookmarks.asStateFlow()
@@ -123,17 +125,19 @@ class BrowserRepository(context: Context) {
     }
 
     private fun saveBookmarks(items: List<BookmarkItem>) {
-        val arr = JSONArray()
-        items.forEach { item ->
-            arr.put(JSONObject().apply {
-                put("id", item.id)
-                put("title", item.title)
-                put("url", item.url)
-                put("createdAt", item.createdAt)
-            })
-        }
-        prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply()
         _bookmarks.value = items
+        persistExecutor.execute {
+            val arr = JSONArray()
+            items.forEach { item ->
+                arr.put(JSONObject().apply {
+                    put("id", item.id)
+                    put("title", item.title)
+                    put("url", item.url)
+                    put("createdAt", item.createdAt)
+                })
+            }
+            prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply()
+        }
     }
 
     private fun loadBookmarks(): List<BookmarkItem> {
@@ -171,16 +175,18 @@ class BrowserRepository(context: Context) {
     }
 
     private fun saveHistory(items: List<HistoryEntry>) {
-        val arr = JSONArray()
-        items.forEach { item ->
-            arr.put(JSONObject().apply {
-                put("title", item.title)
-                put("url", item.url)
-                put("visitedAt", item.visitedAt)
-            })
-        }
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
         _history.value = items
+        persistExecutor.execute {
+            val arr = JSONArray()
+            items.forEach { item ->
+                arr.put(JSONObject().apply {
+                    put("title", item.title)
+                    put("url", item.url)
+                    put("visitedAt", item.visitedAt)
+                })
+            }
+            prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        }
     }
 
     private fun loadHistory(): List<HistoryEntry> {
@@ -229,26 +235,35 @@ class BrowserRepository(context: Context) {
         }
     }
 
+    @Volatile
+    private var lastSavedTabsPayload: String? = null
+
     fun saveOpenTabsSession(snapshot: SavedSessionSnapshot) {
-        val trimmed = snapshot.tabs.take(MAX_SAVED_TABS)
-        val arr = JSONArray()
-        trimmed.forEach { tab ->
-            arr.put(JSONObject().apply {
-                put("url", tab.url)
-                put("title", tab.title)
-                put("isDesktopMode", tab.isDesktopMode)
-                put("isPinned", tab.isPinned)
-                val safeState = tab.sessionStateJson?.takeIf { it.length <= MAX_SESSION_STATE_CHARS }
-                if (!safeState.isNullOrBlank()) {
-                    put("sessionStateJson", safeState)
-                }
-            })
+        persistExecutor.execute {
+            val trimmed = snapshot.tabs.take(MAX_SAVED_TABS)
+            val arr = JSONArray()
+            trimmed.forEach { tab ->
+                arr.put(JSONObject().apply {
+                    put("url", tab.url)
+                    put("title", tab.title)
+                    put("isDesktopMode", tab.isDesktopMode)
+                    put("isPinned", tab.isPinned)
+                    val safeState = tab.sessionStateJson?.takeIf { it.length <= MAX_SESSION_STATE_CHARS }
+                    if (!safeState.isNullOrBlank()) {
+                        put("sessionStateJson", safeState)
+                    }
+                })
+            }
+            val root = JSONObject().apply {
+                put("activeIndex", snapshot.activeIndex.coerceIn(0, (trimmed.size - 1).coerceAtLeast(0)))
+                put("tabs", arr)
+            }
+            val json = root.toString()
+            if (json != lastSavedTabsPayload) {
+                lastSavedTabsPayload = json
+                prefs.edit().putString(KEY_SAVED_TABS, json).apply()
+            }
         }
-        val root = JSONObject().apply {
-            put("activeIndex", snapshot.activeIndex.coerceIn(0, (trimmed.size - 1).coerceAtLeast(0)))
-            put("tabs", arr)
-        }
-        prefs.edit().putString(KEY_SAVED_TABS, root.toString()).apply()
     }
 
     fun loadOpenTabsSession(): SavedSessionSnapshot? {
@@ -282,8 +297,10 @@ class BrowserRepository(context: Context) {
     }
 
     private fun saveDownloadsLocked(items: List<DownloadRecord>) {
+        _downloads.value = items
+        val publicOnly = items.filterNot { it.isPrivate }
         val arr = JSONArray()
-        items.forEach { item ->
+        publicOnly.forEach { item ->
             arr.put(JSONObject().apply {
                 put("id", item.id)
                 put("filename", item.filename)
@@ -298,14 +315,13 @@ class BrowserRepository(context: Context) {
                 put("localPartPath", item.localPartPath)
                 put("savedPathOrUri", item.savedPathOrUri)
                 put("errorMessage", item.errorMessage)
-                put("isPrivate", item.isPrivate)
+                put("isPrivate", false)
                 if (item.requestHeaders.isNotEmpty()) {
                     put("requestHeaders", JSONObject(item.requestHeaders))
                 }
             })
         }
         prefs.edit().putString(KEY_DOWNLOADS, arr.toString()).apply()
-        _downloads.value = items
     }
 
     private fun loadDownloads(): List<DownloadRecord> {

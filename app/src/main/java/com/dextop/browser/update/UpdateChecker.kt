@@ -41,12 +41,34 @@ object UpdateChecker {
         "https://raw.githubusercontent.com/dwicao/dextop/main/version.json"
     )
 
+    private val ALLOWED_UPDATE_HOSTS = setOf(
+        "github.com",
+        "api.github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+
+    fun isTrustedUpdateUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return runCatching {
+            val uri = java.net.URI(rawUrl.trim())
+            if (!uri.scheme.equals("https", ignoreCase = true)) return@runCatching false
+            val host = uri.host?.lowercase() ?: return@runCatching false
+            ALLOWED_UPDATE_HOSTS.any { host == it || host.endsWith(".$it") }
+        }.getOrDefault(false)
+    }
+
     fun parseVersionJson(jsonText: String): RemoteVersionInfo? {
         val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
         val versionName = obj.optString("versionName").trim()
         val versionCode = obj.optInt("versionCode", -1)
         val apkUrl = obj.optString("apkUrl").trim()
-        if (versionName.isEmpty() || versionCode <= 0 || apkUrl.isEmpty()) {
+        val sha256Url = obj.optString("sha256Url", "").trim()
+        if (versionName.isEmpty() || versionCode <= 0 || !isTrustedUpdateUrl(apkUrl)) {
+            return null
+        }
+        if (sha256Url.isNotEmpty() && !isTrustedUpdateUrl(sha256Url)) {
             return null
         }
         return RemoteVersionInfo(
@@ -54,7 +76,7 @@ object UpdateChecker {
             versionCode = versionCode,
             tag = obj.optString("tag", "v$versionName").trim(),
             apkUrl = apkUrl,
-            sha256Url = obj.optString("sha256Url", "").trim(),
+            sha256Url = sha256Url,
             releaseNotes = obj.optString("releaseNotes", "").trim(),
             publishedAt = obj.optString("publishedAt", "").trim(),
             geckoviewVersion = obj.optString("geckoviewVersion", "").trim()
@@ -80,7 +102,7 @@ object UpdateChecker {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name").trim()
             val url = asset.optString("browser_download_url").trim()
-            if (url.isEmpty()) continue
+            if (!isTrustedUpdateUrl(url)) continue
             when {
                 name.endsWith(".apk", ignoreCase = true) && apkUrl.isEmpty() -> apkUrl = url
                 name.endsWith(".sha256", ignoreCase = true) && sha256Url.isEmpty() -> sha256Url = url
@@ -202,9 +224,9 @@ object UpdateChecker {
     }
 
     suspend fun verifyDownloadedApk(apkFile: File, sha256Url: String): Boolean = withContext(Dispatchers.IO) {
-        if (sha256Url.isBlank()) return@withContext true
-        val rawSha = fetchText(sha256Url) ?: return@withContext true
-        val expected = parseExpectedSha256(rawSha) ?: return@withContext true
+        if (!isTrustedUpdateUrl(sha256Url)) return@withContext false
+        val rawSha = fetchText(sha256Url) ?: return@withContext false
+        val expected = parseExpectedSha256(rawSha) ?: return@withContext false
         val actual = runCatching { computeFileSha256(apkFile) }.getOrNull() ?: return@withContext false
         actual.equals(expected, ignoreCase = true)
     }

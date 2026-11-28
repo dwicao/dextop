@@ -45,19 +45,15 @@
         }
       };
 
-      if (/Windows NT/i.test(origUa)) {
-        applyFallbackDesktopCompat();
-      } else {
-        window.addEventListener("dextop-privacy-state", (ev) => {
-          try {
-            const raw = ev && ev.detail;
-            const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-            if (parsed && parsed.stealthMode === false) {
-              applyFallbackDesktopCompat();
-            }
-          } catch (e) {}
-        });
-      }
+      window.addEventListener("dextop-privacy-state", (ev) => {
+        try {
+          const raw = ev && ev.detail;
+          const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+          if (parsed && parsed.stealthMode === false) {
+            applyFallbackDesktopCompat();
+          }
+        } catch (e) {}
+      });
     }
 
     // Lock responsive sites that set width=device-width without initial-scale (e.g. GitHub) to 1.0 scale

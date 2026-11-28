@@ -58,8 +58,23 @@
         };
       }
 
+      const originScope = (() => {
+        try {
+          return String((self.location && self.location.origin) || "");
+        } catch (e) {
+          return "";
+        }
+      })();
+      const incognitoSalt = (() => {
+        try {
+          return browser && browser.extension && browser.extension.inIncognitoContext ? ":pbm" : "";
+        } catch (e) {
+          return "";
+        }
+      })();
+
       function prngFor(salt) {
-        return mulberry32(fnv1a32(cfg.seed + ":" + salt));
+        return mulberry32(fnv1a32(cfg.seed + ":" + originScope + incognitoSalt + ":" + salt));
       }
 
       // Stealth function masking: preserve native-looking Function.prototype.toString()

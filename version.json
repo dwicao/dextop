@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.24",
-  "versionCode": 25,
-  "tag": "v1.0.24",
+  "versionName": "1.0.25",
+  "versionCode": 26,
+  "tag": "v1.0.25",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.24/Dextop-v1.0.24-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.24/Dextop-v1.0.24-release.apk.sha256",
-  "releaseNotes": "Hardening update: DNS-rebinding & Origin CSRF shield + constant-time Bearer & bounded thread pool on MCP server, Android Keystore AES-GCM Bearer encryption, pipe-deadlock & binary-file guards in workspace tools, private-tab isolation for Gemini Web MCP, and balanced-brace JSON parsing.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.25/Dextop-v1.0.25-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.25/Dextop-v1.0.25-release.apk.sha256",
+  "releaseNotes": "Comprehensive stability, DeX/web compatibility, security, privacy, and performance upgrade: multi-window DeX host lifecycle safety, zero double-encoding URL rewrites, fail-closed GitHub APK update verification, hardened intent/MCP/workspace controls, strict Private Browsing isolation + HTTPS-Only PBM, origin-scoped fingerprint noise, and background tab/history persistence.",
   "publishedAt": "2026-11-29"
 }

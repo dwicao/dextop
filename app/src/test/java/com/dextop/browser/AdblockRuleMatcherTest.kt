@@ -14,6 +14,7 @@ class AdblockRuleMatcherTest {
     fun normalizeHost_extractsLowercaseHostFromUrlsAndRawDomains() {
         assertEquals("ads.example.com", AdblockRuleMatcher.normalizeHost("https://Ads.Example.com/banner.js?x=1"))
         assertEquals("doubleclick.net", AdblockRuleMatcher.normalizeHost("  doubleclick.net:443/pixel "))
+        assertEquals("example.com", AdblockRuleMatcher.normalizeHost("https://user:pass@example.com/path?q=hello world"))
         assertNull(AdblockRuleMatcher.normalizeHost("not a host"))
         assertNull(AdblockRuleMatcher.normalizeHost("localhost"))
         assertNull(AdblockRuleMatcher.normalizeHost(""))

@@ -99,11 +99,36 @@ class UpdateCheckerTest {
               "versionName": "1.0.13",
               "versionCode": 14,
               "tag": "v1.0.13",
-              "apkUrl": "https://example.com/1.0.13.apk"
+              "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.13/Dextop-v1.0.13-release.apk"
             }
             """.trimIndent()
         )!!
         val newest = UpdateChecker.pickNewestRemoteVersion(listOf(staleVersionJson, parsed))
         assertEquals("1.0.15", newest?.versionName)
+    }
+
+    @Test
+    fun parseVersionJson_rejectsUntrustedOrCleartextUrls() {
+        val untrusted = UpdateChecker.parseVersionJson(
+            """
+            {
+              "versionName": "1.0.99",
+              "versionCode": 99,
+              "apkUrl": "https://evil.example.com/fake.apk"
+            }
+            """.trimIndent()
+        )
+        assertEquals(null, untrusted)
+
+        val cleartext = UpdateChecker.parseVersionJson(
+            """
+            {
+              "versionName": "1.0.99",
+              "versionCode": 99,
+              "apkUrl": "http://github.com/dwicao/dextop/releases/download/v1.0.99/Dextop.apk"
+            }
+            """.trimIndent()
+        )
+        assertEquals(null, cleartext)
     }
 }

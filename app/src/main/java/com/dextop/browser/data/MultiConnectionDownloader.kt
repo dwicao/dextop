@@ -160,7 +160,7 @@ class MultiConnectionDownloader(
     }
 
     private val completedApkDir: File by lazy {
-        File(baseDir, "packages").apply { mkdirs() }
+        File(appContext.filesDir, "updates").apply { mkdirs() }
     }
 
     private val _downloads = MutableStateFlow(repository.downloads.value)
@@ -767,7 +767,10 @@ class MultiConnectionDownloader(
                 if (ctrl.pauseRequested.get() || ctrl.cancelRequested.get()) {
                     throw CancellationException("Download stopped")
                 }
-                // Fallback to direct HTTP client for public CDNs/hosts if GeckoWebExecutor fails on Range/resume.
+                if (isPrivate) {
+                    throw geckoErr
+                }
+                // Fallback to direct HTTP client for non-private public hosts if GeckoWebExecutor fails on Range/resume.
                 if (!rawUrl.startsWith("http://", ignoreCase = true) &&
                     !rawUrl.startsWith("https://", ignoreCase = true)
                 ) {
@@ -923,7 +926,13 @@ class MultiConnectionDownloader(
                 if (location.isNullOrBlank()) {
                     throw IOException("Redirect without Location ($code)")
                 }
-                currentUrl = URL(parsed, location).toString()
+                val nextUrl = URL(parsed, location)
+                if (parsed.protocol.equals("https", ignoreCase = true) &&
+                    nextUrl.protocol.equals("http", ignoreCase = true)
+                ) {
+                    throw IOException("Blocked insecure HTTPS to HTTP downgrade redirect")
+                }
+                currentUrl = nextUrl.toString()
                 redirects++
                 continue
             }

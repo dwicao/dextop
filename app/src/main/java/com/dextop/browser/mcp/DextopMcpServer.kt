@@ -64,6 +64,19 @@ class DextopMcpServer(
     companion object {
         const val DEFAULT_PORT = 38901
         private const val MAX_BODY_BYTES = 1_048_576
+        private const val MAX_HEADER_LINE_BYTES = 16_384
+        private const val MAX_HEADER_COUNT = 64
+
+        fun isLoopbackHostHeader(hostHeader: String?): Boolean {
+            if (hostHeader.isNullOrBlank()) return false
+            val cleaned = hostHeader.trim().lowercase()
+            val bareHost = if (cleaned.startsWith("[")) {
+                cleaned.substringAfter("[").substringBefore("]")
+            } else {
+                cleaned.substringBefore(":")
+            }
+            return bareHost == "127.0.0.1" || bareHost == "localhost" || bareHost == "::1"
+        }
         private const val PREFS_NAME = "dextop_mcp_prefs"
         private const val KEY_ENABLED = "mcp_enabled"
         private const val KEY_REQUIRE_AUTH = "mcp_require_auth"
@@ -652,13 +665,15 @@ class DextopMcpServer(
             var authHeader: String? = null
             var hostHeader: String? = null
             var originHeader: String? = null
-            while (true) {
+            var headerCount = 0
+            while (headerCount < 64) {
                 val line = readAsciiLine(input) ?: break
                 if (line.isEmpty()) break
+                headerCount++
                 val lower = line.lowercase()
                 when {
                     lower.startsWith("content-length:") -> {
-                        contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                        contentLen = (line.substringAfter(":").trim().toIntOrNull() ?: 0).coerceAtLeast(0)
                     }
                     lower.startsWith("transfer-encoding:") && lower.contains("chunked") -> {
                         isChunked = true
@@ -684,8 +699,19 @@ class DextopMcpServer(
                 return
             }
 
+            val snap = _state.value
+            if (snap.requireAuth && snap.authToken.isNotBlank() &&
+                !constantTimeBearerMatches(authHeader, snap.authToken)
+            ) {
+                writeJsonResponse(
+                    sock,
+                    "401 Unauthorized",
+                    JSONObject().put("error", "Missing or invalid Bearer token")
+                )
+                return
+            }
+
             if (httpMethod == "GET" && reqPath == "/health") {
-                val snap = _state.value
                 writeJsonResponse(
                     sock,
                     "200 OK",
@@ -695,18 +721,6 @@ class DextopMcpServer(
                         .put("version", BuildConfig.VERSION_NAME)
                         .put("port", snap.port)
                         .put("protocol", "2025-03-26")
-                )
-                return
-            }
-
-            val snap = _state.value
-            if (snap.requireAuth && snap.authToken.isNotBlank() &&
-                !constantTimeBearerMatches(authHeader, snap.authToken)
-            ) {
-                writeJsonResponse(
-                    sock,
-                    "401 Unauthorized",
-                    JSONObject().put("error", "Missing or invalid Bearer token")
                 )
                 return
             }
@@ -808,13 +822,19 @@ class DextopMcpServer(
         if (b < 0) return null
         while (b >= 0) {
             if (b == '\n'.code) break
-            if (b != '\r'.code) out.write(b)
+            if (b != '\r'.code) {
+                if (out.size() >= MAX_HEADER_LINE_BYTES) {
+                    throw PayloadTooLargeException()
+                }
+                out.write(b)
+            }
             b = input.read()
         }
         return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun readFixedBody(input: InputStream, len: Int): String {
+        if (len <= 0) return ""
         val buf = ByteArray(len)
         var read = 0
         while (read < len) {
@@ -831,6 +851,7 @@ class DextopMcpServer(
             val sizeLine = readAsciiLine(input) ?: break
             val sizeHex = sizeLine.substringBefore(";").trim()
             val chunkSize = sizeHex.toIntOrNull(16) ?: break
+            if (chunkSize < 0) break
             if (chunkSize < 0) throw PayloadTooLargeException()
             if (chunkSize == 0) {
                 while (true) {

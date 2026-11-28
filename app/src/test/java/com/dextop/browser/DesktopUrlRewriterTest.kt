@@ -32,5 +32,14 @@ class DesktopUrlRewriterTest {
             "https://github.com/dwicao/dextop",
             DesktopUrlRewriter.rewriteToDesktopIfNeeded("https://github.com/dwicao/dextop")
         )
+        // Must not double-encode %20 / %2F / %3A or rewrite non-mobile CDN hosts
+        assertEquals(
+            "https://www.youtube.com/results?search_query=hello%20world%2Ftest",
+            DesktopUrlRewriter.rewriteToDesktopIfNeeded("https://m.youtube.com/results?search_query=hello%20world%2Ftest")
+        )
+        assertEquals(
+            "https://m.media-amazon.com/images/I/foo%20bar.jpg",
+            DesktopUrlRewriter.rewriteToDesktopIfNeeded("https://m.media-amazon.com/images/I/foo%20bar.jpg")
+        )
     }
 }
