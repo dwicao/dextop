@@ -65,18 +65,6 @@ class DextopMcpServer(
         const val DEFAULT_PORT = 38901
         private const val MAX_BODY_BYTES = 1_048_576
         private const val MAX_HEADER_LINE_BYTES = 16_384
-        private const val MAX_HEADER_COUNT = 64
-
-        fun isLoopbackHostHeader(hostHeader: String?): Boolean {
-            if (hostHeader.isNullOrBlank()) return false
-            val cleaned = hostHeader.trim().lowercase()
-            val bareHost = if (cleaned.startsWith("[")) {
-                cleaned.substringAfter("[").substringBefore("]")
-            } else {
-                cleaned.substringBefore(":")
-            }
-            return bareHost == "127.0.0.1" || bareHost == "localhost" || bareHost == "::1"
-        }
         private const val PREFS_NAME = "dextop_mcp_prefs"
         private const val KEY_ENABLED = "mcp_enabled"
         private const val KEY_REQUIRE_AUTH = "mcp_require_auth"

@@ -87,7 +87,7 @@ object DownloadHelper {
         }
         val guessed = filename?.takeIf { it.isNotBlank() }
             ?: resolveFileName(url, null, mimeType)
-        val headers = buildOriginRefererHeaders(refererUrl, uriString)
+        val headers = buildOriginRefererHeaders(refererUrl, url)
         val app = context.applicationContext as? DextopApp ?: return null
         return app.downloader.enqueue(
             url = url,
