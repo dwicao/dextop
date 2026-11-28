@@ -13,6 +13,9 @@
         android:id="@+id/action_reopen_tab"
         android:title="Reopen Closed Tab (Ctrl+Shift+T)" />
     <item
+        android:id="@+id/action_search_tabs"
+        android:title="Search Tabs (Ctrl+Shift+A)" />
+    <item
         android:id="@+id/action_desktop_site"
         android:checkable="true"
         android:title="Desktop Site" />
@@ -47,6 +50,9 @@
     <item
         android:id="@+id/action_search_engine"
         android:title="Search Engine…" />
+    <item
+        android:id="@+id/action_default_browser"
+        android:title="Set as Default Browser" />
     <item
         android:id="@+id/action_fullscreen"
         android:title="Toggle Fullscreen (F11)" />

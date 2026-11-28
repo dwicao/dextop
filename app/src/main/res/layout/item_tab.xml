@@ -16,6 +16,15 @@
     android:paddingEnd="4dp">
 
     <ImageView
+        android:id="@+id/ivTabPin"
+        android:layout_width="12dp"
+        android:layout_height="12dp"
+        android:layout_marginEnd="4dp"
+        android:contentDescription="Pinned tab"
+        android:src="@drawable/ic_pin"
+        android:visibility="gone" />
+
+    <ImageView
         android:id="@+id/ivTabIcon"
         android:layout_width="16dp"
         android:layout_height="16dp"

@@ -20,6 +20,7 @@ class ShortcutDispatcherTest {
         assertEquals(BrowserShortcut.FOCUS_OMNIBOX, ShortcutDispatcher.resolve(KeyEvent.KEYCODE_D, false, false, true))
         assertEquals(BrowserShortcut.FIND_IN_PAGE, ShortcutDispatcher.resolve(KeyEvent.KEYCODE_F, true, false, false))
         assertEquals(BrowserShortcut.TOGGLE_BOOKMARKS_BAR, ShortcutDispatcher.resolve(KeyEvent.KEYCODE_B, true, true, false))
+        assertEquals(BrowserShortcut.SEARCH_TABS, ShortcutDispatcher.resolve(KeyEvent.KEYCODE_A, true, true, false))
         assertEquals(BrowserShortcut.BACK, ShortcutDispatcher.resolve(KeyEvent.KEYCODE_DPAD_LEFT, false, false, true))
         assertEquals(BrowserShortcut.TOGGLE_FULLSCREEN, ShortcutDispatcher.resolve(KeyEvent.KEYCODE_F11, false, false, false))
         assertNull(ShortcutDispatcher.resolve(KeyEvent.KEYCODE_A, false, false, false))

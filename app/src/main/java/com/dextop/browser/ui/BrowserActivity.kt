@@ -1,9 +1,11 @@
 package com.dextop.browser.ui
 
+import android.app.role.RoleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -58,6 +60,8 @@ import com.dextop.browser.databinding.DialogAdshieldBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.databinding.DialogMcpBinding
+import com.dextop.browser.databinding.DialogTabSearchBinding
+import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.extensions.ExtensionManager
 import com.dextop.browser.mcp.DextopMcpBridge
 import com.dextop.browser.mcp.DextopMcpServer
@@ -95,6 +99,17 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var isInCaptionBarMode = false
     private var currentZoomFactor = 1.0f
     private var activeExtensionPopupDialog: androidx.appcompat.app.AlertDialog? = null
+    private var lastScrolledActiveTabId: String? = null
+
+    private val requestBrowserRoleLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val message = if (isDefaultBrowser()) {
+                "Dextop is now your default browser"
+            } else {
+                "Dextop was not set as default browser"
+            }
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
 
     private val pickXpiLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -293,7 +308,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (!isInCaptionBarMode || isFullscreen) {
             ViewCompat.setSystemGestureExclusionRects(binding.tabStripRecycler, emptyList())
-            listOf(binding.btnNewTab, binding.btnNewPrivateTab, binding.btnNewWindow).forEach { btn ->
+            listOf(
+                binding.btnTabScrollLeft,
+                binding.btnTabScrollRight,
+                binding.btnSearchTabs,
+                binding.btnNewTab,
+                binding.btnNewPrivateTab,
+                binding.btnNewWindow
+            ).forEach { btn ->
                 ViewCompat.setSystemGestureExclusionRects(btn, emptyList())
             }
             return
@@ -312,7 +334,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         ViewCompat.setSystemGestureExclusionRects(recycler, tabRects)
 
-        listOf(binding.btnNewTab, binding.btnNewPrivateTab, binding.btnNewWindow).forEach { btn ->
+        listOf(
+            binding.btnTabScrollLeft,
+            binding.btnTabScrollRight,
+            binding.btnSearchTabs,
+            binding.btnNewTab,
+            binding.btnNewPrivateTab,
+            binding.btnNewWindow
+        ).forEach { btn ->
             val rects = if (btn.width > 0 && btn.height > 0) {
                 listOf(Rect(0, 0, btn.width, btn.height))
             } else {
@@ -374,6 +403,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             onSelectTab = { tabId -> tabManager.selectTab(tabId) },
             onCloseTab = { tabId ->
                 tabManager.closeTab(tabId, dexState.effectiveDesktopUserAgent)
+            },
+            onTabContextMenu = { tabId, anchor ->
+                showTabContextMenu(tabId, anchor)
             }
         )
         binding.tabStripRecycler.apply {
@@ -382,15 +414,40 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             itemAnimator = null
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 updateCaptionExclusionRects()
+                updateTabStripScrollButtons()
             }
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     updateCaptionExclusionRects()
+                    updateTabStripScrollButtons()
                 }
             })
+            // Enable desktop mouse-wheel horizontal scrolling over the tab strip
+            setOnGenericMotionListener { _, event ->
+                if (event.action == android.view.MotionEvent.ACTION_SCROLL) {
+                    val hDelta = event.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)
+                    val vDelta = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
+                    val delta = if (hDelta != 0f) hDelta else -vDelta
+                    if (delta != 0f) {
+                        scrollBy((delta * dpToPx(72)).roundToInt(), 0)
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
         }
 
-        listOf(binding.btnNewTab, binding.btnNewPrivateTab, binding.btnNewWindow).forEach { btn ->
+        listOf(
+            binding.btnTabScrollLeft,
+            binding.btnTabScrollRight,
+            binding.btnSearchTabs,
+            binding.btnNewTab,
+            binding.btnNewPrivateTab,
+            binding.btnNewWindow
+        ).forEach { btn ->
             btn.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 updateCaptionExclusionRects()
             }
@@ -406,6 +463,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     private fun setupToolbarControls() {
+        binding.btnTabScrollLeft.setOnClickListener {
+            binding.tabStripRecycler.smoothScrollBy(-dpToPx(220), 0)
+        }
+        binding.btnTabScrollRight.setOnClickListener {
+            binding.tabStripRecycler.smoothScrollBy(dpToPx(220), 0)
+        }
+        binding.btnSearchTabs.setOnClickListener { showSearchTabsDialog() }
+
         binding.btnNewTab.setOnClickListener {
             tabManager.openNewTab(
                 initialUrl = app.repository.homeUrl,
@@ -571,7 +636,17 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     }.collect { (tabs, activeId, extra) ->
                         val (adStatus, bookmarks) = extra
                         tabStripAdapter.submitList(TabStripAdapter.fromTabs(tabs, activeId)) {
-                            binding.tabStripRecycler.post { updateCaptionExclusionRects() }
+                            binding.tabStripRecycler.post {
+                                updateCaptionExclusionRects()
+                                updateTabStripScrollButtons()
+                                if (activeId != null && activeId != lastScrolledActiveTabId) {
+                                    lastScrolledActiveTabId = activeId
+                                    val activePos = tabs.indexOfFirst { it.id == activeId }
+                                    if (activePos in tabs.indices) {
+                                        binding.tabStripRecycler.smoothScrollToPosition(activePos)
+                                    }
+                                }
+                            }
                         }
                         bookmarksBarAdapter.submitList(bookmarks)
                         applyDexChromeLayout()
@@ -716,6 +791,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             BrowserShortcut.ZOOM_OUT -> adjustZoom(-0.1f)
             BrowserShortcut.ZOOM_RESET -> resetZoom()
             BrowserShortcut.TOGGLE_FULLSCREEN -> setFullscreen(!isFullscreen)
+            BrowserShortcut.SEARCH_TABS -> showSearchTabsDialog()
             BrowserShortcut.NEW_WINDOW -> openNewDexWindow()
             BrowserShortcut.ESCAPE -> {
                 when {
@@ -818,6 +894,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             tabManager.activeTab()?.isDesktopMode == true
         popup.menu.findItem(R.id.action_toggle_bookmarks_bar)?.isChecked =
             app.repository.showBookmarksBar
+        popup.menu.findItem(R.id.action_default_browser)?.title =
+            if (isDefaultBrowser()) "Default Browser (Active ✓)" else "Set as Default Browser"
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -825,6 +903,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 R.id.action_new_private_tab -> handleShortcut(BrowserShortcut.NEW_PRIVATE_TAB)
                 R.id.action_new_window -> handleShortcut(BrowserShortcut.NEW_WINDOW)
                 R.id.action_reopen_tab -> handleShortcut(BrowserShortcut.REOPEN_CLOSED_TAB)
+                R.id.action_search_tabs -> {
+                    showSearchTabsDialog()
+                    true
+                }
                 R.id.action_desktop_site -> {
                     tabManager.toggleDesktopModeForActiveTab()
                     true
@@ -855,6 +937,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
                 R.id.action_search_engine -> {
                     showSearchEngineDialog()
+                    true
+                }
+                R.id.action_default_browser -> {
+                    promptDefaultBrowser()
                     true
                 }
                 R.id.action_fullscreen -> handleShortcut(BrowserShortcut.TOGGLE_FULLSCREEN)
@@ -895,6 +981,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dialogBinding.switchCosmeticBlocking.isChecked = status.cosmeticEnabled
         dialogBinding.switchIndonesianAdblock.isChecked = status.indonesianEnabled
         dialogBinding.switchSponsorBlock.isChecked = status.sponsorBlockEnabled
+        dialogBinding.switchBlockYoutubeShorts.isChecked = status.blockYoutubeShortsEnabled
         dialogBinding.switchStrictEtp.isChecked = status.strictEtpEnabled
 
         dialogBinding.tvRecentBlockedList.text =
@@ -927,6 +1014,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         dialogBinding.switchSponsorBlock.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setSponsorBlockEnabled(isChecked)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchBlockYoutubeShorts.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setBlockYoutubeShortsEnabled(isChecked)
             reloadNeeded = true
         }
 
@@ -1247,9 +1339,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             • Ctrl + N : New DeX window
             • Ctrl + W / Ctrl + F4 : Close tab
             • Ctrl + Shift + T : Reopen closed tab
+            • Ctrl + Shift + A : Search open tabs
             • Ctrl + Tab / Ctrl + Shift + Tab : Switch tabs
             • Ctrl + 1..9 : Jump to tab
             • Middle-click tab : Close tab
+            • Right-click / Long-press tab : Pin & close left/right tabs
 
             Navigation & View
             • Ctrl + L / Alt + D / F6 : Focus address bar
@@ -1268,6 +1362,211 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .setMessage(shortcutsText)
             .setPositiveButton("Got it", null)
             .show()
+    }
+
+    private fun updateTabStripScrollButtons() {
+        val recycler = binding.tabStripRecycler
+        val canLeft = recycler.canScrollHorizontally(-1)
+        val canRight = recycler.canScrollHorizontally(1)
+        val hasOverflow = canLeft || canRight
+
+        binding.btnTabScrollLeft.visibility = if (hasOverflow) View.VISIBLE else View.GONE
+        binding.btnTabScrollRight.visibility = if (hasOverflow) View.VISIBLE else View.GONE
+        binding.btnTabScrollLeft.isEnabled = canLeft
+        binding.btnTabScrollRight.isEnabled = canRight
+        binding.btnTabScrollLeft.alpha = if (canLeft) 1.0f else 0.35f
+        binding.btnTabScrollRight.alpha = if (canRight) 1.0f else 0.35f
+    }
+
+    private fun showTabContextMenu(tabId: String, anchor: View, onMutated: () -> Unit = {}) {
+        val tabs = tabManager.tabs.value
+        val idx = tabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val tab = tabs[idx]
+
+        val hasLeftTargets = TabManager.computeBulkCloseTargets(
+            tabs, idx, BulkCloseDirection.LEFT
+        ) { it.isPinned }.isNotEmpty()
+        val hasRightTargets = TabManager.computeBulkCloseTargets(
+            tabs, idx, BulkCloseDirection.RIGHT
+        ) { it.isPinned }.isNotEmpty()
+        val hasOtherTargets = TabManager.computeBulkCloseTargets(
+            tabs, idx, BulkCloseDirection.OTHERS
+        ) { it.isPinned }.isNotEmpty()
+
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 1, 0, if (tab.isPinned) "Unpin tab" else "Pin tab")
+        menu.menu.add(0, 2, 1, "Close tab")
+        menu.menu.add(0, 3, 2, "Close tabs to the left").isEnabled = hasLeftTargets
+        menu.menu.add(0, 4, 3, "Close tabs to the right").isEnabled = hasRightTargets
+        menu.menu.add(0, 5, 4, "Close other tabs").isEnabled = hasOtherTargets
+
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    val pinned = tabManager.togglePinTab(tabId)
+                    if (pinned != null) {
+                        Toast.makeText(
+                            this,
+                            if (pinned) "Tab pinned" else "Tab unpinned",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    onMutated()
+                    true
+                }
+                2 -> {
+                    tabManager.closeTab(tabId, dexState.effectiveDesktopUserAgent)
+                    onMutated()
+                    true
+                }
+                3 -> {
+                    val count = tabManager.closeTabsToLeft(tabId)
+                    Toast.makeText(this, "Closed $count tab(s) to the left", Toast.LENGTH_SHORT).show()
+                    onMutated()
+                    true
+                }
+                4 -> {
+                    val count = tabManager.closeTabsToRight(tabId)
+                    Toast.makeText(this, "Closed $count tab(s) to the right", Toast.LENGTH_SHORT).show()
+                    onMutated()
+                    true
+                }
+                5 -> {
+                    val count = tabManager.closeOtherTabs(tabId)
+                    Toast.makeText(this, "Closed $count other tab(s)", Toast.LENGTH_SHORT).show()
+                    onMutated()
+                    true
+                }
+                else -> false
+            }
+        }
+        menu.show()
+    }
+
+    private fun showSearchTabsDialog() {
+        val searchBinding = DialogTabSearchBinding.inflate(layoutInflater)
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+
+        var currentQuery = ""
+        lateinit var adapter: TabSearchAdapter
+
+        fun renderFilteredTabs(tabs: List<com.dextop.browser.tabs.BrowserTab>, activeId: String?) {
+            val filtered = TabManager.filterTabsByQuery(tabs, currentQuery)
+            adapter.update(filtered, activeId)
+            searchBinding.tvTabSearchCount.text = if (currentQuery.isBlank()) {
+                "${tabs.size} open tab(s)"
+            } else {
+                "Showing ${filtered.size} of ${tabs.size} open tab(s)"
+            }
+            searchBinding.tvTabSearchEmpty.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        }
+
+        adapter = TabSearchAdapter(
+            items = tabManager.tabs.value,
+            activeTabId = tabManager.activeTabId.value,
+            onSelectTab = { tab ->
+                tabManager.selectTab(tab.id)
+                val pos = tabManager.tabs.value.indexOfFirst { it.id == tab.id }
+                if (pos >= 0) {
+                    binding.tabStripRecycler.post {
+                        binding.tabStripRecycler.smoothScrollToPosition(pos)
+                    }
+                }
+                dialog.dismiss()
+            },
+            onTogglePin = { tab ->
+                tabManager.togglePinTab(tab.id)
+                renderFilteredTabs(tabManager.tabs.value, tabManager.activeTabId.value)
+            },
+            onCloseTab = { tab ->
+                tabManager.closeTab(tab.id, dexState.effectiveDesktopUserAgent)
+                renderFilteredTabs(tabManager.tabs.value, tabManager.activeTabId.value)
+            },
+            onContextMenu = { tab, anchor ->
+                showTabContextMenu(tab.id, anchor) {
+                    renderFilteredTabs(tabManager.tabs.value, tabManager.activeTabId.value)
+                }
+            }
+        )
+
+        searchBinding.rvTabSearch.layoutManager = LinearLayoutManager(this)
+        searchBinding.rvTabSearch.adapter = adapter
+        renderFilteredTabs(tabManager.tabs.value, tabManager.activeTabId.value)
+
+        val observerJob = lifecycleScope.launch {
+            combine(tabManager.tabs, tabManager.activeTabId) { tabs, activeId ->
+                tabs to activeId
+            }.collect { (tabs, activeId) ->
+                renderFilteredTabs(tabs, activeId)
+            }
+        }
+
+        searchBinding.etTabSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                currentQuery = s?.toString().orEmpty()
+                renderFilteredTabs(tabManager.tabs.value, tabManager.activeTabId.value)
+            }
+        })
+
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Search Open Tabs")
+            .setView(searchBinding.root)
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { observerJob.cancel() }
+            .show()
+
+        searchBinding.etTabSearch.requestFocus()
+        showKeyboard(searchBinding.etTabSearch)
+    }
+
+    private fun isDefaultBrowser(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+                return roleManager.isRoleHeld(RoleManager.ROLE_BROWSER)
+            }
+        }
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+        val resolved = packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        return resolved?.activityInfo?.packageName == packageName
+    }
+
+    private fun promptDefaultBrowser() {
+        if (isDefaultBrowser()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Default Browser")
+                .setMessage("Dextop is already set as your default browser.")
+                .setNegativeButton("Open System Settings") { _, _ ->
+                    openDefaultAppsSettings()
+                }
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_BROWSER)) {
+                runCatching {
+                    val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER)
+                    requestBrowserRoleLauncher.launch(intent)
+                }.onFailure {
+                    openDefaultAppsSettings()
+                }
+                return
+            }
+        }
+        openDefaultAppsSettings()
+    }
+
+    private fun openDefaultAppsSettings() {
+        val intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, "Unable to open Default Apps settings", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun openDiagnosticsViewer() {

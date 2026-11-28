@@ -6,6 +6,9 @@
     <string name="new_tab">New tab (Ctrl+T)</string>
     <string name="new_private_tab">New private tab (Ctrl+Shift+N)</string>
     <string name="new_window">New DeX window (Ctrl+N)</string>
+    <string name="search_tabs">Search tabs (Ctrl+Shift+A)</string>
+    <string name="scroll_tabs_left">Scroll tabs left</string>
+    <string name="scroll_tabs_right">Scroll tabs right</string>
     <string name="back">Back (Alt+Left)</string>
     <string name="forward">Forward (Alt+Right)</string>
     <string name="reload">Reload (Ctrl+R)</string>

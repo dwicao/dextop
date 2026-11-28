@@ -102,4 +102,26 @@ object AdblockRuleMatcher {
         val url = rawUrl ?: return false
         return INDONESIAN_URL_PATTERNS.any { it.containsMatchIn(url) }
     }
+
+    fun isYoutubeHost(host: String?): Boolean {
+        val clean = normalizeHost(host) ?: return false
+        return matchesDomainSet(clean, setOf("youtube.com", "youtube-nocookie.com"))
+    }
+
+    fun extractYoutubeShortsVideoId(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        val host = normalizeHost(rawUrl) ?: return null
+        if (!isYoutubeHost(host)) return null
+        val parsedPath = runCatching { URI(rawUrl).path }.getOrNull() ?: return null
+        val m = Regex("""^/shorts/([a-zA-Z0-9_-]{11})(?:[/?#]|$)""").find(parsedPath)
+        return m?.groupValues?.getOrNull(1)
+    }
+
+    fun isYoutubeShortsFeedUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val host = normalizeHost(rawUrl) ?: return false
+        if (!isYoutubeHost(host)) return false
+        val parsedPath = runCatching { URI(rawUrl).path }.getOrNull().orEmpty()
+        return parsedPath == "/shorts" || parsedPath.startsWith("/shorts/")
+    }
 }

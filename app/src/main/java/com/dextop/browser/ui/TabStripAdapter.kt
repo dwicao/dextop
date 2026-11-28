@@ -3,6 +3,7 @@ package com.dextop.browser.ui
 import android.graphics.Bitmap
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
@@ -11,10 +12,12 @@ import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.R
 import com.dextop.browser.databinding.ItemTabBinding
 import com.dextop.browser.tabs.BrowserTab
+import kotlin.math.roundToInt
 
 class TabStripAdapter(
     private val onSelectTab: (String) -> Unit,
-    private val onCloseTab: (String) -> Unit
+    private val onCloseTab: (String) -> Unit,
+    private val onTabContextMenu: (tabId: String, anchor: View) -> Unit
 ) : ListAdapter<TabStripAdapter.TabUiItem, TabStripAdapter.TabViewHolder>(DIFF_CALLBACK) {
 
     data class TabUiItem(
@@ -22,6 +25,7 @@ class TabStripAdapter(
         val title: String,
         val favicon: Bitmap?,
         val isPrivate: Boolean,
+        val isPinned: Boolean,
         val isActive: Boolean,
         val isLoading: Boolean
     )
@@ -40,7 +44,18 @@ class TabStripAdapter(
 
         fun bind(item: TabUiItem) {
             val ctx = binding.root.context
+            val density = ctx.resources.displayMetrics.density
+            val targetWidth = ((if (item.isPinned) 124 else 172) * density).roundToInt()
+            if (binding.tabItemRoot.layoutParams.width != targetWidth) {
+                binding.tabItemRoot.layoutParams = binding.tabItemRoot.layoutParams.apply {
+                    width = targetWidth
+                }
+            }
+
             binding.tvTabTitle.text = item.title
+            binding.ivTabPin.visibility = if (item.isPinned) View.VISIBLE else View.GONE
+            binding.btnCloseTab.visibility = if (item.isPinned) View.GONE else View.VISIBLE
+
             binding.ivTabIcon.imageTintList = null
             if (item.favicon != null) {
                 binding.ivTabIcon.setImageBitmap(item.favicon)
@@ -69,14 +84,25 @@ class TabStripAdapter(
 
             binding.tabItemRoot.setOnClickListener { onSelectTab(item.id) }
             binding.btnCloseTab.setOnClickListener { onCloseTab(item.id) }
+            binding.tabItemRoot.setOnLongClickListener {
+                onTabContextMenu(item.id, binding.tabItemRoot)
+                true
+            }
 
-            // Desktop mouse middle-click closes tab
+            // Desktop mouse middle-click closes tab; right-click opens tab context menu
             binding.tabItemRoot.setOnGenericMotionListener { _, event ->
-                if (event.action == MotionEvent.ACTION_BUTTON_PRESS &&
-                    event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)
-                ) {
-                    onCloseTab(item.id)
-                    true
+                if (event.action == MotionEvent.ACTION_BUTTON_PRESS) {
+                    when {
+                        event.isButtonPressed(MotionEvent.BUTTON_TERTIARY) -> {
+                            onCloseTab(item.id)
+                            true
+                        }
+                        event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) -> {
+                            onTabContextMenu(item.id, binding.tabItemRoot)
+                            true
+                        }
+                        else -> false
+                    }
                 } else {
                     false
                 }
@@ -92,6 +118,7 @@ class TabStripAdapter(
                     title = it.title,
                     favicon = it.favicon,
                     isPrivate = it.isPrivate,
+                    isPinned = it.isPinned,
                     isActive = it.id == activeTabId,
                     isLoading = it.isLoading
                 )

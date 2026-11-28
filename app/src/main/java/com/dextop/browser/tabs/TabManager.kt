@@ -38,6 +38,12 @@ interface TabSessionCallbacks {
     fun onSessionClosed(session: GeckoSession)
 }
 
+enum class BulkCloseDirection {
+    LEFT,
+    RIGHT,
+    OTHERS
+}
+
 /**
  * Manages browser tabs, GeckoSession lifecycles, closed-tab recovery, and per-tab DeX settings.
  */
@@ -125,8 +131,10 @@ class TabManager(
 
         val current = _tabs.value
         val activeIdx = current.indexOfFirst { it.id == _activeTabId.value }
+        val firstUnpinnedIdx = current.indexOfFirst { !it.isPinned }.let { if (it < 0) current.size else it }
         _tabs.value = if (openAdjacent && activeIdx >= 0) {
-            current.toMutableList().apply { add(activeIdx + 1, tab) }
+            val insertAt = maxOf(activeIdx + 1, firstUnpinnedIdx).coerceAtMost(current.size)
+            current.toMutableList().apply { add(insertAt, tab) }
         } else {
             current + tab
         }
@@ -264,6 +272,98 @@ class TabManager(
         callbacks.onSessionClosed(closing.session)
         closing.session.close()
         return true
+    }
+
+    fun togglePinTab(tabId: String): Boolean? {
+        val current = _tabs.value
+        val idx = current.indexOfFirst { it.id == tabId }
+        if (idx < 0) return null
+        val target = current[idx]
+        val nextPinned = !target.isPinned
+        val updatedTab = target.copy(isPinned = nextPinned)
+        _tabs.value = reorderTabsAfterPinToggle(current, updatedTab, { it.isPinned }) { it.id == tabId }
+        return nextPinned
+    }
+
+    fun closeTabsToLeft(tabId: String): Int = closeTabsMatching(tabId, BulkCloseDirection.LEFT)
+
+    fun closeTabsToRight(tabId: String): Int = closeTabsMatching(tabId, BulkCloseDirection.RIGHT)
+
+    fun closeOtherTabs(tabId: String): Int = closeTabsMatching(tabId, BulkCloseDirection.OTHERS)
+
+    private fun closeTabsMatching(keepTabId: String, direction: BulkCloseDirection): Int {
+        val current = _tabs.value
+        val anchorIdx = current.indexOfFirst { it.id == keepTabId }
+        if (anchorIdx < 0) return 0
+
+        val toClose = computeBulkCloseTargets(current, anchorIdx, direction) { it.isPinned }
+        if (toClose.isEmpty()) return 0
+
+        val closingIds = toClose.mapTo(HashSet()) { it.id }
+        if (_activeTabId.value in closingIds) {
+            setActiveTabInternal(keepTabId)
+        }
+        toClose.forEach { closing ->
+            if (!closing.isPrivate && closing.url.isNotBlank()) {
+                closedTabStack.addFirst(
+                    ClosedTabRecord(
+                        url = closing.url,
+                        title = closing.title,
+                        isPrivate = false,
+                        isDesktopMode = closing.isDesktopMode
+                    )
+                )
+                if (closedTabStack.size > 20) {
+                    closedTabStack.removeLast()
+                }
+            }
+        }
+        _tabs.value = current.filterNot { it.id in closingIds }
+        toClose.forEach { closing ->
+            callbacks.onSessionClosed(closing.session)
+            closing.session.close()
+        }
+        return toClose.size
+    }
+
+    companion object {
+        fun <T> computeBulkCloseTargets(
+            items: List<T>,
+            anchorIdx: Int,
+            direction: BulkCloseDirection,
+            isPinned: (T) -> Boolean
+        ): List<T> {
+            if (anchorIdx !in items.indices) return emptyList()
+            return items.filterIndexed { index, item ->
+                if (isPinned(item)) return@filterIndexed false
+                when (direction) {
+                    BulkCloseDirection.LEFT -> index < anchorIdx
+                    BulkCloseDirection.RIGHT -> index > anchorIdx
+                    BulkCloseDirection.OTHERS -> index != anchorIdx
+                }
+            }
+        }
+
+        fun <T> reorderTabsAfterPinToggle(
+            items: List<T>,
+            toggledItem: T,
+            isPinned: (T) -> Boolean,
+            isMatch: (T) -> Boolean
+        ): List<T> {
+            val remaining = items.filterNot(isMatch)
+            val pinned = remaining.filter(isPinned)
+            val unpinned = remaining.filterNot(isPinned)
+            return pinned + toggledItem + unpinned
+        }
+
+        fun filterTabsByQuery(tabs: List<BrowserTab>, query: String): List<BrowserTab> {
+            val clean = query.trim()
+            if (clean.isEmpty()) return tabs
+            return tabs.filter { tab ->
+                tab.title.contains(clean, ignoreCase = true) ||
+                    tab.url.contains(clean, ignoreCase = true)
+            }
+        }
     }
 
     fun reopenLastClosedTab(): BrowserTab? {

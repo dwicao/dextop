@@ -5,6 +5,7 @@ const state = {
   cosmeticEnabled: true,
   indonesianEnabled: true,
   sponsorBlockEnabled: true,
+  blockYoutubeShorts: false,
   sponsorBlockCategories: [
     "sponsor",
     "selfpromo",
@@ -256,6 +257,9 @@ function connectNativeBridge() {
         if (typeof msg.sponsorBlockEnabled === "boolean") {
           state.sponsorBlockEnabled = msg.sponsorBlockEnabled;
         }
+        if (typeof msg.blockYoutubeShorts === "boolean") {
+          state.blockYoutubeShorts = msg.blockYoutubeShorts;
+        }
         if (Array.isArray(msg.sponsorBlockCategories) && msg.sponsorBlockCategories.length > 0) {
           state.sponsorBlockCategories = msg.sponsorBlockCategories.map((c) => String(c));
           sponsorBlockCache.clear();
@@ -373,6 +377,35 @@ browser.tabs.onRemoved.addListener((tabId) => {
 
 browser.webRequest.onBeforeRequest.addListener(
   (details) => {
+    const reqUrl = details.url || "";
+    const reqHost = extractHost(reqUrl);
+    if (
+      state.enabled &&
+      state.blockYoutubeShorts &&
+      reqHost &&
+      /(^|\.)(youtube\.com|youtube-nocookie\.com)$/i.test(reqHost) &&
+      !isPageAllowlisted(reqHost)
+    ) {
+      try {
+        const parsed = new URL(reqUrl);
+        if (
+          details.type === "main_frame" &&
+          (parsed.pathname === "/shorts" || parsed.pathname.startsWith("/shorts/"))
+        ) {
+          const shortsMatch = parsed.pathname.match(/^\/shorts\/([a-zA-Z0-9_-]{11})(?:[/?#]|$)/);
+          const redirectUrl = shortsMatch
+            ? `https://${reqHost}/watch?v=${shortsMatch[1]}`
+            : `https://${reqHost}/`;
+          notifyBlockedHost(reqHost, "youtube-shorts", "shorts-redirect");
+          return { redirectUrl };
+        }
+        if (/^\/youtubei\/v1\/reel(\/|$)/i.test(parsed.pathname)) {
+          notifyBlockedHost(reqHost, "youtube-shorts-api", "xmlhttprequest");
+          return { cancel: true };
+        }
+      } catch (e) {}
+    }
+
     if (shouldBlockRequest(details)) {
       notifyBlocked(details, extractHost(details.url));
       return { cancel: true };
@@ -522,6 +555,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
       enabled: siteProtected,
       indonesianEnabled: siteProtected && state.indonesianEnabled,
       sponsorBlockEnabled: siteProtected && state.sponsorBlockEnabled,
+      blockYoutubeShorts: siteProtected && state.blockYoutubeShorts,
       sponsorBlockCategories: state.sponsorBlockCategories
     });
   }

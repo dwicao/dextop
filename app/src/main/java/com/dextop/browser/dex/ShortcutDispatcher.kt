@@ -23,6 +23,7 @@ enum class BrowserShortcut {
     ZOOM_OUT,
     ZOOM_RESET,
     TOGGLE_FULLSCREEN,
+    SEARCH_TABS,
     NEW_WINDOW,
     ESCAPE,
     SWITCH_TAB_1,
@@ -83,6 +84,7 @@ object ShortcutDispatcher {
             KeyEvent.KEYCODE_H -> BrowserShortcut.OPEN_HISTORY
             KeyEvent.KEYCODE_J -> BrowserShortcut.OPEN_DOWNLOADS
             KeyEvent.KEYCODE_B -> if (isShift) BrowserShortcut.TOGGLE_BOOKMARKS_BAR else null
+            KeyEvent.KEYCODE_A -> if (isShift) BrowserShortcut.SEARCH_TABS else null
             KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD -> BrowserShortcut.ZOOM_IN
             KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> BrowserShortcut.ZOOM_OUT
             KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> BrowserShortcut.ZOOM_RESET

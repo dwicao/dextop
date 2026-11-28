@@ -1,6 +1,7 @@
 (function () {
   const STYLE_ID = "dextop-adshield-cosmetic";
   const ID_STYLE_ID = "dextop-adshield-cosmetic-id";
+  const SHORTS_STYLE_ID = "dextop-yt-shorts-cosmetic";
 
   const COSMETIC_CSS = `
     ins.adsbygoogle,
@@ -92,6 +93,85 @@
       pointer-events: none !important;
     }
   `;
+
+  // Brave yt-shorts.txt rules (https://github.com/brave/adblock-lists/blob/master/brave-lists/yt-shorts.txt)
+  const YT_SHORTS_COSMETIC_CSS = `
+    ytd-rich-section-renderer:has(a[href^="/shorts/"]),
+    ytm-reel-shelf-renderer,
+    .ytLockupViewModelWrapper:has(a[href^="/shorts/"]),
+    ytd-reel-shelf-renderer:has(a[href^="/shorts/"]),
+    ytd-reel-shelf-renderer,
+    .media-item-thumbnail-container[aria-hidden][href^="/shorts/"],
+    ytm-media-item:has(a[href^="/shorts/"]),
+    ytd-video-renderer:has(a[href^="/shorts/"]),
+    ytd-video-renderer > .ytd-video-renderer:has(a[href^="/shorts/"]),
+    ytd-rich-item-renderer:has(a[href^="/shorts/"]),
+    ytd-grid-video-renderer:has(a[href^="/shorts/"]),
+    .rich-section-content.fresh-feeds-dismissals,
+    #items.yt-horizontal-list-renderer > ytd-reel-item-renderer,
+    ytd-reel-item-renderer,
+    .pivot-shorts.pivot-bar-item-tab,
+    .yt-simple-endpoint[title="Shorts"],
+    ytd-guide-entry-renderer:has(> a[title="Shorts"]),
+    ytd-mini-guide-entry-renderer:has(> a[title="Shorts"]),
+    .ytGridShelfViewModelHost,
+    ytm-shorts-lockup-view-model-v2,
+    ytm-shorts-lockup-view-model,
+    .big-shorts-singleton,
+    [is-shorts] {
+      display: none !important;
+      visibility: hidden !important;
+      height: 0 !important;
+      min-height: 0 !important;
+      pointer-events: none !important;
+    }
+  `;
+
+  let shortsBlockerActive = false;
+  let shortsScanTimer = null;
+
+  function isYoutubePageHost() {
+    return /(^|\.)(youtube\.com|youtube-nocookie\.com)$/i.test(window.location.hostname || "");
+  }
+
+  function applyYoutubeShortsProceduralFilters() {
+    if (!shortsBlockerActive || !isYoutubePageHost()) return;
+    try {
+      const isMobileYt = /(^|\.)m\.youtube\.com$/i.test(window.location.hostname || "");
+      const shelfCandidates = document.querySelectorAll(
+        ".ytGridShelfViewModelHost, .ytd-rich-shelf-renderer, .ytChipShapeHost, ytd-rich-section-renderer, ytm-rich-section-renderer, .rich-section-content"
+      );
+      for (const el of shelfCandidates) {
+        if (!el || el.dataset.dextopShortsHidden === "1") continue;
+        if (el.matches(".rich-section-content") && isMobileYt) {
+          if (el.querySelector('a[href^="/shorts/"]') || /\bShorts\b/i.test((el.textContent || "").slice(0, 120))) {
+            el.style.setProperty("display", "none", "important");
+            el.dataset.dextopShortsHidden = "1";
+          }
+          continue;
+        }
+        if (el.querySelector('a[href^="/shorts/"]') || /\bShorts\b/i.test((el.textContent || "").trim())) {
+          el.style.setProperty("display", "none", "important");
+          el.dataset.dextopShortsHidden = "1";
+        }
+      }
+
+      const tabLabels = document.querySelectorAll(
+        "yt-tab-shape.ytTabShapeHostClickable.ytTabShapeHost > .ytTabShapeTab"
+      );
+      for (const label of tabLabels) {
+        if (!label || !/\bShorts\b/i.test((label.textContent || "").trim())) continue;
+        const tabHost = label.closest("yt-tab-shape") || label;
+        tabHost.style.setProperty("display", "none", "important");
+      }
+    } catch (e) {}
+  }
+
+  function scheduleYoutubeShortsScan() {
+    if (!shortsBlockerActive || !isYoutubePageHost()) return;
+    clearTimeout(shortsScanTimer);
+    shortsScanTimer = setTimeout(applyYoutubeShortsProceduralFilters, 80);
+  }
 
   function parseEventDetail(ev) {
     const raw = ev && ev.detail;
@@ -197,6 +277,18 @@
           if (res.indonesianEnabled) {
             injectStyle(ID_STYLE_ID, INDONESIAN_COSMETIC_CSS);
           }
+        }
+        if (res && res.blockYoutubeShorts && isYoutubePageHost()) {
+          shortsBlockerActive = true;
+          injectStyle(SHORTS_STYLE_ID, YT_SHORTS_COSMETIC_CSS);
+          applyYoutubeShortsProceduralFilters();
+          window.addEventListener("yt-navigate-finish", scheduleYoutubeShortsScan);
+          document.addEventListener("DOMContentLoaded", scheduleYoutubeShortsScan, { once: true });
+          try {
+            const shortsObserver = new MutationObserver(scheduleYoutubeShortsScan);
+            const target = document.documentElement || document;
+            shortsObserver.observe(target, { childList: true, subtree: true });
+          } catch (e) {}
         }
         const enabled = !(res && res.enabled === false);
         const sponsorBlockEnabled = !(res && res.sponsorBlockEnabled === false);

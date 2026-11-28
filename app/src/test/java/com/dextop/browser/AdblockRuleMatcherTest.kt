@@ -43,4 +43,21 @@ class AdblockRuleMatcherTest {
         assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://cdn.example.co.id/assets/banner-iklan/promo.png"))
         assertFalse(AdblockRuleMatcher.isIndonesianBlockedUrl("https://www.kompas.com/tren/read/2026/01/01/berita"))
     }
+
+    @Test
+    fun youtubeShortsHelpers_detectShortsFeedsAndVideoIds() {
+        assertTrue(AdblockRuleMatcher.isYoutubeHost("https://www.youtube.com/shorts/abc123DEF45"))
+        assertTrue(AdblockRuleMatcher.isYoutubeHost("m.youtube.com"))
+        assertFalse(AdblockRuleMatcher.isYoutubeHost("notyoutube.com"))
+
+        assertEquals(
+            "abc123DEF45",
+            AdblockRuleMatcher.extractYoutubeShortsVideoId("https://www.youtube.com/shorts/abc123DEF45?feature=share")
+        )
+        assertNull(AdblockRuleMatcher.extractYoutubeShortsVideoId("https://www.youtube.com/watch?v=abc123DEF45"))
+
+        assertTrue(AdblockRuleMatcher.isYoutubeShortsFeedUrl("https://m.youtube.com/shorts"))
+        assertTrue(AdblockRuleMatcher.isYoutubeShortsFeedUrl("https://www.youtube.com/shorts/"))
+        assertFalse(AdblockRuleMatcher.isYoutubeShortsFeedUrl("https://www.youtube.com/feed/subscriptions"))
+    }
 }

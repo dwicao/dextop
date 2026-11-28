@@ -21,6 +21,7 @@ data class AdblockStatus(
     val cosmeticEnabled: Boolean = true,
     val indonesianEnabled: Boolean = true,
     val sponsorBlockEnabled: Boolean = true,
+    val blockYoutubeShortsEnabled: Boolean = false,
     val strictEtpEnabled: Boolean = true,
     val totalBlockedSession: Long = 0L,
     val allowlistedHosts: Set<String> = emptySet(),
@@ -50,6 +51,7 @@ class AdblockManager(context: Context) {
         private const val KEY_COSMETIC_ENABLED = "cosmetic_enabled"
         private const val KEY_INDONESIAN_ENABLED = "indonesian_enabled"
         private const val KEY_SPONSORBLOCK_ENABLED = "sponsorblock_enabled"
+        private const val KEY_BLOCK_YOUTUBE_SHORTS = "block_youtube_shorts"
         private const val KEY_STRICT_ETP = "strict_etp"
         private const val KEY_ALLOWLIST = "allowlisted_hosts"
         private const val KEY_CUSTOM_RULES = "custom_blocked_domains"
@@ -124,6 +126,7 @@ class AdblockManager(context: Context) {
             cosmeticEnabled = prefs.getBoolean(KEY_COSMETIC_ENABLED, true),
             indonesianEnabled = prefs.getBoolean(KEY_INDONESIAN_ENABLED, true),
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK_ENABLED, true),
+            blockYoutubeShortsEnabled = prefs.getBoolean(KEY_BLOCK_YOUTUBE_SHORTS, false),
             strictEtpEnabled = prefs.getBoolean(KEY_STRICT_ETP, true),
             allowlistedHosts = prefs.getStringSet(KEY_ALLOWLIST, emptySet())?.toSet() ?: emptySet(),
             customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_RULES, emptySet())?.toSet() ?: emptySet()
@@ -276,6 +279,12 @@ class AdblockManager(context: Context) {
         pushConfigToExtension()
     }
 
+    fun setBlockYoutubeShortsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_YOUTUBE_SHORTS, enabled).apply()
+        _status.value = _status.value.copy(blockYoutubeShortsEnabled = enabled)
+        pushConfigToExtension()
+    }
+
     fun setStrictEtpEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STRICT_ETP, enabled).apply()
         _status.value = _status.value.copy(strictEtpEnabled = enabled)
@@ -325,6 +334,7 @@ class AdblockManager(context: Context) {
             put("cosmeticEnabled", snap.cosmeticEnabled)
             put("indonesianEnabled", snap.indonesianEnabled)
             put("sponsorBlockEnabled", snap.sponsorBlockEnabled)
+            put("blockYoutubeShorts", snap.blockYoutubeShortsEnabled)
             put("sponsorBlockCategories", JSONArray(DEFAULT_SPONSORBLOCK_CATEGORIES))
             put("allowlistedHosts", JSONArray(snap.allowlistedHosts.toList()))
             put("customBlockedDomains", JSONArray(snap.customBlockedDomains.toList()))

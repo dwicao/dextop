@@ -61,6 +61,13 @@
             android:text="SponsorBlock for YouTube (auto-skip sponsors)" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchBlockYoutubeShorts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Block YouTube Shorts (Brave yt-shorts rules)" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchStrictEtp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
