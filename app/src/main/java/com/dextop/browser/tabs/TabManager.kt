@@ -3,13 +3,13 @@ package com.dextop.browser.tabs
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.dextop.browser.BuildConfig
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.SavedSessionSnapshot
 import com.dextop.browser.data.SavedTabRecord
 import com.dextop.browser.data.UrlResolver
-import com.dextop.browser.dex.DexEnvironment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -400,6 +400,28 @@ class TabManager(
     }
 
     companion object {
+        const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
+
+        fun resolveDesktopViewportMode(desktopMode: Boolean, screenWidthDp: Int): Int {
+            if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            // Use native 1:1 CSS pixels only when window is already wide enough for desktop breakpoints (>= 1024dp);
+            // narrower phone/tablet/scaled DeX windows get Gecko's native desktop viewport instead of mobile width.
+            return if (screenWidthDp >= DESKTOP_MIN_NATIVE_VIEWPORT_DP) {
+                GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            } else {
+                GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            }
+        }
+
+        fun resolveDesktopUserAgentOverride(
+            desktopMode: Boolean,
+            stealthModeEnabled: Boolean,
+            firefoxVersion: String = BuildConfig.FIREFOX_VERSION
+        ): String? {
+            if (!desktopMode || stealthModeEnabled) return null
+            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
+        }
+
         fun <T> computeBulkCloseTargets(
             items: List<T>,
             anchorIdx: Int,
@@ -481,6 +503,12 @@ class TabManager(
         }
     }
 
+    fun refreshDesktopSettingsForAllTabs() {
+        _tabs.value.forEach { tab ->
+            applyDesktopSettings(tab.session, tab.isDesktopMode)
+        }
+    }
+
     fun refreshViewportMode(screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp) {
         _tabs.value.forEach { tab ->
             tab.session.settings.viewportMode = resolveViewportMode(tab.isDesktopMode, screenWidthDp)
@@ -490,17 +518,7 @@ class TabManager(
     private fun resolveViewportMode(
         desktopMode: Boolean,
         screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp
-    ): Int {
-        if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-        val dex = DexEnvironment.inspect(uiContext, uiContext.resources.configuration)
-        // Use native 1:1 CSS pixels (VIEWPORT_MODE_MOBILE) on Samsung DeX, external displays,
-        // or windows >= 540dp so responsive sites like GitHub profiles stay 1:1 without recursive shrink-out.
-        return if (screenWidthDp >= 540 || dex.isSamsungDex || dex.isDeskUiMode || dex.hasExternalDisplay) {
-            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-        } else {
-            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-        }
-    }
+    ): Int = resolveDesktopViewportMode(desktopMode, screenWidthDp)
 
     fun refreshTrackingProtectionForUrl(url: String?) {
         val protected = adblockManager.isProtectedForUrl(url)
@@ -551,7 +569,8 @@ class TabManager(
         isPrivate: Boolean,
         desktopMode: Boolean
     ): GeckoSession {
-        val settings = GeckoSessionSettings.Builder()
+        val stealth = adblockManager.status.value.stealthModeEnabled
+        val builder = GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
             .useTrackingProtection(adblockManager.status.value.globalEnabled)
             .userAgentMode(
@@ -562,14 +581,18 @@ class TabManager(
             .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
             .allowJavascript(true)
             .suspendMediaWhenInactive(false)
-            .build()
-        return GeckoSession(settings)
+        resolveDesktopUserAgentOverride(desktopMode, stealth)?.let { ua ->
+            builder.userAgentOverride(ua)
+        }
+        return GeckoSession(builder.build())
     }
 
     private fun applyDesktopSettings(session: GeckoSession, desktopMode: Boolean) {
+        val stealth = adblockManager.status.value.stealthModeEnabled
         session.settings.userAgentMode =
             if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
             else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        session.settings.userAgentOverride = resolveDesktopUserAgentOverride(desktopMode, stealth)
         session.settings.viewportMode = resolveViewportMode(desktopMode)
     }
 

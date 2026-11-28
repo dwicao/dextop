@@ -79,7 +79,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="True Stealth Mode (zero JS tampering, native C++ shield)" />
+            android:text="True Stealth Mode (zero JS tampering; turn off if sites force mobile view)" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchStrictEtp"

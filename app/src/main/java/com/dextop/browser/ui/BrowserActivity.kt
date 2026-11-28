@@ -1224,6 +1224,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         dialogBinding.switchStealthMode.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setStealthModeEnabled(isChecked)
+            tabManager.refreshDesktopSettingsForAllTabs()
             reloadNeeded = true
         }
 

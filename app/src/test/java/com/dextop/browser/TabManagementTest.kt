@@ -3,7 +3,9 @@ package com.dextop.browser
 import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.tabs.TabManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
+import org.mozilla.geckoview.GeckoSessionSettings
 
 class TabManagementTest {
 
@@ -61,5 +63,32 @@ class TabManagementTest {
             isMatch = { it.id == "p1" }
         )
         assertEquals(listOf("u2", "p1", "u1"), afterUnpinP1.map { it.id })
+    }
+
+    @Test
+    fun desktopViewportAndUserAgentOverride_enforceDesktopBelow1024DpAndNativeStealth() {
+        assertEquals(
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP,
+            TabManager.resolveDesktopViewportMode(desktopMode = true, screenWidthDp = 412)
+        )
+        assertEquals(
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP,
+            TabManager.resolveDesktopViewportMode(desktopMode = true, screenWidthDp = 800)
+        )
+        assertEquals(
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+            TabManager.resolveDesktopViewportMode(desktopMode = true, screenWidthDp = 1280)
+        )
+        assertEquals(
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+            TabManager.resolveDesktopViewportMode(desktopMode = false, screenWidthDp = 412)
+        )
+
+        assertNull(TabManager.resolveDesktopUserAgentOverride(desktopMode = true, stealthModeEnabled = true, firefoxVersion = "161.0"))
+        assertNull(TabManager.resolveDesktopUserAgentOverride(desktopMode = false, stealthModeEnabled = false, firefoxVersion = "161.0"))
+        assertEquals(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0",
+            TabManager.resolveDesktopUserAgentOverride(desktopMode = true, stealthModeEnabled = false, firefoxVersion = "161.0")
+        )
     }
 }
