@@ -6,6 +6,7 @@ const state = {
   indonesianEnabled: true,
   sponsorBlockEnabled: true,
   blockYoutubeShorts: false,
+  stealthMode: true,
   fingerprintingMode: "STANDARD",
   preventLanguageFingerprinting: true,
   reducedAcceptLanguage: "en-US,en;q=0.9",
@@ -271,6 +272,9 @@ function connectNativeBridge() {
         }
         if (typeof msg.blockYoutubeShorts === "boolean") {
           state.blockYoutubeShorts = msg.blockYoutubeShorts;
+        }
+        if (typeof msg.stealthMode === "boolean") {
+          state.stealthMode = msg.stealthMode;
         }
         if (typeof msg.fingerprintingMode === "string") {
           state.fingerprintingMode = msg.fingerprintingMode;
@@ -547,10 +551,6 @@ browser.webRequest.onBeforeSendHeaders.addListener(
     if (!isDesktopRequest && !reduceLang) return {};
 
     const filtered = [];
-    let sawMobile = false;
-    let sawPlatform = false;
-    let sawModel = false;
-    let sawArch = false;
     let sawAcceptLanguage = false;
 
     for (const h of headers) {
@@ -574,20 +574,12 @@ browser.webRequest.onBeforeSendHeaders.addListener(
           continue;
         }
       }
-      if (lower === "user-agent") {
+      // Never emit Chromium Sec-CH-UA-* headers from a Firefox browser (triggers anti-detect tampering).
+      if (lower.startsWith("sec-ch-ua")) {
+        continue;
+      }
+      if (lower === "user-agent" && !state.stealthMode) {
         filtered.push({ name: h.name, value: buildDesktopUaHeader(h.value) });
-      } else if (lower === "sec-ch-ua-mobile") {
-        sawMobile = true;
-        filtered.push({ name: h.name, value: "?0" });
-      } else if (lower === "sec-ch-ua-platform") {
-        sawPlatform = true;
-        filtered.push({ name: h.name, value: '"Windows"' });
-      } else if (lower === "sec-ch-ua-model") {
-        sawModel = true;
-        filtered.push({ name: h.name, value: '""' });
-      } else if (lower === "sec-ch-ua-arch") {
-        sawArch = true;
-        filtered.push({ name: h.name, value: '"x86"' });
       } else {
         filtered.push(h);
       }
@@ -598,10 +590,6 @@ browser.webRequest.onBeforeSendHeaders.addListener(
         name: "Accept-Language",
         value: reduceAcceptLanguageValue("")
       });
-    }
-    if (isDesktopRequest && (details.type === "main_frame" || details.type === "sub_frame")) {
-      if (!sawMobile) filtered.push({ name: "Sec-CH-UA-Mobile", value: "?0" });
-      if (!sawPlatform) filtered.push({ name: "Sec-CH-UA-Platform", value: '"Windows"' });
     }
 
     return { requestHeaders: filtered };
@@ -623,6 +611,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
       indonesianEnabled: siteProtected && state.indonesianEnabled,
       sponsorBlockEnabled: siteProtected && state.sponsorBlockEnabled,
       blockYoutubeShorts: siteProtected && state.blockYoutubeShorts,
+      stealthMode: state.stealthMode,
       fingerprintingMode: siteProtected ? state.fingerprintingMode : "OFF",
       preventLanguageFingerprinting: siteProtected && state.preventLanguageFingerprinting,
       reducedLanguageTag: (state.reducedAcceptLanguage || "en-US").split(",")[0].split(";")[0].trim(),

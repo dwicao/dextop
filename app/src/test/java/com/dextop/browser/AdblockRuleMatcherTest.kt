@@ -1,6 +1,7 @@
 package com.dextop.browser
 
 import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.adblock.AdblockStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,5 +79,12 @@ class AdblockRuleMatcherTest {
             "en-US,en;q=0.9",
             AdblockRuleMatcher.buildReducedAcceptLanguage("id-ID,en-US;q=0.8", strictEnglishOnly = true)
         )
+    }
+
+    @Test
+    fun stealthMode_isEnabledByDefaultInAdblockStatus() {
+        val defaults = AdblockStatus()
+        assertTrue(defaults.stealthModeEnabled)
+        assertTrue(defaults.preventLanguageFingerprinting)
     }
 }

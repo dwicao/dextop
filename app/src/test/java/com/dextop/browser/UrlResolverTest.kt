@@ -42,6 +42,16 @@ class UrlResolverTest {
     }
 
     @Test
+    fun resolveNewTabPageUrl_handlesBlankPresetsAndCustomDomains() {
+        assertEquals(UrlResolver.DEFAULT_HOME_URL, UrlResolver.resolveNewTabPageUrl("   "))
+        assertEquals("about:blank", UrlResolver.resolveNewTabPageUrl("about:blank"))
+        assertEquals("about:blank", UrlResolver.resolveNewTabPageUrl("BLANK"))
+        assertEquals("https://google.com", UrlResolver.resolveNewTabPageUrl("google.com"))
+        assertEquals("https://github.com/dwicao", UrlResolver.resolveNewTabPageUrl("https://github.com/dwicao"))
+        assertEquals("https://www.google.com/", SearchEngine.GOOGLE.homePageUrl)
+    }
+
+    @Test
     fun buildAddressSuggestions_ranksHostPrefixDeduplicatesAndIncludesSources() {
         val history = listOf(
             HistoryEntry("Mozilla Docs", "https://developer.mozilla.org/en-US/"),

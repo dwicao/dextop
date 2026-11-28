@@ -57,6 +57,9 @@
         android:id="@+id/action_search_engine"
         android:title="Search Engine…" />
     <item
+        android:id="@+id/action_new_tab_page"
+        android:title="New Tab &amp; Home Page…" />
+    <item
         android:id="@+id/action_default_browser"
         android:title="Set as Default Browser" />
     <item

@@ -68,6 +68,7 @@ import com.dextop.browser.databinding.DialogEngineUpdaterBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.databinding.DialogMcpBinding
+import com.dextop.browser.databinding.DialogNewTabPageBinding
 import com.dextop.browser.databinding.DialogPrivacyStatsBinding
 import com.dextop.browser.databinding.DialogSecureDnsBinding
 import com.dextop.browser.databinding.DialogTabSearchBinding
@@ -1110,6 +1111,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     showSearchEngineDialog()
                     true
                 }
+                R.id.action_new_tab_page -> {
+                    showNewTabPageDialog()
+                    true
+                }
                 R.id.action_default_browser -> {
                     promptDefaultBrowser()
                     true
@@ -1154,6 +1159,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dialogBinding.switchSponsorBlock.isChecked = status.sponsorBlockEnabled
         dialogBinding.switchBlockYoutubeShorts.isChecked = status.blockYoutubeShortsEnabled
         dialogBinding.switchPreventLangFp.isChecked = status.preventLanguageFingerprinting
+        dialogBinding.switchStealthMode.isChecked = status.stealthModeEnabled
         dialogBinding.switchStrictEtp.isChecked = status.strictEtpEnabled
 
         fun refreshShieldActionLabels() {
@@ -1213,6 +1219,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         dialogBinding.switchPreventLangFp.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setPreventLanguageFingerprinting(isChecked)
+            reloadNeeded = true
+        }
+
+        dialogBinding.switchStealthMode.setOnCheckedChangeListener { _, isChecked ->
+            app.adblockManager.setStealthModeEnabled(isChecked)
             reloadNeeded = true
         }
 
@@ -1375,8 +1386,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             statsBinding.tvStatProtectionsSummary.text = buildString {
                 append("• AdShield Blocker: ${if (s.globalEnabled) "Active" else "Paused"}\n")
+                append("• True Stealth Mode: ${if (s.stealthModeEnabled) "Active (native C++ shield, zero JS tampering)" else "Off (JS compatibility overrides)"}\n")
                 append("• Block Fingerprinting: ${s.fingerprintingMode.label}\n")
-                append("• Language Privacy: ${if (s.preventLanguageFingerprinting) "Active (reduced Accept-Language & navigator.languages)" else "Off"}\n")
+                append("• Language Privacy: ${if (s.preventLanguageFingerprinting) "Active (reduced HTTP Accept-Language)" else "Off"}\n")
                 append("• YouTube Shorts Filter: ${if (s.blockYoutubeShortsEnabled) "Active" else "Off"}\n")
                 append("• Secure DNS (DoH): $dnsSummary")
             }
@@ -1760,6 +1772,74 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 dialog.dismiss()
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showNewTabPageDialog() {
+        val dialogBinding = DialogNewTabPageBinding.inflate(layoutInflater)
+        val currentHome = app.repository.homeUrl
+        val activeUrl = tabManager.activeTab()?.url.orEmpty().trim()
+        val hasUsableCurrent = activeUrl.startsWith("http://", ignoreCase = true) ||
+            activeUrl.startsWith("https://", ignoreCase = true)
+
+        dialogBinding.etNewTabUrl.setText(currentHome)
+        dialogBinding.rbNewTabCurrent.visibility = if (hasUsableCurrent) View.VISIBLE else View.GONE
+        if (hasUsableCurrent) {
+            dialogBinding.rbNewTabCurrent.text = "Use Current Page (${UrlResolver.displayHost(activeUrl).ifBlank { activeUrl }})"
+        }
+
+        val initialPresetId = when (currentHome.trim().trimEnd('/').lowercase()) {
+            "https://www.google.com", "https://google.com" -> R.id.rbNewTabGoogle
+            "https://duckduckgo.com" -> R.id.rbNewTabDuckDuckGo
+            "https://search.brave.com" -> R.id.rbNewTabBrave
+            "https://www.startpage.com", "https://startpage.com" -> R.id.rbNewTabStartpage
+            "about:blank" -> R.id.rbNewTabBlank
+            else -> R.id.rbNewTabCustom
+        }
+        dialogBinding.rgNewTabPresets.check(initialPresetId)
+
+        var updatingProgrammatically = false
+        dialogBinding.rgNewTabPresets.setOnCheckedChangeListener { _, checkedId ->
+            if (updatingProgrammatically) return@setOnCheckedChangeListener
+            val presetUrl = when (checkedId) {
+                R.id.rbNewTabCurrent -> activeUrl
+                R.id.rbNewTabGoogle -> SearchEngine.GOOGLE.homePageUrl
+                R.id.rbNewTabDuckDuckGo -> SearchEngine.DUCKDUCKGO.homePageUrl
+                R.id.rbNewTabBrave -> SearchEngine.BRAVE.homePageUrl
+                R.id.rbNewTabStartpage -> SearchEngine.STARTPAGE.homePageUrl
+                R.id.rbNewTabBlank -> UrlResolver.BLANK_PAGE_URL
+                else -> return@setOnCheckedChangeListener
+            }
+            updatingProgrammatically = true
+            dialogBinding.etNewTabUrl.setText(presetUrl)
+            dialogBinding.etNewTabUrl.setSelection(presetUrl.length)
+            updatingProgrammatically = false
+        }
+
+        dialogBinding.etNewTabUrl.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingProgrammatically) return
+                updatingProgrammatically = true
+                dialogBinding.rgNewTabPresets.check(R.id.rbNewTabCustom)
+                updatingProgrammatically = false
+            }
+        })
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("New Tab & Home Page")
+            .setView(dialogBinding.root)
+            .setNeutralButton("Reset Default") { _, _ ->
+                app.repository.homeUrl = UrlResolver.DEFAULT_HOME_URL
+                Toast.makeText(this, "New Tab reset to ${UrlResolver.DEFAULT_HOME_URL}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val resolved = UrlResolver.resolveNewTabPageUrl(dialogBinding.etNewTabUrl.text?.toString().orEmpty())
+                app.repository.homeUrl = resolved
+                Toast.makeText(this, "New Tab page saved: $resolved", Toast.LENGTH_SHORT).show()
+            }
             .show()
     }
 

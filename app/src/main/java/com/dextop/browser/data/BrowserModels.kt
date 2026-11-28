@@ -3,11 +3,15 @@ package com.dextop.browser.data
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-enum class SearchEngine(val label: String, val searchUrlTemplate: String) {
-    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
-    GOOGLE("Google", "https://www.google.com/search?q=%s"),
-    BRAVE("Brave Search", "https://search.brave.com/search?q=%s"),
-    STARTPAGE("Startpage", "https://www.startpage.com/sp/search?query=%s")
+enum class SearchEngine(
+    val label: String,
+    val searchUrlTemplate: String,
+    val homePageUrl: String
+) {
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s", "https://duckduckgo.com/"),
+    GOOGLE("Google", "https://www.google.com/search?q=%s", "https://www.google.com/"),
+    BRAVE("Brave Search", "https://search.brave.com/search?q=%s", "https://search.brave.com/"),
+    STARTPAGE("Startpage", "https://www.startpage.com/sp/search?query=%s", "https://www.startpage.com/")
 }
 
 data class BookmarkItem(
@@ -96,6 +100,16 @@ object UrlResolver {
         Regex("^(localhost|\\d{1,3}(\\.\\d{1,3}){3}|\\[[0-9a-fA-F:]+])(:\\d+)?(/.*)?$")
 
     const val DEFAULT_HOME_URL = "https://duckduckgo.com/"
+    const val BLANK_PAGE_URL = "about:blank"
+
+    fun resolveNewTabPageUrl(rawInput: String): String {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return DEFAULT_HOME_URL
+        if (trimmed.equals("about:blank", ignoreCase = true) || trimmed.equals("blank", ignoreCase = true)) {
+            return BLANK_PAGE_URL
+        }
+        return resolveInput(trimmed, SearchEngine.DUCKDUCKGO)
+    }
 
     fun resolveInput(rawInput: String, searchEngine: SearchEngine): String {
         val trimmed = rawInput.trim()

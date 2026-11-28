@@ -311,6 +311,7 @@
           sponsorBlockCategories: (res && res.sponsorBlockCategories) || []
         });
         dispatchBridgeEvent("dextop-privacy-state", {
+          stealthMode: !(res && res.stealthMode === false),
           fingerprintingMode: (res && res.fingerprintingMode) || "STANDARD",
           preventLanguageFingerprinting: !(res && res.preventLanguageFingerprinting === false),
           reducedLanguageTag: (res && res.reducedLanguageTag) || ""

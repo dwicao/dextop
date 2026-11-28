@@ -75,6 +75,13 @@
             android:text="Prevent fingerprinting via language settings" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchStealthMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="True Stealth Mode (zero JS tampering, native C++ shield)" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchStrictEtp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

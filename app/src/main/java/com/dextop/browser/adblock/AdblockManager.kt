@@ -62,6 +62,7 @@ data class AdblockStatus(
     val blockYoutubeShortsEnabled: Boolean = false,
     val strictEtpEnabled: Boolean = true,
     val fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
+    val stealthModeEnabled: Boolean = true,
     val preventLanguageFingerprinting: Boolean = true,
     val secureDnsMode: SecureDnsMode = SecureDnsMode.AUTOMATIC,
     val secureDnsProvider: SecureDnsProvider = SecureDnsProvider.CLOUDFLARE,
@@ -116,6 +117,7 @@ class AdblockManager(context: Context) {
         private const val KEY_BLOCK_YOUTUBE_SHORTS = "block_youtube_shorts"
         private const val KEY_STRICT_ETP = "strict_etp"
         private const val KEY_FINGERPRINTING_MODE = "fingerprinting_mode"
+        private const val KEY_STEALTH_MODE = "stealth_mode_enabled"
         private const val KEY_PREVENT_LANG_FP = "prevent_lang_fp"
         private const val KEY_SECURE_DNS_MODE = "secure_dns_mode"
         private const val KEY_SECURE_DNS_PROVIDER = "secure_dns_provider"
@@ -218,6 +220,7 @@ class AdblockManager(context: Context) {
             blockYoutubeShortsEnabled = prefs.getBoolean(KEY_BLOCK_YOUTUBE_SHORTS, false),
             strictEtpEnabled = prefs.getBoolean(KEY_STRICT_ETP, true),
             fingerprintingMode = FingerprintingMode.fromStored(prefs.getString(KEY_FINGERPRINTING_MODE, null)),
+            stealthModeEnabled = prefs.getBoolean(KEY_STEALTH_MODE, true),
             preventLanguageFingerprinting = prefs.getBoolean(KEY_PREVENT_LANG_FP, true),
             secureDnsMode = SecureDnsMode.fromStored(prefs.getString(KEY_SECURE_DNS_MODE, null)),
             secureDnsProvider = SecureDnsProvider.fromStored(prefs.getString(KEY_SECURE_DNS_PROVIDER, null)),
@@ -536,6 +539,12 @@ class AdblockManager(context: Context) {
         pushConfigToExtension()
     }
 
+    fun setStealthModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STEALTH_MODE, enabled).apply()
+        _status.value = _status.value.copy(stealthModeEnabled = enabled)
+        pushConfigToExtension()
+    }
+
     fun setPreventLanguageFingerprinting(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PREVENT_LANG_FP, enabled).apply()
         _status.value = _status.value.copy(preventLanguageFingerprinting = enabled)
@@ -604,6 +613,7 @@ class AdblockManager(context: Context) {
             put("sponsorBlockEnabled", snap.sponsorBlockEnabled)
             put("blockYoutubeShorts", snap.blockYoutubeShortsEnabled)
             put("fingerprintingMode", snap.fingerprintingMode.name)
+            put("stealthMode", snap.stealthModeEnabled)
             put("preventLanguageFingerprinting", snap.preventLanguageFingerprinting)
             put(
                 "reducedAcceptLanguage",
