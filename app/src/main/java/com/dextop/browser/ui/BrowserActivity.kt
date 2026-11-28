@@ -1135,10 +1135,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             tab.isSecure -> "Connection is secure (HTTPS / TLS)"
             else -> "Not secure (Plain HTTP / Unencrypted)"
         }
-        val host = tab.securityHost.ifBlank { UrlResolver.extractHost(tab.url).ifBlank { "—" } }
+        val normalizedHost = AdblockRuleMatcher.normalizeHost(tab.url)
+        val host = tab.securityHost.ifBlank { normalizedHost ?: "—" }
+        val status = app.adblockManager.status.value
         val adShieldLine = when {
-            app.adblockManager.isHostAllowlisted(tab.url) -> "Paused on this site"
-            app.adblockManager.status.value.globalEnabled -> "Active"
+            normalizedHost != null && normalizedHost in status.allowlistedHosts -> "Paused on this site"
+            status.globalEnabled -> "Active"
             else -> "Globally off"
         }
         val details = buildString {
