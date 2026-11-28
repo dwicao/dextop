@@ -340,6 +340,30 @@ class DextopMcpServer(
                         )
                     )
                 )
+                .put(
+                    tool(
+                        "gemini_web_status",
+                        "Check if a logged-in Gemini Web tab (gemini.google.com) is open and ready in Dextop.",
+                        schema(
+                            JSONObject()
+                                .put("openIfMissing", boolProp("Open gemini.google.com/app if no Gemini tab is open (default false)"))
+                        )
+                    )
+                )
+                .put(
+                    tool(
+                        "gemini_web_prompt",
+                        "Submit a prompt to logged-in Gemini Web (gemini.google.com) inside Dextop, wait until streaming finishes, and return the Markdown reply.",
+                        schema(
+                            JSONObject()
+                                .put("prompt", strProp("Prompt text to send to Gemini Web"))
+                                .put("newChat", boolProp("Start a fresh Gemini conversation at gemini.google.com/app before sending (default false)"))
+                                .put("openIfMissing", boolProp("Open Gemini tab automatically if not open (default true)"))
+                                .put("timeoutMs", intProp("Max wait in ms for full response (default 120000)")),
+                            listOf("prompt")
+                        )
+                    )
+                )
         }
 
         /**
@@ -569,7 +593,7 @@ class DextopMcpServer(
 
     private fun handleClient(client: Socket) {
         client.use { sock ->
-            sock.soTimeout = 30_000
+            sock.soTimeout = 150_000
             val input = BufferedInputStream(sock.getInputStream())
             val reqLine = readAsciiLine(input) ?: return
             val parts = reqLine.split(" ")

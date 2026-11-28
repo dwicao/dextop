@@ -1,6 +1,7 @@
 package com.dextop.browser
 
 import com.dextop.browser.agent.McpProtocol
+import com.dextop.browser.mcp.DextopMcpServer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,5 +58,19 @@ class McpProtocolTest {
         assertTrue(McpProtocol.isReadOnlyTool("workspace_search_files"))
         assertFalse(McpProtocol.isReadOnlyTool("workspace_edit_file"))
         assertFalse(McpProtocol.isReadOnlyTool("workspace_run_command"))
+    }
+
+    @Test
+    fun dextopMcpServer_advertisesWorkspaceAndGeminiWebTools() {
+        val defs = DextopMcpServer.toolDefinitions()
+        val names = buildSet {
+            for (i in 0 until defs.length()) {
+                add(defs.getJSONObject(i).getString("name"))
+            }
+        }
+        assertTrue(names.contains("gemini_web_status"))
+        assertTrue(names.contains("gemini_web_prompt"))
+        assertTrue(names.contains("workspace_read_file"))
+        assertTrue(names.contains("workspace_edit_file"))
     }
 }

@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.17",
-  "versionCode": 18,
-  "tag": "v1.0.17",
+  "versionName": "1.0.18",
+  "versionCode": 19,
+  "tag": "v1.0.18",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.17/Dextop-v1.0.17-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.17/Dextop-v1.0.17-release.apk.sha256",
-  "releaseNotes": "Add Gemini Web Agentic Coding Mode (gemini.google.com MCP HUD + auto tool loop), built-in workspace_* coding tools (also exposed via Dextop MCP Server :38901), and external MCP HTTP + Bearer integration.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.18/Dextop-v1.0.18-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.18/Dextop-v1.0.18-release.apk.sha256",
+  "releaseNotes": "Expose gemini_web_prompt & gemini_web_status MCP tools so Antigravity Go can use logged-in Gemini Web in Dextop as a full agentic coding backend.",
   "publishedAt": "2026-11-28"
 }

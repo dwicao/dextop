@@ -499,8 +499,367 @@ class DextopMcpBridge(private val app: DextopApp) {
                 DextopMcpServer.ToolExecutionResult.text(res.output, isError = !res.ok)
             }
 
+            "gemini_web_status" -> executeGeminiWebStatus(host, args)
+
+            "gemini_web_prompt" -> executeGeminiWebPrompt(host, args)
+
             else -> DextopMcpServer.ToolExecutionResult.text("Unknown tool: $name", true)
         }
+    }
+
+    private fun resolveOrOpenGeminiTab(
+        host: Host,
+        openIfMissing: Boolean,
+        navigateFreshApp: Boolean
+    ): BrowserTab? {
+        val tm = host.browserTabManager()
+        val active = tm.activeTab()
+        val existing = if (active != null && isGeminiWebUrl(active.url)) {
+            active
+        } else {
+            tm.tabs.value.lastOrNull { isGeminiWebUrl(it.url) }
+        }
+
+        if (existing != null) {
+            if (navigateFreshApp && !isFreshGeminiAppUrl(existing.url)) {
+                runOnMainSync {
+                    tm.selectTab(existing.id)
+                    existing.session.loadUri("https://gemini.google.com/app")
+                }
+                waitForTabLoad(tm, existing.id, 15_000L)
+                Thread.sleep(600L)
+            }
+            return tm.tabs.value.firstOrNull { it.id == existing.id } ?: existing
+        }
+
+        if (!openIfMissing) return null
+        val opened = runOnMainSync {
+            tm.openNewTab(
+                initialUrl = "https://gemini.google.com/app",
+                isPrivate = false,
+                desktopMode = host.defaultDesktopMode(),
+                select = true
+            )
+        } ?: return null
+        waitForTabLoad(tm, opened.id, 20_000L)
+        Thread.sleep(900L)
+        return tm.tabs.value.firstOrNull { it.id == opened.id } ?: opened
+    }
+
+    private fun isGeminiWebUrl(url: String?): Boolean {
+        val u = url?.lowercase().orEmpty()
+        return u.startsWith("https://gemini.google.com") || u.startsWith("http://gemini.google.com")
+    }
+
+    private fun isFreshGeminiAppUrl(url: String?): Boolean {
+        val clean = url?.substringBefore('?')?.trimEnd('/')?.lowercase().orEmpty()
+        return clean == "https://gemini.google.com/app" || clean == "https://gemini.google.com"
+    }
+
+    private fun executeGeminiWebStatus(
+        host: Host?,
+        args: JSONObject
+    ): DextopMcpServer.ToolExecutionResult {
+        if (host == null) return noUiError()
+        val openIfMissing = args.optBoolean("openIfMissing", false)
+        val tab = resolveOrOpenGeminiTab(
+            host = host,
+            openIfMissing = openIfMissing,
+            navigateFreshApp = false
+        ) ?: return DextopMcpServer.ToolExecutionResult.json(
+            JSONObject()
+                .put("ok", true)
+                .put("tabFound", false)
+                .put("loggedIn", false)
+                .put("composerReady", false)
+                .put("message", "No gemini.google.com tab open in Dextop")
+        )
+
+        val statusRes = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 10_000L)
+        val payload = JSONObject()
+            .put("ok", statusRes.optBoolean("ok", true))
+            .put("tabFound", true)
+            .put("tabId", tab.id)
+            .put("url", statusRes.optString("url", tab.url))
+            .put("loggedIn", !statusRes.optBoolean("needsSignIn", false))
+            .put("composerReady", statusRes.optBoolean("composerReady", false))
+            .put("streaming", statusRes.optBoolean("streaming", false))
+            .put("responseCount", statusRes.optInt("responseCount", 0))
+        return DextopMcpServer.ToolExecutionResult.json(payload)
+    }
+
+    private fun executeGeminiWebPrompt(
+        host: Host?,
+        args: JSONObject
+    ): DextopMcpServer.ToolExecutionResult {
+        if (host == null) return noUiError()
+        val prompt = args.optString("prompt", "")
+        if (prompt.isBlank()) {
+            return DextopMcpServer.ToolExecutionResult.text("Missing required argument: prompt", true)
+        }
+        val newChat = args.optBoolean("newChat", false)
+        val openIfMissing = args.optBoolean("openIfMissing", true)
+        val timeoutMs = args.optLong("timeoutMs", 120_000L).coerceIn(5_000L, 140_000L)
+
+        val tab = resolveOrOpenGeminiTab(
+            host = host,
+            openIfMissing = openIfMissing,
+            navigateFreshApp = newChat
+        ) ?: return DextopMcpServer.ToolExecutionResult.text(
+            "Unable to locate or open gemini.google.com in Dextop",
+            isError = true
+        )
+
+        val startAt = System.currentTimeMillis()
+        // Wait briefly for SPA hydration if composer isn't mounted immediately after navigation
+        var readyCheck = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 8_000L)
+        while (!readyCheck.optBoolean("composerReady", false) &&
+            !readyCheck.optBoolean("needsSignIn", false) &&
+            System.currentTimeMillis() - startAt < 10_000L
+        ) {
+            Thread.sleep(450L)
+            readyCheck = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 8_000L)
+        }
+
+        if (readyCheck.optBoolean("needsSignIn", false)) {
+            return DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", "Gemini Web requires Google sign-in in Dextop before sending prompts.")
+                    .put("url", readyCheck.optString("url", tab.url)),
+                isError = true
+            )
+        }
+        if (!readyCheck.optBoolean("composerReady", false)) {
+            return DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", "Gemini Web composer input was not ready on tab ${tab.url}")
+                    .put("url", readyCheck.optString("url", tab.url)),
+                isError = true
+            )
+        }
+
+        val submitJs = buildGeminiSubmitJs(prompt)
+        val submitRes = app.adblockManager.executeScriptInTab(tab.url, submitJs, 12_000L)
+        if (!submitRes.optBoolean("ok", false)) {
+            return DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", submitRes.optString("error", "Failed to submit prompt to Gemini Web")),
+                isError = true
+            )
+        }
+
+        val prevCount = submitRes.optInt("prevResponseCount", 0)
+        val prevText = submitRes.optString("prevLastText", "")
+
+        var latestText = ""
+        var sawNewResponse = false
+        var stablePolls = 0
+        var lastPolledText = ""
+
+        while (System.currentTimeMillis() - startAt < timeoutMs) {
+            Thread.sleep(650L)
+            val snap = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 8_000L)
+            if (snap.optBoolean("needsSignIn", false)) {
+                return DextopMcpServer.ToolExecutionResult.json(
+                    JSONObject().put("ok", false).put("error", "Session redirected to sign-in."),
+                    isError = true
+                )
+            }
+            val curCount = snap.optInt("responseCount", 0)
+            val curText = snap.optString("text", "")
+            val streaming = snap.optBoolean("streaming", false)
+
+            if (curCount > prevCount || (curText.isNotBlank() && curText != prevText)) {
+                sawNewResponse = true
+            }
+            if (sawNewResponse) {
+                latestText = curText
+                if (!streaming && curText.isNotBlank() && curText == lastPolledText) {
+                    stablePolls++
+                    if (stablePolls >= 2) {
+                        val elapsed = System.currentTimeMillis() - startAt
+                        return DextopMcpServer.ToolExecutionResult.json(
+                            JSONObject()
+                                .put("ok", true)
+                                .put("replyText", latestText)
+                                .put("url", snap.optString("url", tab.url))
+                                .put("tabId", tab.id)
+                                .put("streamingComplete", true)
+                                .put("elapsedMs", elapsed)
+                        )
+                    }
+                } else {
+                    stablePolls = 0
+                }
+                lastPolledText = curText
+            }
+        }
+
+        val elapsed = System.currentTimeMillis() - startAt
+        return if (latestText.isNotBlank()) {
+            DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", true)
+                    .put("replyText", latestText)
+                    .put("url", tab.url)
+                    .put("tabId", tab.id)
+                    .put("streamingComplete", false)
+                    .put("elapsedMs", elapsed)
+            )
+        } else {
+            DextopMcpServer.ToolExecutionResult.json(
+                JSONObject()
+                    .put("ok", false)
+                    .put("error", "Timed out after ${elapsed}ms waiting for Gemini Web response"),
+                isError = true
+            )
+        }
+    }
+
+    private fun buildGeminiSubmitJs(prompt: String): String {
+        val quotedPrompt = JSONObject.quote(prompt)
+        return """
+            (function () {
+              try {
+                var blocks = document.querySelectorAll('model-response message-content, model-response .model-response-text, .response-container-content .markdown');
+                if (blocks.length === 0) blocks = document.querySelectorAll('model-response');
+                var prevResponseCount = blocks.length;
+                var prevLastText = prevResponseCount > 0 ? (blocks[prevResponseCount - 1].innerText || '').trim() : '';
+
+                var selectors = [
+                  'rich-textarea div.ql-editor[contenteditable="true"]',
+                  'rich-textarea [contenteditable="true"]',
+                  'div.ql-editor[contenteditable="true"]',
+                  'div[role="textbox"][contenteditable="true"]',
+                  'textarea[aria-label*="prompt" i]',
+                  'textarea'
+                ];
+                var composer = null;
+                for (var i = 0; i < selectors.length; i++) {
+                  var el = document.querySelector(selectors[i]);
+                  if (el && el.offsetParent !== null) { composer = el; break; }
+                }
+                if (!composer) return JSON.stringify({ ok: false, error: 'Composer not found on gemini.google.com' });
+
+                var text = $quotedPrompt;
+                composer.focus();
+                if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+                  var desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(composer), 'value');
+                  if (desc && desc.set) desc.set.call(composer, text);
+                  else composer.value = text;
+                  composer.dispatchEvent(new Event('input', { bubbles: true }));
+                  composer.dispatchEvent(new Event('change', { bubbles: true }));
+                } else {
+                  try {
+                    var sel = window.getSelection();
+                    var range = document.createRange();
+                    range.selectNodeContents(composer);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    if (!document.execCommand('insertText', false, text)) {
+                      composer.textContent = text;
+                    }
+                  } catch (e) {
+                    composer.textContent = text;
+                  }
+                  composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+                }
+
+                var sendSelectors = [
+                  'button.send-button',
+                  'button[aria-label*="Send" i]',
+                  'button[aria-label*="Kirim" i]',
+                  'button[mattooltip*="Send" i]'
+                ];
+                var sendBtn = null;
+                for (var j = 0; j < sendSelectors.length; j++) {
+                  var b = document.querySelector(sendSelectors[j]);
+                  if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { sendBtn = b; break; }
+                }
+                if (sendBtn) {
+                  sendBtn.click();
+                } else {
+                  composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                }
+                return JSON.stringify({ ok: true, prevResponseCount: prevResponseCount, prevLastText: prevLastText });
+              } catch (e) {
+                return JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e) });
+              }
+            })();
+        """.trimIndent()
+    }
+
+    companion object {
+        private val GEMINI_SNAPSHOT_JS = """
+            (function () {
+              try {
+                var href = String(window.location.href || '');
+                var needsSignIn = href.indexOf('accounts.google.com') !== -1 ||
+                  Boolean(document.querySelector('a[href*="accounts.google.com/ServiceLogin"]'));
+
+                var compSelectors = [
+                  'rich-textarea div.ql-editor[contenteditable="true"]',
+                  'rich-textarea [contenteditable="true"]',
+                  'div.ql-editor[contenteditable="true"]',
+                  'div[role="textbox"][contenteditable="true"]',
+                  'textarea[aria-label*="prompt" i]',
+                  'textarea'
+                ];
+                var composerReady = false;
+                for (var i = 0; i < compSelectors.length; i++) {
+                  var c = document.querySelector(compSelectors[i]);
+                  if (c && c.offsetParent !== null) { composerReady = true; break; }
+                }
+
+                var stopSelectors = [
+                  'button[aria-label*="Stop" i]',
+                  'button[aria-label*="Hentikan" i]',
+                  'button.stop-button',
+                  'mat-icon[fonticon="stop"]',
+                  '[data-test-id="stop-button"]'
+                ];
+                var streaming = false;
+                for (var j = 0; j < stopSelectors.length; j++) {
+                  var s = document.querySelector(stopSelectors[j]);
+                  if (s && s.offsetParent !== null) { streaming = true; break; }
+                }
+
+                var blocks = document.querySelectorAll('model-response message-content, model-response .model-response-text, .response-container-content .markdown');
+                if (blocks.length === 0) blocks = document.querySelectorAll('model-response');
+                var responseCount = blocks.length;
+                var text = '';
+                if (responseCount > 0) {
+                  var clone = blocks[responseCount - 1].cloneNode(true);
+                  var pres = clone.querySelectorAll('pre');
+                  for (var p = 0; p < pres.length; p++) {
+                    var codeEl = pres[p].querySelector('code');
+                    var cls = codeEl ? (codeEl.className || '') : (pres[p].className || '');
+                    var langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+                    var lang = langMatch ? langMatch[1] : '';
+                    var codeBody = codeEl ? (codeEl.textContent || '') : (pres[p].textContent || '');
+                    var replacement = document.createTextNode('\n```' + lang + '\n' + codeBody.replace(/\n$/, '') + '\n```\n');
+                    pres[p].parentNode.replaceChild(replacement, pres[p]);
+                  }
+                  text = (clone.innerText || clone.textContent || '').trim();
+                }
+
+                return JSON.stringify({
+                  ok: true,
+                  url: href,
+                  needsSignIn: needsSignIn && !composerReady,
+                  composerReady: composerReady,
+                  streaming: streaming,
+                  responseCount: responseCount,
+                  text: text
+                });
+              } catch (e) {
+                return JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e) });
+              }
+            })();
+        """.trimIndent()
     }
 
     private fun resolveTab(tabManager: TabManager, tabId: String): BrowserTab? {
