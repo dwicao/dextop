@@ -52,6 +52,8 @@ jobs:
           echo "$CERTS" | grep -q "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
 
           VERSION=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([0-9.]+)".*/\1/')
+          VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          GECKOVIEW_VERSION=$(grep -E '^geckoview\s*=' gradle/libs.versions.toml | sed -E 's/.*"([^"]+)".*/\1/')
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
             TAG="${{ inputs.tag }}"
@@ -63,9 +65,48 @@ jobs:
           cp "$APK" "$OUT"
           ( cd out && sha256sum "Dextop-${TAG}-release.apk" > "Dextop-${TAG}-release.apk.sha256" )
 
+          VERSION_NAME="${TAG#v}" \
+          VERSION_CODE="$VERSION_CODE" \
+          TAG_NAME="$TAG" \
+          GECKOVIEW_VERSION="$GECKOVIEW_VERSION" \
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+
+          tag = os.environ["TAG_NAME"]
+          vn = os.environ["VERSION_NAME"]
+          vc = int(os.environ["VERSION_CODE"])
+          gv = os.environ["GECKOVIEW_VERSION"]
+
+          existing_notes = ""
+          if os.path.exists("version.json"):
+              try:
+                  old = json.load(open("version.json"))
+                  if old.get("tag") == tag or old.get("versionName") == vn:
+                      existing_notes = str(old.get("releaseNotes", "")).strip()
+              except Exception:
+                  pass
+
+          payload = {
+              "versionName": vn,
+              "versionCode": vc,
+              "tag": tag,
+              "geckoviewVersion": gv,
+              "apkUrl": f"https://github.com/dwicao/dextop/releases/download/{tag}/Dextop-{tag}-release.apk",
+              "sha256Url": f"https://github.com/dwicao/dextop/releases/download/{tag}/Dextop-{tag}-release.apk.sha256",
+              "releaseNotes": existing_notes or f"Dextop {tag} release with GeckoView {gv}.",
+              "publishedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+          }
+          with open("out/version.json", "w") as f:
+              json.dump(payload, f, indent=2)
+              f.write("\n")
+          PY
+
           ls -lh out/
+          cat out/version.json
           echo "apk=$OUT" >> "$GITHUB_OUTPUT"
           echo "sha=out/Dextop-${TAG}-release.apk.sha256" >> "$GITHUB_OUTPUT"
+          echo "version_json=out/version.json" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
@@ -82,6 +123,6 @@ jobs:
           files: |
             ${{ steps.pkg.outputs.apk }}
             ${{ steps.pkg.outputs.sha }}
-            version.json
+            ${{ steps.pkg.outputs.version_json }}
           draft: false
           prerelease: false

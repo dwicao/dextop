@@ -1581,7 +1581,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         updBinding.tvEngineBundledInfo.text = buildString {
             append("• Dextop App: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n")
             append("• GeckoEngine: GeckoView ${BuildConfig.GECKOVIEW_VERSION}\n")
-            append("• Desktop Spoof UA: Firefox ${BuildConfig.FIREFOX_VERSION} (Windows 10)")
+            append("• Desktop UA: Firefox ${BuildConfig.FIREFOX_VERSION} (True Stealth: ${if (app.adblockManager.status.value.stealthModeEnabled) "On" else "Off"})")
         }
 
         val currentChannel = GeckoEngineUpdater.getSelectedChannel(this)
@@ -1607,7 +1607,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     if (report.hasUpstreamEngineUpdate) append(" (Newer!)")
                     append("\n• Latest GitHub APK: ")
                     if (remoteApp != null) {
-                        append("${remoteApp.tag} (code ${remoteApp.versionCode})")
+                        val codePart = if (remoteApp.versionCode > 0) "code ${remoteApp.versionCode}" else "GitHub release"
+                        append("${remoteApp.tag} ($codePart)")
                         if (remoteApp.geckoviewVersion.isNotBlank()) {
                             append(" · GeckoView ${remoteApp.geckoviewVersion}")
                         }

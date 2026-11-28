@@ -63,4 +63,47 @@ class UpdateCheckerTest {
         assertEquals(0, GeckoEngineUpdater.compareGeckoViewVersions("161.0.20261118180411", "161.0.20261118180411"))
         assertTrue(GeckoEngineUpdater.compareGeckoViewVersions("160.0.20261104181552", "161.0.20261118180411") < 0)
     }
+
+    @Test
+    fun parseGitHubReleaseApiJson_detectsNewerAppReleaseWithoutVersionJson() {
+        val releaseApiJson = """
+            {
+              "tag_name": "v1.0.15",
+              "draft": false,
+              "published_at": "2026-11-28T09:45:00Z",
+              "body": "Updater fix release",
+              "assets": [
+                {
+                  "name": "Dextop-v1.0.15-release.apk",
+                  "browser_download_url": "https://github.com/dwicao/dextop/releases/download/v1.0.15/Dextop-v1.0.15-release.apk"
+                },
+                {
+                  "name": "Dextop-v1.0.15-release.apk.sha256",
+                  "browser_download_url": "https://github.com/dwicao/dextop/releases/download/v1.0.15/Dextop-v1.0.15-release.apk.sha256"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = UpdateChecker.parseGitHubReleaseApiJson(releaseApiJson)
+        assertNotNull(parsed)
+        assertEquals("1.0.15", parsed!!.versionName)
+        assertEquals(0, parsed.versionCode)
+        assertTrue(UpdateChecker.isUpdateAvailable(14, "1.0.13", parsed))
+        assertTrue(UpdateChecker.isUpdateAvailable(15, "1.0.14", parsed))
+        assertFalse(UpdateChecker.isUpdateAvailable(16, "1.0.15", parsed))
+
+        val staleVersionJson = UpdateChecker.parseVersionJson(
+            """
+            {
+              "versionName": "1.0.13",
+              "versionCode": 14,
+              "tag": "v1.0.13",
+              "apkUrl": "https://example.com/1.0.13.apk"
+            }
+            """.trimIndent()
+        )!!
+        val newest = UpdateChecker.pickNewestRemoteVersion(listOf(staleVersionJson, parsed))
+        assertEquals("1.0.15", newest?.versionName)
+    }
 }

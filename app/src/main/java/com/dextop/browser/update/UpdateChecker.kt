@@ -33,6 +33,9 @@ object UpdateChecker {
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
 
+    private const val GITHUB_LATEST_RELEASE_API =
+        "https://api.github.com/repos/dwicao/dextop/releases/latest"
+
     private val VERSION_URLS = listOf(
         "https://github.com/dwicao/dextop/releases/latest/download/version.json",
         "https://raw.githubusercontent.com/dwicao/dextop/main/version.json"
@@ -58,14 +61,65 @@ object UpdateChecker {
         )
     }
 
+    /**
+     * Parses `/repos/{owner}/{repo}/releases/latest` as a resilient fallback when `version.json`
+     * metadata lags behind the actual published release tag and APK assets.
+     */
+    fun parseGitHubReleaseApiJson(jsonText: String): RemoteVersionInfo? {
+        val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        if (obj.optBoolean("draft", false)) return null
+        val tag = obj.optString("tag_name").trim()
+        val versionName = tag.removePrefix("v").trim()
+        if (tag.isEmpty() || versionName.isEmpty()) return null
+
+        val assets = obj.optJSONArray("assets") ?: return null
+        var apkUrl = ""
+        var sha256Url = ""
+        var versionJsonAssetUrl = ""
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name").trim()
+            val url = asset.optString("browser_download_url").trim()
+            if (url.isEmpty()) continue
+            when {
+                name.endsWith(".apk", ignoreCase = true) && apkUrl.isEmpty() -> apkUrl = url
+                name.endsWith(".sha256", ignoreCase = true) && sha256Url.isEmpty() -> sha256Url = url
+                name.equals("version.json", ignoreCase = true) -> versionJsonAssetUrl = url
+            }
+        }
+        if (apkUrl.isEmpty()) return null
+
+        return RemoteVersionInfo(
+            versionName = versionName,
+            versionCode = 0,
+            tag = tag,
+            apkUrl = apkUrl,
+            sha256Url = sha256Url,
+            releaseNotes = obj.optString("body", "").trim().ifBlank { versionJsonAssetUrl },
+            publishedAt = obj.optString("published_at", "").trim().take(10),
+            geckoviewVersion = ""
+        )
+    }
+
+    fun pickNewestRemoteVersion(candidates: List<RemoteVersionInfo>): RemoteVersionInfo? {
+        if (candidates.isEmpty()) return null
+        return candidates.maxWithOrNull { a, b ->
+            val semverCmp = compareSemver(a.versionName, b.versionName)
+            if (semverCmp != 0) semverCmp else a.versionCode.compareTo(b.versionCode)
+        }
+    }
+
     fun isUpdateAvailable(
         currentVersionCode: Int,
         currentVersionName: String,
         remote: RemoteVersionInfo
     ): Boolean {
-        if (remote.versionCode > currentVersionCode) return true
-        if (remote.versionCode < currentVersionCode) return false
-        return compareSemver(remote.versionName, currentVersionName) > 0
+        val semverCmp = compareSemver(remote.versionName, currentVersionName)
+        if (remote.versionCode > 0) {
+            if (remote.versionCode > currentVersionCode) return true
+            if (remote.versionCode < currentVersionCode) return false
+        }
+        return semverCmp > 0
     }
 
     fun compareSemver(a: String, b: String): Int {
@@ -110,12 +164,32 @@ object UpdateChecker {
     }
 
     suspend fun fetchRemoteVersion(): RemoteVersionInfo? = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<RemoteVersionInfo>()
+
         for (endpoint in VERSION_URLS) {
             val raw = fetchText(endpoint) ?: continue
             val parsed = parseVersionJson(raw)
-            if (parsed != null) return@withContext parsed
+            if (parsed != null) candidates += parsed
         }
-        null
+
+        val apiRaw = fetchText(GITHUB_LATEST_RELEASE_API)
+        if (apiRaw != null) {
+            parseGitHubReleaseApiJson(apiRaw)?.let { apiInfo ->
+                val matchingMetadata = candidates.firstOrNull {
+                    compareSemver(it.versionName, apiInfo.versionName) == 0
+                }
+                candidates += if (matchingMetadata != null) {
+                    matchingMetadata.copy(
+                        apkUrl = apiInfo.apkUrl,
+                        sha256Url = apiInfo.sha256Url.ifBlank { matchingMetadata.sha256Url }
+                    )
+                } else {
+                    apiInfo
+                }
+            }
+        }
+
+        pickNewestRemoteVersion(candidates)
     }
 
     suspend fun checkForUpdate(): RemoteVersionInfo? {
@@ -154,8 +228,9 @@ object UpdateChecker {
                 instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 10_000
-                setRequestProperty("Accept", "application/json,text/plain,*/*")
+                setRequestProperty("Accept", "application/vnd.github+json,application/json,text/plain,*/*")
                 setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("User-Agent", "Dextop-Updater/${BuildConfig.VERSION_NAME}")
             }
             if (conn!!.responseCode !in 200..299) return@runCatching null
             conn!!.inputStream.bufferedReader().use { it.readText() }

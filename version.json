@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.13",
-  "versionCode": 14,
-  "tag": "v1.0.13",
+  "versionName": "1.0.15",
+  "versionCode": 16,
+  "tag": "v1.0.15",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.13/Dextop-v1.0.13-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.13/Dextop-v1.0.13-release.apk.sha256",
-  "releaseNotes": "Fix desktop Firefox User-Agent to dynamically report Firefox 161.0 (instead of hardcoded 136.0) and add in-app GeckoEngine & Browser Updater checking Mozilla Maven & GitHub Releases.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.15/Dextop-v1.0.15-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.15/Dextop-v1.0.15-release.apk.sha256",
+  "releaseNotes": "Fix GitHub Release update detection when GeckoView stays unchanged across app releases, add GitHub Releases API fallback, and auto-generate release version.json in CI.",
   "publishedAt": "2026-11-28"
 }
