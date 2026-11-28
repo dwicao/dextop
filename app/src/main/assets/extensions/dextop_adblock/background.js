@@ -542,6 +542,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
     const reduceLang =
       state.enabled &&
       state.preventLanguageFingerprinting &&
+      (!state.stealthMode || state.fingerprintingMode === "STRICT") &&
       !isPageAllowlisted(pageHost);
 
     const uaHeader = headers.find((h) => h.name && h.name.toLowerCase() === "user-agent");
@@ -613,7 +614,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
       blockYoutubeShorts: siteProtected && state.blockYoutubeShorts,
       stealthMode: state.stealthMode,
       fingerprintingMode: siteProtected ? state.fingerprintingMode : "OFF",
-      preventLanguageFingerprinting: siteProtected && state.preventLanguageFingerprinting,
+      preventLanguageFingerprinting:
+        siteProtected &&
+        state.preventLanguageFingerprinting &&
+        (!state.stealthMode || state.fingerprintingMode === "STRICT"),
       reducedLanguageTag: (state.reducedAcceptLanguage || "en-US").split(",")[0].split(";")[0].trim(),
       sponsorBlockCategories: state.sponsorBlockCategories
     });

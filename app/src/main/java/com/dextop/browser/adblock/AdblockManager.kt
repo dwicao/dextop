@@ -250,7 +250,14 @@ class AdblockManager(context: Context) {
             }
             FingerprintingMode.STANDARD -> {
                 settings.setBaselineFingerprintingProtection(true)
-                settings.setBaselineFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
+                val baselineOverrides = if (snap.stealthModeEnabled) {
+                    // Disable synthetic canvas pixel noise in Stealth Mode so anti-tamper checks see genuine GPU output
+                    // while keeping network-level anti-fingerprinting blocker & touch/screen protections active.
+                    "-CSSPrefersColorScheme,-EfficientCanvasRandomization"
+                } else {
+                    "-CSSPrefersColorScheme"
+                }
+                settings.setBaselineFingerprintingProtectionOverrides(baselineOverrides)
                 settings.setFingerprintingProtection(false)
                 settings.setFingerprintingProtectionPrivateBrowsing(true)
                 settings.setFingerprintingProtectionOverrides("-CSSPrefersColorScheme")
@@ -542,6 +549,7 @@ class AdblockManager(context: Context) {
     fun setStealthModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STEALTH_MODE, enabled).apply()
         _status.value = _status.value.copy(stealthModeEnabled = enabled)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
 

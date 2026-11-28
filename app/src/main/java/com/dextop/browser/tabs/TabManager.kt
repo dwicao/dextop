@@ -1,6 +1,7 @@
 package com.dextop.browser.tabs
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.dextop.browser.BuildConfig
@@ -416,10 +417,24 @@ class TabManager(
         fun resolveDesktopUserAgentOverride(
             desktopMode: Boolean,
             stealthModeEnabled: Boolean,
-            firefoxVersion: String = BuildConfig.FIREFOX_VERSION
+            firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
+            primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
         ): String? {
-            if (!desktopMode || stealthModeEnabled) return null
-            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
+            if (!desktopMode) return null
+            if (!stealthModeEnabled) {
+                return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
+            }
+            // GeckoView's built-in USER_AGENT_MODE_DESKTOP hardcodes "X11; Linux x86_64", which contradicts
+            // navigator.platform/oscpu ("Linux aarch64" / "Linux armv7l") on ARM Android devices.
+            // Aligning the desktop UA architecture to the device ABI removes UA-vs-platform tampering natively.
+            val abi = primaryAbi.lowercase()
+            return when {
+                abi.startsWith("arm64") ->
+                    "Mozilla/5.0 (X11; Linux aarch64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
+                abi.startsWith("armeabi") ->
+                    "Mozilla/5.0 (X11; Linux armv7l; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion"
+                else -> null
+            }
         }
 
         fun <T> computeBulkCloseTargets(
