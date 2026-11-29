@@ -103,6 +103,14 @@ object UrlResolver {
     const val DEFAULT_HOME_URL = "https://duckduckgo.com/"
     const val BLANK_PAGE_URL = "about:blank"
 
+    fun isBlankNewTabUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        return trimmed.isEmpty() ||
+            trimmed.equals(BLANK_PAGE_URL, ignoreCase = true) ||
+            trimmed.startsWith("$BLANK_PAGE_URL#", ignoreCase = true) ||
+            trimmed.startsWith("$BLANK_PAGE_URL?", ignoreCase = true)
+    }
+
     fun resolveNewTabPageUrl(rawInput: String): String {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return DEFAULT_HOME_URL

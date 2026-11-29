@@ -52,6 +52,18 @@ class UrlResolverTest {
     }
 
     @Test
+    fun isBlankNewTabUrl_detectsEmptyAndAboutBlankVariantsOnly() {
+        assertTrue(UrlResolver.isBlankNewTabUrl(null))
+        assertTrue(UrlResolver.isBlankNewTabUrl(""))
+        assertTrue(UrlResolver.isBlankNewTabUrl("   "))
+        assertTrue(UrlResolver.isBlankNewTabUrl("about:blank"))
+        assertTrue(UrlResolver.isBlankNewTabUrl("ABOUT:BLANK#section"))
+        assertTrue(UrlResolver.isBlankNewTabUrl("about:blank?newtab=1"))
+        org.junit.Assert.assertFalse(UrlResolver.isBlankNewTabUrl("about:config"))
+        org.junit.Assert.assertFalse(UrlResolver.isBlankNewTabUrl("https://duckduckgo.com/"))
+    }
+
+    @Test
     fun buildAddressSuggestions_ranksHostPrefixDeduplicatesAndIncludesSources() {
         val history = listOf(
             HistoryEntry("Mozilla Docs", "https://developer.mozilla.org/en-US/"),

@@ -95,6 +95,7 @@ import com.dextop.browser.databinding.DialogPrivacyStatsBinding
 import com.dextop.browser.databinding.DialogSecureDnsBinding
 import com.dextop.browser.databinding.DialogTabSearchBinding
 import com.dextop.browser.databinding.DialogWebDebugBinding
+import com.dextop.browser.databinding.IncludeShieldImpactStatsBinding
 import com.dextop.browser.databinding.PopupOmniboxSuggestionsBinding
 import com.dextop.browser.tabs.BulkCloseDirection
 import com.dextop.browser.extensions.ExtensionManager
@@ -702,6 +703,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         binding.btnCrashDiagnostics.setOnClickListener { openDiagnosticsViewer() }
 
+        binding.btnBlankShieldSettings.setOnClickListener { showAdShieldDialog() }
+        binding.btnBlankFullStats.setOnClickListener { showPrivacyStatsDialog() }
+
         setupOmniboxSuggestions()
 
         binding.ivSecurityIcon.setOnClickListener { showPageSecurityDialog() }
@@ -858,10 +862,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     combine(
                         tabManager.tabs,
                         tabManager.activeTabId,
-                        app.adblockManager.status
-                    ) { tabs, activeId, adStatus ->
-                        Triple(tabs.firstOrNull { it.id == activeId }, adStatus.globalEnabled, adStatus.allowlistedHosts)
-                    }.distinctUntilChanged().collect { (activeTab, globalEnabled, allowlistedHosts) ->
+                        app.adblockManager.status,
+                        app.adblockManager.filterListState
+                    ) { tabs, activeId, adStatus, flState ->
+                        Triple(tabs.firstOrNull { it.id == activeId }, adStatus, flState)
+                    }.distinctUntilChanged().collect { (activeTab, adStatus, flState) ->
                         if (activeTab != null) {
                             if (activeTab.id != lastObservedActiveTabId) {
                                 lastObservedActiveTabId = activeTab.id
@@ -871,7 +876,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                                     binding.tvFindCount.text = "0/0"
                                 }
                             }
-                            renderActiveTab(activeTab, globalEnabled, allowlistedHosts)
+                            renderActiveTab(activeTab, adStatus, flState)
                         }
                     }
                 }
@@ -881,9 +886,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun renderActiveTab(
         tab: BrowserTab,
-        globalAdblockEnabled: Boolean,
-        allowlistedHosts: Set<String>
+        adStatus: com.dextop.browser.adblock.AdblockStatus,
+        filterListState: com.dextop.browser.adblock.FilterListSummaryState
     ) {
+        val globalAdblockEnabled = adStatus.globalEnabled
+        val allowlistedHosts = adStatus.allowlistedHosts
         if (binding.geckoView.session !== tab.session) {
             binding.geckoView.setSession(tab.session)
             app.extensionManager.onActiveTabSessionChanged()
@@ -906,6 +913,24 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.btnMobileForward.alpha = if (tab.canGoForward) 1.0f else 0.35f
 
         binding.tabCrashOverlay.visibility = if (tab.hasCrashed) View.VISIBLE else View.GONE
+
+        val showBlankShieldDashboard = !tab.hasCrashed && UrlResolver.isBlankNewTabUrl(tab.url)
+        binding.blankTabShieldOverlay.visibility = if (showBlankShieldDashboard) View.VISIBLE else View.GONE
+        if (showBlankShieldDashboard) {
+            bindShieldImpactSection(binding.blankShieldImpactSection, adStatus)
+            val dnsText = when {
+                adStatus.secureDnsMode == SecureDnsMode.OFF -> "OS DNS"
+                adStatus.isOhttpDnsActive -> "OHTTP (${adStatus.obliviousDnsPreset.shortLabel})"
+                else -> adStatus.secureDnsProvider.label
+            }
+            val rulesText = if (filterListState.totalRuleCount > 0) {
+                "${filterListState.totalRuleCount} filter rules"
+            } else {
+                "${filterListState.enabledCount} lists"
+            }
+            binding.tvBlankShieldStatus.text =
+                "${if (adStatus.globalEnabled) "Active" else "Paused"} · $rulesText · ${adStatus.fingerprintingMode.label} FP · $dnsText"
+        }
 
         binding.btnReload.setImageResource(
             if (tab.isLoading) R.drawable.ic_close else R.drawable.ic_refresh
@@ -2306,20 +2331,26 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .show()
     }
 
+    private fun bindShieldImpactSection(
+        section: IncludeShieldImpactStatsBinding,
+        s: com.dextop.browser.adblock.AdblockStatus
+    ) {
+        section.tvStatTotalBlocked.text = s.lifetimeTotalBlocked.toString()
+        section.tvStatDataSaved.text = AdblockRuleMatcher.formatDataSaved(s.lifetimeBytesSaved)
+        section.tvStatTimeSaved.text = AdblockRuleMatcher.formatTimeSaved(s.lifetimeTimeSavedMs)
+        section.tvStatBreakdown.text =
+            "Ads blocked: ${s.lifetimeAdsBlocked} · Trackers blocked: ${s.lifetimeTrackersBlocked} · Fingerprinting attempts neutralized: ${s.lifetimeFingerprintingBlocked}"
+        section.tvStatSessionSummary.text =
+            "Current session: ${s.totalBlockedSession} blocked (${AdblockRuleMatcher.formatDataSaved(s.sessionBytesSaved)}, ${AdblockRuleMatcher.formatTimeSaved(s.sessionTimeSavedMs)})"
+    }
+
     private fun showPrivacyStatsDialog() {
         val statsBinding = DialogPrivacyStatsBinding.inflate(layoutInflater)
         lateinit var dialog: androidx.appcompat.app.AlertDialog
 
         fun renderStats() {
             val s = app.adblockManager.status.value
-            statsBinding.tvStatTotalBlocked.text = s.lifetimeTotalBlocked.toString()
-            statsBinding.tvStatDataSaved.text = AdblockRuleMatcher.formatDataSaved(s.lifetimeBytesSaved)
-            statsBinding.tvStatTimeSaved.text = AdblockRuleMatcher.formatTimeSaved(s.lifetimeTimeSavedMs)
-
-            statsBinding.tvStatBreakdown.text =
-                "Ads blocked: ${s.lifetimeAdsBlocked} · Trackers blocked: ${s.lifetimeTrackersBlocked} · Fingerprinting attempts neutralized: ${s.lifetimeFingerprintingBlocked}"
-            statsBinding.tvStatSessionSummary.text =
-                "Current session: ${s.totalBlockedSession} blocked (${AdblockRuleMatcher.formatDataSaved(s.sessionBytesSaved)}, ${AdblockRuleMatcher.formatTimeSaved(s.sessionTimeSavedMs)})"
+            bindShieldImpactSection(statsBinding.shieldImpactSection, s)
 
             val dnsSummary = when {
                 s.secureDnsMode == SecureDnsMode.OFF -> "Off (System DNS)"
