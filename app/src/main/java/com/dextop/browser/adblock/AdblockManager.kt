@@ -495,7 +495,6 @@ class AdblockManager(context: Context) {
             ColorSchemeOverride.SYSTEM -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
         }
         settings.setPreferredColorScheme(colorScheme)
-        settings.setGlobalPrivacyControlEnabled(snap.fingerprintingMode != FingerprintingMode.OFF)
 
         val shieldConfig = snap.toShieldConfig(lastDesktopModeForSync)
         val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldConfig)
