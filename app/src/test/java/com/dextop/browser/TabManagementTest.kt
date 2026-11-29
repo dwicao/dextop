@@ -87,6 +87,33 @@ class TabManagementTest {
             TabManager.resolveDesktopViewportMode(desktopMode = false, screenWidthDp = 412)
         )
 
+        // NATIVE_STEALTH_LINUX relies cleanly on GeckoView's per-session USER_AGENT_MODE_DESKTOP
+        // without global general.*.override spoofing.
+        org.junit.Assert.assertNull(
+            TabManager.resolveDesktopIdentityProfile(
+                desktopMode = true,
+                stealthModeEnabled = true,
+                firefoxVersion = "161.0",
+                primaryAbi = "x86_64"
+            )
+        )
+        org.junit.Assert.assertNull(
+            TabManager.resolveDesktopIdentityProfile(
+                desktopMode = true,
+                stealthModeEnabled = true,
+                firefoxVersion = "161.0",
+                primaryAbi = "arm64-v8a"
+            )
+        )
+        org.junit.Assert.assertNull(
+            TabManager.resolveDesktopUserAgentOverride(
+                desktopMode = true,
+                stealthModeEnabled = true,
+                firefoxVersion = "161.0",
+                primaryAbi = "arm64-v8a"
+            )
+        )
+        // Explicit Linux x86_64 Desktop preset provides coherent x86_64 desktop identity
         assertEquals(
             TabManager.DesktopIdentityProfile(
                 userAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0",
@@ -98,35 +125,19 @@ class TabManagementTest {
                 desktopMode = true,
                 stealthModeEnabled = true,
                 firefoxVersion = "161.0",
-                primaryAbi = "x86_64"
+                primaryAbi = "arm64-v8a",
+                identityPreset = com.dextop.browser.adblock.IdentityProfilePreset.DESKTOP_LINUX_X64
             )
         )
-        assertEquals(
-            TabManager.DesktopIdentityProfile(
-                userAgent = "Mozilla/5.0 (X11; Linux aarch64; rv:161.0) Gecko/20100101 Firefox/161.0",
-                appVersion = "5.0 (X11)",
-                platform = "Linux aarch64",
-                oscpu = "Linux aarch64"
-            ),
-            TabManager.resolveDesktopIdentityProfile(
+        // FingerprintingMode.OFF clears even explicit desktop identity overrides
+        org.junit.Assert.assertNull(
+            TabManager.resolveDesktopUserAgentOverride(
                 desktopMode = true,
                 stealthModeEnabled = true,
                 firefoxVersion = "161.0",
-                primaryAbi = "arm64-v8a"
-            )
-        )
-        assertEquals(
-            TabManager.DesktopIdentityProfile(
-                userAgent = "Mozilla/5.0 (X11; Linux armv7l; rv:161.0) Gecko/20100101 Firefox/161.0",
-                appVersion = "5.0 (X11)",
-                platform = "Linux armv7l",
-                oscpu = "Linux armv7l"
-            ),
-            TabManager.resolveDesktopIdentityProfile(
-                desktopMode = true,
-                stealthModeEnabled = true,
-                firefoxVersion = "161.0",
-                primaryAbi = "armeabi-v7a"
+                primaryAbi = "arm64-v8a",
+                identityPreset = com.dextop.browser.adblock.IdentityProfilePreset.DESKTOP_WINDOWS_11,
+                fingerprintingMode = com.dextop.browser.adblock.FingerprintingMode.OFF
             )
         )
         assertNull(

@@ -52,11 +52,31 @@ class FingerprintProfileConfigTest {
             requestedPreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
             firefoxVersion = "161.0",
             primaryAbi = "arm64-v8a"
+        )
+        // Zero-Tamper Native Stealth relies on GeckoView USER_AGENT_MODE_DESKTOP without C++ overrides
+        assertNull(linux)
+
+        val linuxX64 = FingerprintProfileEngine.resolveDesktopIdentity(
+            desktopMode = true,
+            stealthModeEnabled = true,
+            requestedPreset = IdentityProfilePreset.DESKTOP_LINUX_X64,
+            firefoxVersion = "161.0",
+            primaryAbi = "arm64-v8a"
         )!!
-        assertEquals("Linux aarch64", linux.platform)
-        assertEquals("5.0 (X11)", linux.appVersion)
-        assertNull(linux.webglVendor)
-        assertNull(linux.webglRenderer)
+        assertEquals("Linux x86_64", linuxX64.platform)
+        assertEquals("5.0 (X11)", linuxX64.appVersion)
+        assertEquals("Intel", linuxX64.webglVendor)
+
+        assertNull(
+            FingerprintProfileEngine.resolveDesktopIdentity(
+                desktopMode = true,
+                stealthModeEnabled = true,
+                requestedPreset = IdentityProfilePreset.DESKTOP_WINDOWS_11,
+                firefoxVersion = "161.0",
+                primaryAbi = "arm64-v8a",
+                fingerprintingMode = FingerprintingMode.OFF
+            )
+        )
     }
 
     @Test
@@ -125,7 +145,7 @@ class FingerprintProfileConfigTest {
             desktopMode = true,
             stealthModeEnabled = true,
             fingerprintingMode = FingerprintingMode.OFF,
-            identityPreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
+            identityPreset = IdentityProfilePreset.DESKTOP_WINDOWS_11
         )
         val offPrefs = FingerprintProfileEngine.buildNativeGeckoPrefs(
             config = fpOff,
@@ -134,14 +154,24 @@ class FingerprintProfileConfigTest {
             systemLocaleTag = "en-US"
         ).associate { it.name to it.value }
 
+        assertNull(offPrefs["general.useragent.override"])
+        assertNull(offPrefs["general.appversion.override"])
+        assertNull(offPrefs["general.platform.override"])
+        assertNull(offPrefs["general.oscpu.override"])
+        assertNull(offPrefs["general.buildID.override"])
+        assertNull(offPrefs["general.useragent.compatMode.firefox"])
         assertNull(offPrefs["dom.maxHardwareConcurrency"])
         assertNull(offPrefs["dom.quotaManager.temporaryStorage.fixedLimit"])
         assertNull(offPrefs["dom.netinfo.enabled"])
         assertNull(offPrefs["dom.battery.enabled"])
         assertNull(offPrefs["device.sensors.enabled"])
         assertNull(offPrefs["dom.gamepad.enabled"])
+        assertNull(offPrefs["media.peerconnection.enabled"])
+        assertNull(offPrefs["media.peerconnection.ice.default_address_only"])
         assertNull(offPrefs["intl.accept_languages"])
+        assertNull(offPrefs["browser.send_pings"])
         assertNull(offPrefs["network.http.referer.XOriginTrimmingPolicy"])
+        assertNull(offPrefs["dom.security.https_only_mode_pbm"])
     }
 
     @Test

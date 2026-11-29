@@ -773,71 +773,79 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       (details.tabId >= 0 ? tabOriginHosts.get(details.tabId) : "") ||
       extractHost(details.originUrl || details.documentUrl || "") ||
       reqHost;
+    const allowlisted = isPageAllowlisted(pageHost) || isPageAllowlisted(reqHost);
+    const bypassHeaders = !state.enabled || state.fingerprintingMode === "OFF" || allowlisted;
     const reduceLang =
-      state.enabled &&
-      state.fingerprintingMode !== "OFF" &&
+      !bypassHeaders &&
       (state.preventLanguageFingerprinting ||
         Boolean(state.localeOverride) ||
-        state.fingerprintingMode === "STRICT") &&
-      !isPageAllowlisted(pageHost);
+        state.fingerprintingMode === "STRICT");
 
     const uaHeader = headers.find((h) => h.name && h.name.toLowerCase() === "user-agent");
     const isDesktopRequest =
-      uaHeader && uaHeader.value && !/Android|Mobile|iPhone|iPad|iPod/i.test(uaHeader.value);
+      !bypassHeaders &&
+      uaHeader &&
+      uaHeader.value &&
+      !/Android|Mobile|iPhone|iPad|iPod/i.test(uaHeader.value);
 
-    if (!isDesktopRequest && !reduceLang) return {};
-
-    const filtered = [];
-    let sawAcceptLanguage = false;
+    let finalHeaders = headers;
     let modified = false;
 
-    for (const h of headers) {
-      const lower = (h.name || "").toLowerCase();
-      if (reduceLang && lower === "accept-language") {
-        sawAcceptLanguage = true;
-        const nextLang = reduceAcceptLanguageValue(h.value);
-        if (nextLang !== h.value) modified = true;
-        filtered.push({
-          name: h.name,
-          value: nextLang
-        });
-        continue;
-      }
-      if (!isDesktopRequest) {
-        filtered.push(h);
-        continue;
-      }
-      if (lower === "x-requested-with") {
-        const val = (h.value || "").trim();
-        // Never strip "X-Requested-With: XMLHttpRequest" (required by GitHub include-fragment, Rails, HTMX, etc.).
-        if (!val || /^com\.dextop\.browser$/i.test(val)) {
+    if (isDesktopRequest || reduceLang) {
+      const filtered = [];
+      let sawAcceptLanguage = false;
+
+      for (const h of headers) {
+        const lower = (h.name || "").toLowerCase();
+        if (reduceLang && lower === "accept-language") {
+          sawAcceptLanguage = true;
+          const nextLang = reduceAcceptLanguageValue(h.value);
+          if (nextLang !== h.value) modified = true;
+          filtered.push({
+            name: h.name,
+            value: nextLang
+          });
+          continue;
+        }
+        if (!isDesktopRequest) {
+          filtered.push(h);
+          continue;
+        }
+        if (lower === "x-requested-with") {
+          const val = (h.value || "").trim();
+          // Never strip "X-Requested-With: XMLHttpRequest" (required by GitHub include-fragment, Rails, HTMX, etc.).
+          if (!val || /^com\.dextop\.browser$/i.test(val)) {
+            modified = true;
+            continue;
+          }
+        }
+        // Never emit Chromium Sec-CH-UA-* headers from a Firefox browser (triggers anti-detect tampering).
+        if (lower.startsWith("sec-ch-ua")) {
           modified = true;
           continue;
         }
+        if (lower === "user-agent" && state.desktopUserAgent) {
+          const nextUa = buildDesktopUaHeader(h.value);
+          if (nextUa !== h.value) modified = true;
+          filtered.push({ name: h.name, value: nextUa });
+        } else {
+          filtered.push(h);
+        }
       }
-      // Never emit Chromium Sec-CH-UA-* headers from a Firefox browser (triggers anti-detect tampering).
-      if (lower.startsWith("sec-ch-ua")) {
+
+      if (reduceLang && !sawAcceptLanguage) {
         modified = true;
-        continue;
+        filtered.push({
+          name: "Accept-Language",
+          value: reduceAcceptLanguageValue("")
+        });
       }
-      if (lower === "user-agent" && state.desktopUserAgent) {
-        const nextUa = buildDesktopUaHeader(h.value);
-        if (nextUa !== h.value) modified = true;
-        filtered.push({ name: h.name, value: nextUa });
-      } else {
-        filtered.push(h);
+
+      if (modified) {
+        finalHeaders = filtered;
       }
     }
 
-    if (reduceLang && !sawAcceptLanguage) {
-      modified = true;
-      filtered.push({
-        name: "Accept-Language",
-        value: reduceAcceptLanguageValue("")
-      });
-    }
-
-    const finalHeaders = modified ? filtered : headers;
     if (
       state.debugLoggingEnabled &&
       !isDetailsPrivate(details, null) &&
@@ -854,7 +862,7 @@ browser.webRequest.onBeforeSendHeaders.addListener(
       );
     }
 
-    return modified ? { requestHeaders: filtered } : {};
+    return modified ? { requestHeaders: finalHeaders } : {};
   },
   { urls: ["<all_urls>"] },
   ["blocking", "requestHeaders"]
@@ -894,7 +902,13 @@ browser.runtime.onMessage.addListener((message, sender) => {
 
   if (message.type === "getCosmeticState") {
     const host = (message.host || extractHost(sender.url || "")).toLowerCase();
-    const siteProtected = state.enabled && !isPageAllowlisted(host);
+    const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : -1;
+    const topHost =
+      (tabId >= 0 ? tabOriginHosts.get(tabId) : "") ||
+      extractHost((sender && sender.tab && sender.tab.url) || "");
+    const allowlisted =
+      isPageAllowlisted(host) || (Boolean(topHost) && isPageAllowlisted(topHost));
+    const siteProtected = state.enabled && !allowlisted;
     const active = siteProtected && state.cosmeticEnabled;
     return Promise.resolve({
       active,

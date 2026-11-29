@@ -546,6 +546,22 @@
         }
       }
 
+      const nativeFnMap = new WeakMap();
+      const origToString = Function.prototype.toString;
+      const wrappedToString = function toString() {
+        if (nativeFnMap.has(this)) return nativeFnMap.get(this);
+        return origToString.call(this);
+      };
+      nativeFnMap.set(wrappedToString, "function toString() { [native code] }");
+      try {
+        Object.defineProperty(Function.prototype, "toString", {
+          configurable: true,
+          enumerable: false,
+          writable: true,
+          value: wrappedToString
+        });
+      } catch (e) {}
+
       if (isTop && INTERESTING_RE.test(host)) {
         try {
           let glInfo = "none";
@@ -559,16 +575,20 @@
                 : `${gl.getParameter(gl.VENDOR)} | ${gl.getParameter(gl.RENDERER)}`;
             }
           } catch (e) {}
+          let tz = "";
+          try {
+            tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+          } catch (e) {}
           emit(
             "ENV",
-            `ua=${navigator.userAgent} | plat=${navigator.platform} | oscpu=${navigator.oscpu || ""} | buildID=${navigator.buildID || ""} | langs=${JSON.stringify(navigator.languages)} | cores=${navigator.hardwareConcurrency} | touch=${navigator.maxTouchPoints} | screen=${screen.width}x${screen.height}@${window.devicePixelRatio} | gl=${glInfo} | tt=${Boolean(window.trustedTypes)}`
+            `ua=${navigator.userAgent} | appVer=${navigator.appVersion || ""} | plat=${navigator.platform} | oscpu=${navigator.oscpu || ""} | buildID=${navigator.buildID || ""} | langs=${JSON.stringify(navigator.languages)} | tz=${tz} | cores=${navigator.hardwareConcurrency} | touch=${navigator.maxTouchPoints} | screen=${screen.width}x${screen.height}@${window.devicePixelRatio} | gl=${glInfo} | tt=${Boolean(window.trustedTypes)} | gpc=${String(navigator.globalPrivacyControl)} | wd=${String(navigator.webdriver)} | cookies=${String(navigator.cookieEnabled)} | sec=${String(window.isSecureContext)}`
           );
         } catch (e) {}
       }
 
       if (typeof window.fetch === "function") {
         const origFetch = window.fetch.bind(window);
-        window.fetch = function (input, init) {
+        const wrappedFetch = function fetch(input, init) {
           const url = typeof input === "string" ? input : (input && input.url) || "";
           const method = (init && init.method) || (input && input.method) || "GET";
           const t0 = Date.now();
@@ -608,16 +628,18 @@
             }
           );
         };
+        nativeFnMap.set(wrappedFetch, "function fetch() { [native code] }");
+        window.fetch = wrappedFetch;
       }
 
       if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
         const origOpen = XMLHttpRequest.prototype.open;
         const origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open = function (method, url) {
+        const wrappedOpen = function open(method, url) {
           this.__dextopDbg = { method: String(method || "GET"), url: String(url || ""), t0: 0 };
           return origOpen.apply(this, arguments);
         };
-        XMLHttpRequest.prototype.send = function () {
+        const wrappedSend = function send() {
           const meta = this.__dextopDbg;
           if (meta) {
             meta.t0 = Date.now();
@@ -642,18 +664,24 @@
           }
           return origSend.apply(this, arguments);
         };
+        nativeFnMap.set(wrappedOpen, "function open() { [native code] }");
+        nativeFnMap.set(wrappedSend, "function send() { [native code] }");
+        XMLHttpRequest.prototype.open = wrappedOpen;
+        XMLHttpRequest.prototype.send = wrappedSend;
       }
 
       const origErr = console.error.bind(console);
-      console.error = function () {
+      const wrappedErr = function error() {
         try {
           emit("CONSOLE_ERR", Array.from(arguments).map((a) => safeText(a, 240)).join(" | "));
         } catch (e) {}
         return origErr.apply(console, arguments);
       };
+      nativeFnMap.set(wrappedErr, "function error() { [native code] }");
+      console.error = wrappedErr;
 
       const origWarn = console.warn.bind(console);
-      console.warn = function () {
+      const wrappedWarn = function warn() {
         try {
           const msg = Array.from(arguments).map((a) => safeText(a, 240)).join(" | ");
           if (/recaptcha|flow|aisandbox|error|fail|blocked|csp|trusted|cookie|storage/i.test(msg)) {
@@ -662,6 +690,8 @@
         } catch (e) {}
         return origWarn.apply(console, arguments);
       };
+      nativeFnMap.set(wrappedWarn, "function warn() { [native code] }");
+      console.warn = wrappedWarn;
 
       window.addEventListener("error", (ev) => {
         emit("JS_ERR", `${ev.message || "error"} @ ${ev.filename || ""}:${ev.lineno || 0}`);

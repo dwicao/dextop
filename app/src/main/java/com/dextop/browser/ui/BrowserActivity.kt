@@ -1808,7 +1808,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             val resolved = FingerprintProfileEngine.resolveDesktopIdentity(
                 desktopMode = activeDesktop,
                 stealthModeEnabled = s.stealthModeEnabled,
-                requestedPreset = s.identityPreset
+                requestedPreset = s.identityPreset,
+                fingerprintingMode = s.fingerprintingMode
             )
             val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldCfg)
             val effectiveTz = if (s.fingerprintingMode == FingerprintingMode.STRICT) {
@@ -1839,7 +1840,12 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
 
             suiteBinding.tvFingerprintMatrix.text = buildString {
-                append("01 Identity: ${resolved?.platform ?: "Mobile"} · ${resolved?.oscpu ?: "Android"} (C++)\n")
+                val identityLabel = when {
+                    resolved != null -> "${resolved.platform} · ${resolved.oscpu} (C++)"
+                    activeDesktop -> "Native GeckoView Desktop"
+                    else -> "Native Android Mobile"
+                }
+                append("01 Identity: $identityLabel\n")
                 append("02 Display: ${s.screenPreset.label} · 24-bit · ${s.colorSchemeOverride.label}\n")
                 append("03 WebGL/GPU: ${if (s.spoofWebGlEnabled && resolved?.webglVendor != null) resolved.webglVendor else "Native Hardware"}\n")
                 append("04 Canvas: $noiseModeLabel\n")
@@ -2033,6 +2039,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
                 val chosen = modes[which]
                 app.adblockManager.setFingerprintingMode(chosen)
+                tabManager.refreshDesktopSettingsForAllTabs()
                 Toast.makeText(this, "Fingerprinting Shield: ${chosen.label}", Toast.LENGTH_SHORT).show()
                 onSelected()
                 dialog.dismiss()
@@ -3006,7 +3013,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         val active = tabManager.activeTab()
         val s = app.adblockManager.status.value
         val allowlisted = active?.url?.let { !app.adblockManager.isProtectedForUrl(it) } ?: false
-        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name}), siteAllowlisted=$allowlisted"
+        val uaOvr = active?.session?.settings?.userAgentOverride ?: "native"
+        val tp = active?.session?.settings?.useTrackingProtection
+        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name}), siteAllowlisted=$allowlisted, tp=$tp, uaOverride=$uaOvr"
         return WebDebugLogger.buildReport(
             activeUrl = active?.url,
             isDesktopMode = active?.isDesktopMode ?: dexState.effectiveDesktopUserAgent,

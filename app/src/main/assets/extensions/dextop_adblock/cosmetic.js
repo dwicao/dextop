@@ -315,7 +315,8 @@
             shortsObserver.observe(target, { childList: true, subtree: true });
           } catch (e) {}
         }
-        const enabled = !(res && res.enabled === false);
+        const enabled = Boolean(res && res.enabled !== false);
+        if (!enabled) return;
         const sponsorBlockEnabled = !(res && res.sponsorBlockEnabled === false);
         dispatchBridgeEvent("dextop-adshield-state", {
           enabled,

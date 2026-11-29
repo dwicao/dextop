@@ -95,7 +95,7 @@ class DextopApp : Application() {
             .contentBlocking(contentBlockingSettings)
             .extensionsProcessEnabled(true)
             .extensionsWebAPIEnabled(true)
-            .globalPrivacyControlEnabled(true)
+            .globalPrivacyControlEnabled(status.fingerprintingMode != FingerprintingMode.OFF)
             .useMaxScreenDepth(false)
             .trustedRecursiveResolverMode(status.secureDnsMode.trrMode)
             .apply {
@@ -146,7 +146,8 @@ class DextopApp : Application() {
         TabManager.syncNativeIdentityPrefs(
             desktopMode = initialDexState.effectiveDesktopUserAgent,
             stealthModeEnabled = status.stealthModeEnabled,
-            identityPreset = status.identityPreset
+            identityPreset = status.identityPreset,
+            fingerprintingMode = status.fingerprintingMode
         )
         extensionManager.attach(geckoRuntime)
 

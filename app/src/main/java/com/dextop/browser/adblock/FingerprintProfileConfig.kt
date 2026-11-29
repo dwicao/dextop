@@ -214,9 +214,10 @@ object FingerprintProfileEngine {
     fun resolveEffectivePreset(
         desktopMode: Boolean,
         stealthModeEnabled: Boolean,
-        requestedPreset: IdentityProfilePreset
+        requestedPreset: IdentityProfilePreset,
+        fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD
     ): IdentityProfilePreset? {
-        if (!desktopMode) return null
+        if (!desktopMode || fingerprintingMode == FingerprintingMode.OFF) return null
         if (!stealthModeEnabled && requestedPreset == IdentityProfilePreset.NATIVE_STEALTH_LINUX) {
             return IdentityProfilePreset.DESKTOP_WINDOWS_11
         }
@@ -228,10 +229,15 @@ object FingerprintProfileEngine {
         stealthModeEnabled: Boolean,
         requestedPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
         firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
-        primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
+        primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
+        fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD
     ): ResolvedDesktopIdentity? {
-        val effectivePreset = resolveEffectivePreset(desktopMode, stealthModeEnabled, requestedPreset)
-            ?: return null
+        val effectivePreset = resolveEffectivePreset(
+            desktopMode = desktopMode,
+            stealthModeEnabled = stealthModeEnabled,
+            requestedPreset = requestedPreset,
+            fingerprintingMode = fingerprintingMode
+        ) ?: return null
 
         return when (effectivePreset) {
             IdentityProfilePreset.DESKTOP_WINDOWS_11 -> ResolvedDesktopIdentity(
@@ -273,27 +279,10 @@ object FingerprintProfileEngine {
                 storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
                 maxTouchPoints = 0
             )
-            IdentityProfilePreset.NATIVE_STEALTH_LINUX -> {
-                val abi = primaryAbi.lowercase(Locale.ROOT)
-                val archToken = when {
-                    abi.startsWith("arm64") -> "Linux aarch64"
-                    abi.startsWith("armeabi") -> "Linux armv7l"
-                    else -> "Linux x86_64"
-                }
-                ResolvedDesktopIdentity(
-                    preset = effectivePreset,
-                    userAgent = "Mozilla/5.0 (X11; $archToken; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
-                    appVersion = "5.0 (X11)",
-                    platform = archToken,
-                    oscpu = archToken,
-                    buildId = FIREFOX_STANDARD_BUILD_ID,
-                    webglVendor = null,
-                    webglRenderer = null,
-                    hardwareConcurrency = 8,
-                    storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
-                    maxTouchPoints = 0
-                )
-            }
+            // Zero-Tamper Native Stealth: let GeckoView's own per-session USER_AGENT_MODE_DESKTOP
+            // supply standard Fenix Desktop UA (X11; Linux x86_64) cleanly alongside native platform,
+            // buildID, WebGL, and touch capabilities without writing global general.*.override prefs.
+            IdentityProfilePreset.NATIVE_STEALTH_LINUX -> null
         }
     }
 
@@ -347,10 +336,12 @@ object FingerprintProfileEngine {
             stealthModeEnabled = config.stealthModeEnabled,
             requestedPreset = config.identityPreset,
             firefoxVersion = firefoxVersion,
-            primaryAbi = primaryAbi
+            primaryAbi = primaryAbi,
+            fingerprintingMode = config.fingerprintingMode
         )
 
         val prefs = mutableListOf<GeckoPrefSpec>()
+        val isOff = config.fingerprintingMode == FingerprintingMode.OFF
 
         // 01. Browser Fingerprint (Native C++ Navigator & WorkerNavigator identity)
         if (identity == null) {
@@ -359,14 +350,15 @@ object FingerprintProfileEngine {
             prefs += GeckoPrefSpec("general.platform.override", null)
             prefs += GeckoPrefSpec("general.oscpu.override", null)
             prefs += GeckoPrefSpec("general.buildID.override", null)
+            prefs += GeckoPrefSpec("general.useragent.compatMode.firefox", null)
         } else {
             prefs += GeckoPrefSpec("general.useragent.override", GeckoPrefValue.Str(identity.userAgent))
             prefs += GeckoPrefSpec("general.appversion.override", GeckoPrefValue.Str(identity.appVersion))
             prefs += GeckoPrefSpec("general.platform.override", GeckoPrefValue.Str(identity.platform))
             prefs += GeckoPrefSpec("general.oscpu.override", GeckoPrefValue.Str(identity.oscpu))
             prefs += GeckoPrefSpec("general.buildID.override", GeckoPrefValue.Str(identity.buildId))
+            prefs += GeckoPrefSpec("general.useragent.compatMode.firefox", GeckoPrefValue.Bool(false))
         }
-        prefs += GeckoPrefSpec("general.useragent.compatMode.firefox", GeckoPrefValue.Bool(false))
 
         // 02. Screen & Window (Color Scheme + DPR override if configured)
         prefs += GeckoPrefSpec(
@@ -396,19 +388,24 @@ object FingerprintProfileEngine {
         }
         prefs += GeckoPrefSpec(
             "webgl.sanitize-unmasked-renderer",
-            GeckoPrefValue.Bool(config.fingerprintingMode == FingerprintingMode.STRICT)
+            if (isOff) null else GeckoPrefValue.Bool(config.fingerprintingMode == FingerprintingMode.STRICT)
         )
 
         // 04/05/10/11. Native RFP Randomization stability across session (avoid mid-session drift)
-        val persistSessionSeed = config.fingerprintingMode == FingerprintingMode.NATIVE_HARDENED
-        prefs += GeckoPrefSpec(
-            "privacy.resistFingerprinting.randomization.daily_reset.enabled",
-            GeckoPrefValue.Bool(!persistSessionSeed)
-        )
-        prefs += GeckoPrefSpec(
-            "privacy.resistFingerprinting.randomization.daily_reset.private.enabled",
-            GeckoPrefValue.Bool(!persistSessionSeed)
-        )
+        if (isOff) {
+            prefs += GeckoPrefSpec("privacy.resistFingerprinting.randomization.daily_reset.enabled", null)
+            prefs += GeckoPrefSpec("privacy.resistFingerprinting.randomization.daily_reset.private.enabled", null)
+        } else {
+            val persistSessionSeed = config.fingerprintingMode == FingerprintingMode.NATIVE_HARDENED
+            prefs += GeckoPrefSpec(
+                "privacy.resistFingerprinting.randomization.daily_reset.enabled",
+                GeckoPrefValue.Bool(!persistSessionSeed)
+            )
+            prefs += GeckoPrefSpec(
+                "privacy.resistFingerprinting.randomization.daily_reset.private.enabled",
+                GeckoPrefValue.Bool(!persistSessionSeed)
+            )
+        }
 
         // 06. Device Specs & Storage (CPU concurrency & storage quota in native C++)
         val isSpoofedDesktopOs = identity != null && identity.preset != IdentityProfilePreset.NATIVE_STEALTH_LINUX
@@ -457,35 +454,44 @@ object FingerprintProfileEngine {
             prefs += GeckoPrefSpec("dom.gamepad.enabled", null)
         }
 
-        when (config.webRtcPolicy) {
-            WebRtcPolicy.DISABLED -> {
-                prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(false))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(true))
-            }
-            WebRtcPolicy.DISABLE_NON_PROXIED_UDP -> {
-                prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(true))
-            }
-            WebRtcPolicy.PUBLIC_INTERFACE_ONLY -> {
-                prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(false))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", GeckoPrefValue.Bool(true))
-            }
-            WebRtcPolicy.DEFAULT_OBFUSCATED -> {
-                prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(false))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(false))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", GeckoPrefValue.Bool(true))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(false))
-                prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", GeckoPrefValue.Bool(false))
+        if (isOff) {
+            prefs += GeckoPrefSpec("media.peerconnection.enabled", null)
+            prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", null)
+            prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", null)
+            prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", null)
+            prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", null)
+            prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", null)
+        } else {
+            when (config.webRtcPolicy) {
+                WebRtcPolicy.DISABLED -> {
+                    prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(false))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(true))
+                }
+                WebRtcPolicy.DISABLE_NON_PROXIED_UDP -> {
+                    prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(true))
+                }
+                WebRtcPolicy.PUBLIC_INTERFACE_ONLY -> {
+                    prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(false))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", GeckoPrefValue.Bool(true))
+                }
+                WebRtcPolicy.DEFAULT_OBFUSCATED -> {
+                    prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(false))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", GeckoPrefValue.Bool(false))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.obfuscate_host_addresses", GeckoPrefValue.Bool(true))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", GeckoPrefValue.Bool(false))
+                    prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", GeckoPrefValue.Bool(false))
+                }
             }
         }
 
@@ -509,12 +515,12 @@ object FingerprintProfileEngine {
         }
 
         // 09. Headers, HTTPS-Only Private Browsing & Tracking Hygiene
-        prefs += GeckoPrefSpec("browser.send_pings", GeckoPrefValue.Bool(false))
+        prefs += GeckoPrefSpec("browser.send_pings", if (isOff) null else GeckoPrefValue.Bool(false))
         prefs += GeckoPrefSpec(
             "network.http.referer.XOriginTrimmingPolicy",
-            if (config.fingerprintingMode == FingerprintingMode.OFF) null else GeckoPrefValue.IntVal(2)
+            if (isOff) null else GeckoPrefValue.IntVal(2)
         )
-        prefs += GeckoPrefSpec("dom.security.https_only_mode_pbm", GeckoPrefValue.Bool(true))
+        prefs += GeckoPrefSpec("dom.security.https_only_mode_pbm", if (isOff) null else GeckoPrefValue.Bool(true))
 
         return prefs
     }

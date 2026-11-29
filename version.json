@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.30",
-  "versionCode": 31,
-  "tag": "v1.0.30",
+  "versionName": "1.0.31",
+  "versionCode": 32,
+  "tag": "v1.0.31",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.30/Dextop-v1.0.30-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.30/Dextop-v1.0.30-release.apk.sha256",
-  "releaseNotes": "Fix reCAPTCHA Enterprise evaluation failure on flow.google.com by writing clean BCP-47 language tags (without ';q=0.9') to Gecko intl.accept_languages so navigator.languages stays valid (['en-US', 'en'] instead of ['en-US', 'en;q=0.9']), plus cleaner opaque-fetch labeling in Web Debug Log.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.31/Dextop-v1.0.31-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.31/Dextop-v1.0.31-release.apk.sha256",
+  "releaseNotes": "Use native GeckoView USER_AGENT_MODE_DESKTOP for Zero-Tamper Stealth (clearing anomalous Linux aarch64/general.* overrides), make FingerprintingMode.OFF clear all C++/header/WebRTC/GPC overrides, and propagate site allowlist bypass to cross-origin iframes such as Google reCAPTCHA.",
   "publishedAt": "2026-11-29"
 }
