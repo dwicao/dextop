@@ -87,9 +87,16 @@ class TabManagementTest {
             TabManager.resolveDesktopViewportMode(desktopMode = false, screenWidthDp = 412)
         )
 
-        // NATIVE_STEALTH_LINUX relies cleanly on GeckoView's per-session USER_AGENT_MODE_DESKTOP
-        // without global general.*.override spoofing.
-        org.junit.Assert.assertNull(
+        // NATIVE_STEALTH_LINUX enforces coherent Linux x86_64 C++ Navigator + WorkerNavigator prefs
+        // so Dedicated WebWorkers never leak "Android; Mobile" while window reports Desktop Linux.
+        val expectedLinuxProfile = TabManager.DesktopIdentityProfile(
+            userAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0",
+            appVersion = "5.0 (X11)",
+            platform = "Linux x86_64",
+            oscpu = "Linux x86_64"
+        )
+        assertEquals(
+            expectedLinuxProfile,
             TabManager.resolveDesktopIdentityProfile(
                 desktopMode = true,
                 stealthModeEnabled = true,
@@ -97,7 +104,8 @@ class TabManagementTest {
                 primaryAbi = "x86_64"
             )
         )
-        org.junit.Assert.assertNull(
+        assertEquals(
+            expectedLinuxProfile,
             TabManager.resolveDesktopIdentityProfile(
                 desktopMode = true,
                 stealthModeEnabled = true,
@@ -105,7 +113,8 @@ class TabManagementTest {
                 primaryAbi = "arm64-v8a"
             )
         )
-        org.junit.Assert.assertNull(
+        assertEquals(
+            expectedLinuxProfile.userAgent,
             TabManager.resolveDesktopUserAgentOverride(
                 desktopMode = true,
                 stealthModeEnabled = true,

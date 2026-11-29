@@ -52,9 +52,13 @@ class FingerprintProfileConfigTest {
             requestedPreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
             firefoxVersion = "161.0",
             primaryAbi = "arm64-v8a"
-        )
-        // Zero-Tamper Native Stealth relies on GeckoView USER_AGENT_MODE_DESKTOP without C++ overrides
-        assertNull(linux)
+        )!!
+        // NATIVE_STEALTH_LINUX enforces a coherent x86_64 Linux + Mesa Intel C++ identity
+        // across both window and Dedicated WebWorkers (avoiding GeckoView USER_AGENT_MODE_DESKTOP leaks).
+        assertEquals("Linux x86_64", linux.platform)
+        assertEquals("5.0 (X11)", linux.appVersion)
+        assertEquals("Linux x86_64", linux.oscpu)
+        assertEquals("Intel", linux.webglVendor)
 
         val linuxX64 = FingerprintProfileEngine.resolveDesktopIdentity(
             desktopMode = true,
@@ -137,8 +141,14 @@ class FingerprintProfileConfigTest {
             systemLocaleTag = "en-US"
         ).associate { it.name to it.value }
 
-        assertNull(stealthPrefs["dom.maxHardwareConcurrency"])
-        assertNull(stealthPrefs["dom.quotaManager.temporaryStorage.fixedLimit"])
+        assertEquals(GeckoPrefValue.Str("Linux x86_64"), stealthPrefs["general.platform.override"])
+        assertEquals(GeckoPrefValue.Str("Linux x86_64"), stealthPrefs["general.oscpu.override"])
+        assertEquals(GeckoPrefValue.Str("Intel"), stealthPrefs["webgl.override-unmasked-vendor"])
+        assertEquals(GeckoPrefValue.IntVal(8), stealthPrefs["dom.maxHardwareConcurrency"])
+        assertEquals(
+            GeckoPrefValue.IntVal(FingerprintProfileEngine.DEFAULT_STORAGE_QUOTA_KB),
+            stealthPrefs["dom.quotaManager.temporaryStorage.fixedLimit"]
+        )
         assertNull(stealthPrefs["dom.gamepad.enabled"])
 
         val fpOff = FingerprintShieldConfig(

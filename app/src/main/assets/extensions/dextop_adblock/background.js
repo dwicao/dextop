@@ -38,7 +38,6 @@ const state = {
 };
 
 let dynamicPrivacyScriptHandle = null;
-let dynamicDebugScriptHandle = null;
 let dynamicPrivacySyncQueue = Promise.resolve();
 
 function buildDynamicShieldSnapshot() {
@@ -65,10 +64,6 @@ function syncDynamicPrivacyScript() {
         await dynamicPrivacyScriptHandle.unregister();
         dynamicPrivacyScriptHandle = null;
       }
-      if (dynamicDebugScriptHandle) {
-        await dynamicDebugScriptHandle.unregister();
-        dynamicDebugScriptHandle = null;
-      }
       if (
         typeof browser !== "undefined" &&
         browser.contentScripts &&
@@ -85,19 +80,6 @@ function syncDynamicPrivacyScript() {
             allFrames: true,
             matchAboutBlank: true
           });
-        }
-        if (state.debugLoggingEnabled && typeof DextopPrivacyBuilder.buildDebugCaptureCode === "function") {
-          const debugCode = DextopPrivacyBuilder.buildDebugCaptureCode();
-          if (debugCode) {
-            dynamicDebugScriptHandle = await browser.contentScripts.register({
-              matches: ["<all_urls>"],
-              js: [{ code: debugCode }],
-              runAt: "document_start",
-              world: "MAIN",
-              allFrames: true,
-              matchAboutBlank: true
-            });
-          }
         }
       }
     } catch (e) {
@@ -849,7 +831,8 @@ browser.webRequest.onBeforeSendHeaders.addListener(
     if (
       state.debugLoggingEnabled &&
       !isDetailsPrivate(details, null) &&
-      /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google)/i.test(details.url || "")
+      (details.type === "main_frame" ||
+        /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google|fingerprint\.com|fpjs\.io|fpcdn\.io)/i.test(details.url || ""))
     ) {
       const hMap = new Map();
       for (const h of finalHeaders) {
@@ -873,7 +856,9 @@ browser.webRequest.onCompleted.addListener(
     if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
     const url = details.url || "";
     const status = details.statusCode || 0;
-    const interesting = /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google|apis\.google|accounts\.google)/i.test(url);
+    const interesting =
+      details.type === "main_frame" ||
+      /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google|apis\.google|accounts\.google|fingerprint\.com|fpjs\.io|fpcdn\.io)/i.test(url);
     if (status >= 400 || interesting) {
       sendWebDebugLog(
         status >= 400 ? "NET_HTTP_ERR" : "NET",
@@ -923,7 +908,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
         state.preventLanguageFingerprinting &&
         (!state.stealthMode || state.fingerprintingMode === "STRICT"),
       reducedLanguageTag: (state.reducedAcceptLanguage || "en-US").split(",")[0].split(";")[0].trim(),
-      sponsorBlockCategories: state.sponsorBlockCategories
+      sponsorBlockCategories: state.sponsorBlockCategories,
+      debugLoggingEnabled: state.debugLoggingEnabled && !isDetailsPrivate(null, sender)
     });
   }
 

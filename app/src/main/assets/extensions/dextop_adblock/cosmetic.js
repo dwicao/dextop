@@ -276,6 +276,65 @@
     } catch (e) {}
   });
 
+  let debugLoggingEnabled = null;
+  const pendingDebugEvents = [];
+  const debugHost = window.location.hostname || "";
+  const debugIsTop = (() => {
+    try {
+      return window === window.top;
+    } catch (e) {
+      return false;
+    }
+  })();
+
+  function sendIsolatedWebDebug(category, message) {
+    try {
+      browser.runtime
+        .sendMessage({
+          type: "webDebugEvent",
+          category: String(category || "JS"),
+          message: String(message || "").slice(0, 1200)
+        })
+        .catch(() => {});
+    } catch (e) {}
+  }
+
+  function emitIsolatedWebDebug(category, message) {
+    if (debugLoggingEnabled === false) return;
+    const formatted = `[${debugHost}${debugIsTop ? "" : ":frame"}] ${String(message || "").slice(0, 1000)}`;
+    if (debugLoggingEnabled === null) {
+      if (pendingDebugEvents.length < 30) {
+        pendingDebugEvents.push({ category, message: formatted });
+      }
+      return;
+    }
+    sendIsolatedWebDebug(category, formatted);
+  }
+
+  document.addEventListener("securitypolicyviolation", (ev) => {
+    emitIsolatedWebDebug(
+      "CSP",
+      `directive=${ev.violatedDirective} blocked=${ev.blockedURI} src=${ev.sourceFile}:${ev.lineNumber}`
+    );
+  });
+
+  window.addEventListener("error", (ev) => {
+    emitIsolatedWebDebug("JS_ERR", `${ev.message || "error"} @ ${ev.filename || ""}:${ev.lineno || 0}`);
+  });
+
+  window.addEventListener("unhandledrejection", (ev) => {
+    let reasonText = "unknown";
+    try {
+      const r = ev && ev.reason;
+      if (r instanceof Error) reasonText = `${r.name}: ${r.message}`;
+      else if (typeof r === "string") reasonText = r;
+      else reasonText = JSON.stringify(r);
+    } catch (e) {
+      reasonText = String(ev && ev.reason);
+    }
+    emitIsolatedWebDebug("PROMISE_REJ", String(reasonText || "").slice(0, 500));
+  });
+
   window.addEventListener("dextop-web-debug", (ev) => {
     const detail = parseEventDetail(ev);
     if (!detail || !detail.message) return;
@@ -297,6 +356,13 @@
         host: window.location.hostname || ""
       })
       .then((res) => {
+        debugLoggingEnabled = Boolean(res && res.debugLoggingEnabled);
+        if (debugLoggingEnabled) {
+          for (const item of pendingDebugEvents) {
+            sendIsolatedWebDebug(item.category, item.message);
+          }
+        }
+        pendingDebugEvents.length = 0;
         if (res && res.active) {
           injectStyle(STYLE_ID, COSMETIC_CSS);
           if (res.indonesianEnabled) {

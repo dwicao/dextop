@@ -266,6 +266,10 @@ object FingerprintProfileEngine {
                 storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
                 maxTouchPoints = 0
             )
+            // GeckoView's USER_AGENT_MODE_DESKTOP leaks "Android; Mobile" into Dedicated WebWorkers
+            // while reporting "Linux x86_64" on window, triggering tampering checks. Both presets
+            // enforce a coherent C++ Linux x86_64 Navigator + WorkerNavigator + Mesa Intel identity.
+            IdentityProfilePreset.NATIVE_STEALTH_LINUX,
             IdentityProfilePreset.DESKTOP_LINUX_X64 -> ResolvedDesktopIdentity(
                 preset = effectivePreset,
                 userAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
@@ -279,10 +283,6 @@ object FingerprintProfileEngine {
                 storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
                 maxTouchPoints = 0
             )
-            // Zero-Tamper Native Stealth: let GeckoView's own per-session USER_AGENT_MODE_DESKTOP
-            // supply standard Fenix Desktop UA (X11; Linux x86_64) cleanly alongside native platform,
-            // buildID, WebGL, and touch capabilities without writing global general.*.override prefs.
-            IdentityProfilePreset.NATIVE_STEALTH_LINUX -> null
         }
     }
 
@@ -408,7 +408,7 @@ object FingerprintProfileEngine {
         }
 
         // 06. Device Specs & Storage (CPU concurrency & storage quota in native C++)
-        val isSpoofedDesktopOs = identity != null && identity.preset != IdentityProfilePreset.NATIVE_STEALTH_LINUX
+        val isSpoofedDesktopOs = identity != null
         val applyDeviceSpecSpoof = config.spoofDeviceSpecsEnabled &&
             config.fingerprintingMode != FingerprintingMode.OFF &&
             (isSpoofedDesktopOs ||
