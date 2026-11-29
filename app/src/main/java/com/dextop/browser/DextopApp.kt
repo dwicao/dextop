@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.system.Os
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.ColorSchemeOverride
+import com.dextop.browser.adblock.DesktopFontInstaller
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
 import com.dextop.browser.adblock.ScreenProfilePreset
@@ -132,7 +133,29 @@ class DextopApp : Application() {
             .consoleOutput(BuildConfig.DEBUG)
             .build()
 
+        // Install desktop compatibility TTFs into existing Gecko profiles BEFORE GeckoRuntime initializes gfxFT2FontList.
+        val desktopFontsEnabled = initialDexState.effectiveDesktopUserAgent &&
+            status.fingerprintingMode != FingerprintingMode.OFF
+        val syncedProfileFontDirs = runCatching {
+            DesktopFontInstaller.syncProfileFonts(this, desktopFontsEnabled)
+        }.getOrDefault(0)
+
         geckoRuntime = GeckoRuntime.create(this, runtimeSettings)
+        if (desktopFontsEnabled && syncedProfileFontDirs == 0) {
+            Thread {
+                repeat(20) {
+                    Thread.sleep(250)
+                    val synced = runCatching {
+                        DesktopFontInstaller.syncProfileFonts(this, true)
+                    }.getOrDefault(0)
+                    if (synced > 0) return@Thread
+                }
+            }.apply {
+                isDaemon = true
+                name = "DextopFontSync"
+                start()
+            }
+        }
         downloader.attachRuntime(geckoRuntime)
         geckoRuntime.delegate = GeckoRuntime.Delegate {
             CrashLogger.logNonFatal(

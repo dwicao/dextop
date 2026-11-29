@@ -688,6 +688,13 @@ class AdblockManager(context: Context) {
         if (prefsUnchanged) {
             return
         }
+        val desktopFontsEnabled = config.desktopMode && config.fingerprintingMode != FingerprintingMode.OFF
+        Thread {
+            runCatching { DesktopFontInstaller.syncProfileFonts(appContext, desktopFontsEnabled) }
+        }.apply {
+            isDaemon = true
+            start()
+        }
 
         val applyRunnable = Runnable {
             runCatching {

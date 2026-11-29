@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.42",
-  "versionCode": 43,
-  "tag": "v1.0.42",
+  "versionName": "1.0.43",
+  "versionCode": 44,
+  "tag": "v1.0.43",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.42/Dextop-v1.0.42-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.42/Dextop-v1.0.42-release.apk.sha256",
-  "releaseNotes": "Align native Gecko C++ WebGL vendor/sanitizer, desktop touch/pointer CSS media queries, and WebSpeech voice synthesis with active desktop identity presets.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.43/Dextop-v1.0.43-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.43/Dextop-v1.0.43-release.apk.sha256",
+  "releaseNotes": "Install native open-source desktop compatibility fonts into the Gecko profile fonts directory so Gecko FreeType/HarfBuzz exposes real desktop font families natively without JS hooks.",
   "publishedAt": "2026-11-30"
 }
