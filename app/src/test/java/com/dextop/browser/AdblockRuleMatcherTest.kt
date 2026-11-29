@@ -1,12 +1,15 @@
 package com.dextop.browser
 
+import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.AdblockRuleMatcher
 import com.dextop.browser.adblock.AdblockStatus
+import com.dextop.browser.adblock.FingerprintingMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mozilla.geckoview.ContentBlocking
 
 class AdblockRuleMatcherTest {
 
@@ -100,5 +103,34 @@ class AdblockRuleMatcherTest {
         assertTrue(defaults.stealthModeEnabled)
         assertTrue(defaults.preventLanguageFingerprinting)
         assertFalse(defaults.strictEtpEnabled)
+    }
+
+    @Test
+    fun resolveContentBlockingSpec_excludesContentTrackerListToAvoidBreakingVideoPlayers() {
+        val standard = AdblockManager.resolveContentBlockingSpec(
+            AdblockStatus(strictEtpEnabled = false, fingerprintingMode = FingerprintingMode.STANDARD)
+        )
+        assertEquals(0, standard.antiTracking and ContentBlocking.AntiTracking.CONTENT)
+        assertTrue((standard.antiTracking and ContentBlocking.AntiTracking.DEFAULT) == ContentBlocking.AntiTracking.DEFAULT)
+        assertTrue((standard.antiTracking and ContentBlocking.AntiTracking.FINGERPRINTING) != 0)
+        assertEquals(ContentBlocking.EtpLevel.DEFAULT, standard.etpLevel)
+        assertEquals(ContentBlocking.EtpCategory.STANDARD, standard.etpCategory)
+
+        val strict = AdblockManager.resolveContentBlockingSpec(
+            AdblockStatus(strictEtpEnabled = true, fingerprintingMode = FingerprintingMode.STANDARD)
+        )
+        assertEquals(0, strict.antiTracking and ContentBlocking.AntiTracking.CONTENT)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.AD) != 0)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.ANALYTIC) != 0)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.SOCIAL) != 0)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.CRYPTOMINING) != 0)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.FINGERPRINTING) != 0)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.EMAIL) != 0)
+        assertTrue((strict.antiTracking and ContentBlocking.AntiTracking.STP) != 0)
+        assertEquals(ContentBlocking.EtpLevel.STRICT, strict.etpLevel)
+        assertEquals(ContentBlocking.EtpCategory.CUSTOM, strict.etpCategory)
+        assertTrue(strict.strictSocialTrackingProtection)
+        assertTrue(strict.cookiePurging)
+        assertTrue(strict.queryParameterStrippingEnabled)
     }
 }

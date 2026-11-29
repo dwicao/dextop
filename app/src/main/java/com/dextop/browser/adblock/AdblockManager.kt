@@ -316,60 +316,73 @@ class AdblockManager(context: Context) {
             val localeOverride: String = ""
         )
 
-        fun buildContentBlockingSettings(status: AdblockStatus): ContentBlocking.Settings {
+        data class ContentBlockingSpec(
+            val antiTracking: Int,
+            val etpLevel: Int,
+            val etpCategory: Int,
+            val strictSocialTrackingProtection: Boolean,
+            val cookiePurging: Boolean,
+            val queryParameterStrippingEnabled: Boolean
+        )
+
+        /**
+         * Resolves GeckoView ContentBlocking policy flags from [status].
+         *
+         * Excludes [ContentBlocking.AntiTracking.CONTENT] (`content-track-digest256`) even when
+         * Strict ETP is enabled because standalone GeckoView lacks Firefox's RemoteSettings
+         * skip-URL exemptions, causing `CONTENT` to hard-block major script/font CDNs such as
+         * `cdn.jsdelivr.net` (`video.js`) and `fonts.gstatic.com`.
+         */
+        fun resolveContentBlockingSpec(status: AdblockStatus): ContentBlockingSpec {
             val strictEtp = status.strictEtpEnabled
             val fpFlag = if (status.fingerprintingMode != FingerprintingMode.OFF) {
                 ContentBlocking.AntiTracking.FINGERPRINTING
             } else {
                 0
             }
+            val strictAntiTracking =
+                (ContentBlocking.AntiTracking.STRICT and ContentBlocking.AntiTracking.CONTENT.inv()) or
+                    ContentBlocking.AntiTracking.STP
+            val antiTracking =
+                (if (strictEtp) strictAntiTracking else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
+            return ContentBlockingSpec(
+                antiTracking = antiTracking,
+                etpLevel = if (strictEtp) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT,
+                etpCategory = if (strictEtp) ContentBlocking.EtpCategory.CUSTOM else ContentBlocking.EtpCategory.STANDARD,
+                strictSocialTrackingProtection = strictEtp,
+                cookiePurging = strictEtp,
+                queryParameterStrippingEnabled = strictEtp
+            )
+        }
+
+        fun buildContentBlockingSettings(status: AdblockStatus): ContentBlocking.Settings {
+            val spec = resolveContentBlockingSpec(status)
             return ContentBlocking.Settings.Builder()
-                .antiTracking(
-                    (if (strictEtp) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
-                )
+                .antiTracking(spec.antiTracking)
                 .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
                 .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
                 .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-                .enhancedTrackingProtectionLevel(
-                    if (strictEtp) ContentBlocking.EtpLevel.STRICT
-                    else ContentBlocking.EtpLevel.DEFAULT
-                )
-                .enhancedTrackingProtectionCategory(
-                    if (strictEtp) ContentBlocking.EtpCategory.STRICT
-                    else ContentBlocking.EtpCategory.STANDARD
-                )
-                .strictSocialTrackingProtection(strictEtp)
-                .cookiePurging(strictEtp)
-                .queryParameterStrippingEnabled(strictEtp)
+                .enhancedTrackingProtectionLevel(spec.etpLevel)
+                .enhancedTrackingProtectionCategory(spec.etpCategory)
+                .strictSocialTrackingProtection(spec.strictSocialTrackingProtection)
+                .cookiePurging(spec.cookiePurging)
+                .queryParameterStrippingEnabled(spec.queryParameterStrippingEnabled)
                 .queryParameterStrippingPrivateBrowsingEnabled(true)
                 .emailTrackerBlockingPrivateMode(true)
                 .build()
         }
 
         fun applyContentBlockingSettings(target: ContentBlocking.Settings, status: AdblockStatus) {
-            val strictEtp = status.strictEtpEnabled
-            val fpFlag = if (status.fingerprintingMode != FingerprintingMode.OFF) {
-                ContentBlocking.AntiTracking.FINGERPRINTING
-            } else {
-                0
-            }
-            target.setAntiTracking(
-                (if (strictEtp) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT) or fpFlag
-            )
+            val spec = resolveContentBlockingSpec(status)
+            target.setAntiTracking(spec.antiTracking)
             target.setSafeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
             target.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
             target.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-            target.setEnhancedTrackingProtectionLevel(
-                if (strictEtp) ContentBlocking.EtpLevel.STRICT
-                else ContentBlocking.EtpLevel.DEFAULT
-            )
-            target.setEnhancedTrackingProtectionCategory(
-                if (strictEtp) ContentBlocking.EtpCategory.STRICT
-                else ContentBlocking.EtpCategory.STANDARD
-            )
-            target.setStrictSocialTrackingProtection(strictEtp)
-            target.setCookiePurging(strictEtp)
-            target.setQueryParameterStrippingEnabled(strictEtp)
+            target.setEnhancedTrackingProtectionLevel(spec.etpLevel)
+            target.setEnhancedTrackingProtectionCategory(spec.etpCategory)
+            target.setStrictSocialTrackingProtection(spec.strictSocialTrackingProtection)
+            target.setCookiePurging(spec.cookiePurging)
+            target.setQueryParameterStrippingEnabled(spec.queryParameterStrippingEnabled)
             target.setQueryParameterStrippingPrivateBrowsingEnabled(true)
         }
 
