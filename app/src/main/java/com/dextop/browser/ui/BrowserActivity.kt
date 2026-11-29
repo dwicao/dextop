@@ -54,11 +54,13 @@ import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.BuildConfig
 import com.dextop.browser.DextopApp
 import com.dextop.browser.R
+import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.AdblockRuleMatcher
 import com.dextop.browser.adblock.ColorSchemeOverride
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
 import com.dextop.browser.adblock.IdentityProfilePreset
+import com.dextop.browser.adblock.ObliviousDnsPreset
 import com.dextop.browser.adblock.ScreenProfilePreset
 import com.dextop.browser.adblock.SecureDnsMode
 import com.dextop.browser.adblock.SecureDnsProvider
@@ -1646,8 +1648,16 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             val dnsLabel = when (latest.secureDnsMode) {
                 SecureDnsMode.OFF -> "Off"
-                SecureDnsMode.AUTOMATIC -> latest.secureDnsProvider.label
-                SecureDnsMode.STRICT -> "${latest.secureDnsProvider.label} (Strict)"
+                SecureDnsMode.AUTOMATIC -> if (latest.isOhttpDnsActive) {
+                    "OHTTP (${latest.obliviousDnsPreset.shortLabel})"
+                } else {
+                    latest.secureDnsProvider.label
+                }
+                SecureDnsMode.STRICT -> if (latest.isOhttpDnsActive) {
+                    "OHTTP (${latest.obliviousDnsPreset.shortLabel}, Strict)"
+                } else {
+                    "${latest.secureDnsProvider.label} (Strict)"
+                }
             }
             dialogBinding.btnFingerprintingMode.text = "Fingerprinting: $fpLabel"
             dialogBinding.btnSecureDns.text = "Secure DNS: $dnsLabel"
@@ -2066,23 +2076,49 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             SecureDnsProvider.CUSTOM -> dnsBinding.rbProviderCustom.isChecked = true
         }
         dnsBinding.etCustomDohUri.setText(status.customDohUri)
+        dnsBinding.switchObliviousHttp.isChecked = status.obliviousHttpDnsEnabled
+        when (status.obliviousDnsPreset) {
+            ObliviousDnsPreset.FASTLY_CLOUDFLARE -> dnsBinding.rbOhttpFastlyCloudflare.isChecked = true
+            ObliviousDnsPreset.CUSTOM -> dnsBinding.rbOhttpCustom.isChecked = true
+        }
+        dnsBinding.etCustomOhttpRelayUri.setText(status.customOhttpRelayUri)
+        dnsBinding.etCustomOhttpConfigUri.setText(status.customOhttpConfigUri)
+        dnsBinding.etCustomOhttpTargetUri.setText(status.customOhttpTargetUri)
 
         fun updateProviderFieldState() {
             val dnsEnabled = dnsBinding.rgDohMode.checkedRadioButtonId != R.id.rbDohOff
+            val ohttpEnabled = dnsEnabled && dnsBinding.switchObliviousHttp.isChecked
+            dnsBinding.switchObliviousHttp.isEnabled = dnsEnabled
+            dnsBinding.tvOhttpDescription.alpha = if (dnsEnabled) 1f else 0.5f
+
+            val directDohEnabled = dnsEnabled && !ohttpEnabled
             for (i in 0 until dnsBinding.rgDohProvider.childCount) {
-                dnsBinding.rgDohProvider.getChildAt(i).isEnabled = dnsEnabled
+                dnsBinding.rgDohProvider.getChildAt(i).isEnabled = directDohEnabled
             }
-            val isCustom = dnsBinding.rgDohProvider.checkedRadioButtonId == R.id.rbProviderCustom
-            dnsBinding.etCustomDohUri.isEnabled = dnsEnabled && isCustom
-            dnsBinding.etCustomDohUri.visibility = if (isCustom) View.VISIBLE else View.GONE
+            val isCustomDoh = dnsBinding.rgDohProvider.checkedRadioButtonId == R.id.rbProviderCustom
+            dnsBinding.etCustomDohUri.isEnabled = directDohEnabled && isCustomDoh
+            dnsBinding.etCustomDohUri.visibility = if (isCustomDoh && !ohttpEnabled) View.VISIBLE else View.GONE
+
+            for (i in 0 until dnsBinding.rgOhttpPreset.childCount) {
+                dnsBinding.rgOhttpPreset.getChildAt(i).isEnabled = ohttpEnabled
+            }
+            dnsBinding.rgOhttpPreset.visibility = if (dnsBinding.switchObliviousHttp.isChecked) View.VISIBLE else View.GONE
+            val isCustomOhttp = dnsBinding.rbOhttpCustom.isChecked
+            dnsBinding.layoutCustomOhttp.visibility =
+                if (dnsBinding.switchObliviousHttp.isChecked && isCustomOhttp) View.VISIBLE else View.GONE
+            dnsBinding.etCustomOhttpRelayUri.isEnabled = ohttpEnabled && isCustomOhttp
+            dnsBinding.etCustomOhttpConfigUri.isEnabled = ohttpEnabled && isCustomOhttp
+            dnsBinding.etCustomOhttpTargetUri.isEnabled = ohttpEnabled && isCustomOhttp
         }
         updateProviderFieldState()
 
         dnsBinding.rgDohMode.setOnCheckedChangeListener { _, _ -> updateProviderFieldState() }
         dnsBinding.rgDohProvider.setOnCheckedChangeListener { _, _ -> updateProviderFieldState() }
+        dnsBinding.switchObliviousHttp.setOnCheckedChangeListener { _, _ -> updateProviderFieldState() }
+        dnsBinding.rgOhttpPreset.setOnCheckedChangeListener { _, _ -> updateProviderFieldState() }
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Use Secure DNS (DNS-over-HTTPS)")
+            .setTitle("Use Secure DNS (DoH / Oblivious HTTP)")
             .setView(dnsBinding.root)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply") { _, _ ->
@@ -2100,19 +2136,51 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     else -> SecureDnsProvider.CLOUDFLARE
                 }
                 val customUri = dnsBinding.etCustomDohUri.text?.toString().orEmpty().trim()
-                if (mode != SecureDnsMode.OFF &&
+                val ohttpEnabled = dnsBinding.switchObliviousHttp.isChecked
+                val ohttpPreset = if (dnsBinding.rbOhttpCustom.isChecked) {
+                    ObliviousDnsPreset.CUSTOM
+                } else {
+                    ObliviousDnsPreset.FASTLY_CLOUDFLARE
+                }
+                val customOhttpRelay = dnsBinding.etCustomOhttpRelayUri.text?.toString().orEmpty().trim()
+                val customOhttpConfig = dnsBinding.etCustomOhttpConfigUri.text?.toString().orEmpty().trim()
+                val customOhttpTarget = dnsBinding.etCustomOhttpTargetUri.text?.toString().orEmpty().trim()
+
+                if (mode != SecureDnsMode.OFF && ohttpEnabled && ohttpPreset == ObliviousDnsPreset.CUSTOM) {
+                    if (!AdblockManager.isValidHttpsEndpoint(customOhttpRelay) ||
+                        !AdblockManager.isValidHttpsEndpoint(customOhttpConfig) ||
+                        !AdblockManager.isValidHttpsEndpoint(customOhttpTarget)
+                    ) {
+                        Toast.makeText(
+                            this,
+                            "Enter valid https:// URLs for OHTTP Relay, Config, and Target",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@setPositiveButton
+                    }
+                } else if (mode != SecureDnsMode.OFF &&
+                    !ohttpEnabled &&
                     provider == SecureDnsProvider.CUSTOM &&
-                    !customUri.startsWith("https://", ignoreCase = true)
+                    !AdblockManager.isValidHttpsEndpoint(customUri)
                 ) {
                     Toast.makeText(this, "Enter a valid https:// DoH URL", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
-                app.adblockManager.setSecureDns(mode, provider, customUri)
+                app.adblockManager.setSecureDns(
+                    mode = mode,
+                    provider = provider,
+                    customUri = customUri,
+                    obliviousHttpEnabled = ohttpEnabled,
+                    obliviousPreset = ohttpPreset,
+                    customOhttpRelayUri = customOhttpRelay,
+                    customOhttpConfigUri = customOhttpConfig,
+                    customOhttpTargetUri = customOhttpTarget
+                )
                 onUpdated()
-                val msg = if (mode == SecureDnsMode.OFF) {
-                    "Secure DNS disabled (using system DNS)"
-                } else {
-                    "Secure DNS active: ${provider.label}"
+                val msg = when {
+                    mode == SecureDnsMode.OFF -> "Secure DNS disabled (using system DNS)"
+                    ohttpEnabled -> "Oblivious HTTP DNS active: ${ohttpPreset.label}"
+                    else -> "Secure DNS active: ${provider.label}"
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             }
@@ -2134,10 +2202,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             statsBinding.tvStatSessionSummary.text =
                 "Current session: ${s.totalBlockedSession} blocked (${AdblockRuleMatcher.formatDataSaved(s.sessionBytesSaved)}, ${AdblockRuleMatcher.formatTimeSaved(s.sessionTimeSavedMs)})"
 
-            val dnsSummary = if (s.secureDnsMode == SecureDnsMode.OFF) {
-                "Off (System DNS)"
-            } else {
-                "${s.secureDnsMode.label} — ${s.secureDnsProvider.label}"
+            val dnsSummary = when {
+                s.secureDnsMode == SecureDnsMode.OFF -> "Off (System DNS)"
+                s.isOhttpDnsActive -> "${s.secureDnsMode.label} — Oblivious HTTP (${s.obliviousDnsPreset.label})"
+                else -> "${s.secureDnsMode.label} — ${s.secureDnsProvider.label}"
             }
             statsBinding.tvStatProtectionsSummary.text = buildString {
                 append("• AdShield Blocker: ${if (s.globalEnabled) "Active" else "Paused"}\n")
@@ -3015,7 +3083,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         val allowlisted = active?.url?.let { !app.adblockManager.isProtectedForUrl(it) } ?: false
         val uaOvr = active?.session?.settings?.userAgentOverride ?: "native"
         val tp = active?.session?.settings?.useTrackingProtection
-        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name}), siteAllowlisted=$allowlisted, tp=$tp, uaOverride=$uaOvr"
+        val ohttpLabel = if (s.isOhttpDnsActive) ", ohttp=true(${s.obliviousDnsPreset.name})" else ", ohttp=false"
+        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name})$ohttpLabel, siteAllowlisted=$allowlisted, tp=$tp, uaOverride=$uaOvr"
         return WebDebugLogger.buildReport(
             activeUrl = active?.url,
             isDesktopMode = active?.isDesktopMode ?: dexState.effectiveDesktopUserAgent,

@@ -99,9 +99,10 @@ class DextopApp : Application() {
             .useMaxScreenDepth(false)
             .trustedRecursiveResolverMode(status.secureDnsMode.trrMode)
             .apply {
-                if (status.activeDohUri.isNotBlank()) {
-                    defaultRecursiveResolverUri(status.activeDohUri)
-                    trustedRecursiveResolverUri(status.activeDohUri)
+                val fallbackTrrUri = status.effectiveTrrFallbackUri
+                if (fallbackTrrUri.isNotBlank()) {
+                    defaultRecursiveResolverUri(fallbackTrrUri)
+                    trustedRecursiveResolverUri(fallbackTrrUri)
                 }
                 if (effectiveTz.isNotBlank()) {
                     extras(Bundle().apply {

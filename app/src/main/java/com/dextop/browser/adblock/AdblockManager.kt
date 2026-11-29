@@ -70,6 +70,34 @@ enum class SecureDnsProvider(val label: String, val dohUri: String) {
     }
 }
 
+enum class ObliviousDnsPreset(
+    val label: String,
+    val shortLabel: String,
+    val relayUri: String,
+    val configUri: String,
+    val targetUri: String
+) {
+    FASTLY_CLOUDFLARE(
+        label = "Fastly Relay → Cloudflare DoOH",
+        shortLabel = "Cloudflare DoOH",
+        relayUri = "https://dooh.waterfox.net/",
+        configUri = "https://dooh.cloudflare-dns.com/.well-known/doohconfig",
+        targetUri = "https://dooh.cloudflare-dns.com/dns-query"
+    ),
+    CUSTOM(
+        label = "Custom OHTTP Relay & Target",
+        shortLabel = "Custom",
+        relayUri = "",
+        configUri = "",
+        targetUri = ""
+    );
+
+    companion object {
+        fun fromStored(raw: String?): ObliviousDnsPreset =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FASTLY_CLOUDFLARE
+    }
+}
+
 data class AdblockStatus(
     val globalEnabled: Boolean = true,
     val cosmeticEnabled: Boolean = true,
@@ -94,6 +122,11 @@ data class AdblockStatus(
     val secureDnsMode: SecureDnsMode = SecureDnsMode.AUTOMATIC,
     val secureDnsProvider: SecureDnsProvider = SecureDnsProvider.CLOUDFLARE,
     val customDohUri: String = "",
+    val obliviousHttpDnsEnabled: Boolean = false,
+    val obliviousDnsPreset: ObliviousDnsPreset = ObliviousDnsPreset.FASTLY_CLOUDFLARE,
+    val customOhttpRelayUri: String = "",
+    val customOhttpConfigUri: String = "",
+    val customOhttpTargetUri: String = "",
     val totalBlockedSession: Long = 0L,
     val sessionBytesSaved: Long = 0L,
     val sessionTimeSavedMs: Long = 0L,
@@ -115,6 +148,41 @@ data class AdblockStatus(
             customDohUri.trim()
         } else {
             secureDnsProvider.dohUri
+        }
+
+    val activeOhttpRelayUri: String
+        get() = if (obliviousDnsPreset == ObliviousDnsPreset.CUSTOM) {
+            customOhttpRelayUri.trim()
+        } else {
+            obliviousDnsPreset.relayUri
+        }
+
+    val activeOhttpConfigUri: String
+        get() = if (obliviousDnsPreset == ObliviousDnsPreset.CUSTOM) {
+            customOhttpConfigUri.trim()
+        } else {
+            obliviousDnsPreset.configUri
+        }
+
+    val activeOhttpTargetUri: String
+        get() = if (obliviousDnsPreset == ObliviousDnsPreset.CUSTOM) {
+            customOhttpTargetUri.trim()
+        } else {
+            obliviousDnsPreset.targetUri
+        }
+
+    val isOhttpDnsActive: Boolean
+        get() = secureDnsMode != SecureDnsMode.OFF &&
+            obliviousHttpDnsEnabled &&
+            activeOhttpRelayUri.isNotBlank() &&
+            activeOhttpConfigUri.isNotBlank() &&
+            activeOhttpTargetUri.isNotBlank()
+
+    val effectiveTrrFallbackUri: String
+        get() = if (isOhttpDnsActive) {
+            activeDohUri.ifBlank { activeOhttpTargetUri }
+        } else {
+            activeDohUri
         }
 
     fun toShieldConfig(desktopMode: Boolean): FingerprintShieldConfig = FingerprintShieldConfig(
@@ -179,6 +247,11 @@ class AdblockManager(context: Context) {
         private const val KEY_SECURE_DNS_MODE = "secure_dns_mode"
         private const val KEY_SECURE_DNS_PROVIDER = "secure_dns_provider"
         private const val KEY_CUSTOM_DOH_URI = "custom_doh_uri"
+        private const val KEY_OHTTP_DNS_ENABLED = "ohttp_dns_enabled"
+        private const val KEY_OHTTP_DNS_PRESET = "ohttp_dns_preset"
+        private const val KEY_CUSTOM_OHTTP_RELAY_URI = "custom_ohttp_relay_uri"
+        private const val KEY_CUSTOM_OHTTP_CONFIG_URI = "custom_ohttp_config_uri"
+        private const val KEY_CUSTOM_OHTTP_TARGET_URI = "custom_ohttp_target_uri"
         private const val KEY_LIFETIME_ADS = "lifetime_ads_blocked"
         private const val KEY_LIFETIME_TRACKERS = "lifetime_trackers_blocked"
         private const val KEY_LIFETIME_FP = "lifetime_fp_blocked"
@@ -198,6 +271,40 @@ class AdblockManager(context: Context) {
             "outro",
             "music_offtopic"
         )
+
+        fun isValidHttpsEndpoint(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+            return runCatching {
+                val parsed = java.net.URI(trimmed)
+                parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Builds Gecko TRR Oblivious HTTP (DoOH) preferences.
+         * OHTTP encapsulates DNS queries in a POST body (useGET = false) and routes them
+         * through an intermediate OHTTP relay so neither relay nor target sees both IP and query.
+         */
+        fun buildObliviousDnsGeckoPrefs(status: AdblockStatus): List<GeckoPrefSpec> {
+            return if (status.isOhttpDnsActive) {
+                listOf(
+                    GeckoPrefSpec("network.trr.useGET", GeckoPrefValue.Bool(false)),
+                    GeckoPrefSpec("network.trr.ohttp.relay_uri", GeckoPrefValue.Str(status.activeOhttpRelayUri)),
+                    GeckoPrefSpec("network.trr.ohttp.config_uri", GeckoPrefValue.Str(status.activeOhttpConfigUri)),
+                    GeckoPrefSpec("network.trr.ohttp.uri", GeckoPrefValue.Str(status.activeOhttpTargetUri)),
+                    GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(true))
+                )
+            } else {
+                listOf(
+                    GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(false)),
+                    GeckoPrefSpec("network.trr.useGET", null),
+                    GeckoPrefSpec("network.trr.ohttp.relay_uri", null),
+                    GeckoPrefSpec("network.trr.ohttp.config_uri", null),
+                    GeckoPrefSpec("network.trr.ohttp.uri", null)
+                )
+            }
+        }
 
         data class StartupFingerprintEnv(
             val timezoneOverride: String = "",
@@ -422,6 +529,11 @@ class AdblockManager(context: Context) {
             secureDnsMode = SecureDnsMode.fromStored(prefs.getString(KEY_SECURE_DNS_MODE, null)),
             secureDnsProvider = SecureDnsProvider.fromStored(prefs.getString(KEY_SECURE_DNS_PROVIDER, null)),
             customDohUri = prefs.getString(KEY_CUSTOM_DOH_URI, "") ?: "",
+            obliviousHttpDnsEnabled = prefs.getBoolean(KEY_OHTTP_DNS_ENABLED, false),
+            obliviousDnsPreset = ObliviousDnsPreset.fromStored(prefs.getString(KEY_OHTTP_DNS_PRESET, null)),
+            customOhttpRelayUri = prefs.getString(KEY_CUSTOM_OHTTP_RELAY_URI, "") ?: "",
+            customOhttpConfigUri = prefs.getString(KEY_CUSTOM_OHTTP_CONFIG_URI, "") ?: "",
+            customOhttpTargetUri = prefs.getString(KEY_CUSTOM_OHTTP_TARGET_URI, "") ?: "",
             lifetimeAdsBlocked = prefs.getLong(KEY_LIFETIME_ADS, 0L),
             lifetimeTrackersBlocked = prefs.getLong(KEY_LIFETIME_TRACKERS, 0L),
             lifetimeFingerprintingBlocked = prefs.getLong(KEY_LIFETIME_FP, 0L),
@@ -509,7 +621,7 @@ class AdblockManager(context: Context) {
 
         runCatching { applyContentBlockingSettings(settings.contentBlocking, snap) }
 
-        val uri = snap.activeDohUri
+        val uri = snap.effectiveTrrFallbackUri
         if (snap.secureDnsMode == SecureDnsMode.OFF || uri.isBlank()) {
             settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
         } else {
@@ -527,7 +639,7 @@ class AdblockManager(context: Context) {
         lastDesktopModeForSync = desktopMode
         val snap = _status.value
         val config = snap.toShieldConfig(desktopMode)
-        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config)
+        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config) + buildObliviousDnsGeckoPrefs(snap)
         val prefsUnchanged = specs == lastSyncedNativePrefSpecs
         if (desktopChanged) {
             pushConfigToExtension()
@@ -996,17 +1108,39 @@ class AdblockManager(context: Context) {
         syncNativeFingerprintPrefs()
     }
 
-    fun setSecureDns(mode: SecureDnsMode, provider: SecureDnsProvider, customUri: String = _status.value.customDohUri) {
+    fun setSecureDns(
+        mode: SecureDnsMode,
+        provider: SecureDnsProvider,
+        customUri: String = _status.value.customDohUri,
+        obliviousHttpEnabled: Boolean = _status.value.obliviousHttpDnsEnabled,
+        obliviousPreset: ObliviousDnsPreset = _status.value.obliviousDnsPreset,
+        customOhttpRelayUri: String = _status.value.customOhttpRelayUri,
+        customOhttpConfigUri: String = _status.value.customOhttpConfigUri,
+        customOhttpTargetUri: String = _status.value.customOhttpTargetUri
+    ) {
         val cleanCustom = customUri.trim()
+        val cleanRelay = customOhttpRelayUri.trim()
+        val cleanConfig = customOhttpConfigUri.trim()
+        val cleanTarget = customOhttpTargetUri.trim()
         prefs.edit()
             .putString(KEY_SECURE_DNS_MODE, mode.name)
             .putString(KEY_SECURE_DNS_PROVIDER, provider.name)
             .putString(KEY_CUSTOM_DOH_URI, cleanCustom)
+            .putBoolean(KEY_OHTTP_DNS_ENABLED, obliviousHttpEnabled)
+            .putString(KEY_OHTTP_DNS_PRESET, obliviousPreset.name)
+            .putString(KEY_CUSTOM_OHTTP_RELAY_URI, cleanRelay)
+            .putString(KEY_CUSTOM_OHTTP_CONFIG_URI, cleanConfig)
+            .putString(KEY_CUSTOM_OHTTP_TARGET_URI, cleanTarget)
             .apply()
         _status.value = _status.value.copy(
             secureDnsMode = mode,
             secureDnsProvider = provider,
-            customDohUri = cleanCustom
+            customDohUri = cleanCustom,
+            obliviousHttpDnsEnabled = obliviousHttpEnabled,
+            obliviousDnsPreset = obliviousPreset,
+            customOhttpRelayUri = cleanRelay,
+            customOhttpConfigUri = cleanConfig,
+            customOhttpTargetUri = cleanTarget
         )
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
     }

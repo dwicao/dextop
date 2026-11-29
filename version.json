@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.32",
-  "versionCode": 33,
-  "tag": "v1.0.32",
+  "versionName": "1.0.33",
+  "versionCode": 34,
+  "tag": "v1.0.33",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.32/Dextop-v1.0.32-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.32/Dextop-v1.0.32-release.apk.sha256",
-  "releaseNotes": "Remove MAIN-world prototype hooks from Web Debug Capture (Function.prototype.toString/fetch/XHR) to eliminate anti-tamper detection, and restore coherent C++ Linux x86_64 Navigator + WebWorker + WebGL identity for NATIVE_STEALTH_LINUX.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.33/Dextop-v1.0.33-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.33/Dextop-v1.0.33-release.apk.sha256",
+  "releaseNotes": "Add support for DNS lookups through Oblivious HTTP (DoOH / OHTTP) with built-in Fastly Relay to Cloudflare DoOH preset, custom OHTTP relay/config/target URLs, and Secure DNS dialog controls.",
   "publishedAt": "2026-11-29"
 }
