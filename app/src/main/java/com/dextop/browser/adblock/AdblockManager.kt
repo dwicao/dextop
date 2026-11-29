@@ -420,6 +420,11 @@ class AdblockManager(context: Context) {
     private val _status = MutableStateFlow(loadInitialStatus())
     val status: StateFlow<AdblockStatus> = _status.asStateFlow()
 
+    private val filterListRepository = FilterListRepository(appContext, prefs) { snapshot ->
+        pushFilterSyncMetaToExtension(snapshot)
+    }
+    val filterListState: StateFlow<FilterListSummaryState> = filterListRepository.state
+
     private val pageStatsMap = ConcurrentHashMap<String, PageBlockStats>()
     private val topDomainCounts = ConcurrentHashMap<String, Int>(_status.value.topBlockedDomains)
     private val hostFaviconHints = ConcurrentHashMap<String, String>()
@@ -736,6 +741,7 @@ class AdblockManager(context: Context) {
 
     fun installAndAttach(runtime: GeckoRuntime) {
         applyRuntimePrivacySettings(runtime)
+        filterListRepository.initializeAsync()
         val controller = runtime.webExtensionController
         controller.ensureBuiltIn(EXTENSION_URI, EXTENSION_ID).accept(
             { ext ->
@@ -759,6 +765,7 @@ class AdblockManager(context: Context) {
                             }
                         })
                         pushConfigToExtension()
+                        pushFilterSyncMetaToExtension(filterListRepository.currentSnapshot)
                     }
                 }, NATIVE_APP_ID)
             },
@@ -841,6 +848,42 @@ class AdblockManager(context: Context) {
                     JSONObject().put("ok", true).put("value", rawResult)
                 }
                 deferred.complete(parsed)
+            }
+            "pullFilterChunk" -> {
+                val kind = json.optString("kind", "net")
+                val rev = json.optString("revision")
+                val offset = json.optInt("offset", 0)
+                val maxChars = json.optInt("maxChars", 120_000).coerceIn(4_096, 200_000)
+                val snapshot = filterListRepository.currentSnapshot
+                if (rev.isNotBlank() && rev != snapshot.revision) {
+                    pushFilterSyncMetaToExtension(snapshot)
+                    return
+                }
+                val chunk = snapshot.getChunk(kind, offset, maxChars)
+                postToExtensionPort(
+                    JSONObject()
+                        .put("type", "filterChunk")
+                        .put("kind", chunk.kind)
+                        .put("revision", chunk.revision)
+                        .put("offset", chunk.offset)
+                        .put("totalLength", chunk.totalLength)
+                        .put("data", chunk.data)
+                        .put("done", chunk.done)
+                )
+            }
+            "getSiteCosmetic" -> {
+                val requestId = json.optString("requestId")
+                val host = json.optString("host")
+                if (requestId.isBlank()) return
+                val snapshot = filterListRepository.currentSnapshot
+                val res = snapshot.resolveSiteCosmetic(host)
+                postToExtensionPort(
+                    JSONObject()
+                        .put("type", "siteCosmeticResponse")
+                        .put("requestId", requestId)
+                        .put("siteCss", res.siteCss)
+                        .put("excludedSelectors", JSONArray(res.excludedGenericSelectors))
+                )
             }
             "geminiMcpRequest" -> {
                 val requestId = json.optString("requestId")
@@ -1245,6 +1288,43 @@ class AdblockManager(context: Context) {
             pushConfigToExtension()
         }
         return removed
+    }
+
+    fun setBuiltinFilterListEnabled(list: BuiltinFilterList, enabled: Boolean) {
+        filterListRepository.setBuiltinEnabled(list, enabled)
+    }
+
+    fun addCustomFilterList(url: String): Boolean = filterListRepository.addCustomFilterList(url)
+
+    fun setCustomFilterListEnabled(url: String, enabled: Boolean) {
+        filterListRepository.setCustomFilterListEnabled(url, enabled)
+    }
+
+    fun removeCustomFilterList(url: String): Boolean = filterListRepository.removeCustomFilterList(url)
+
+    fun refreshFilterListsNow(force: Boolean = true) {
+        filterListRepository.refreshListsNow(force = force)
+    }
+
+    private fun postToExtensionPort(payload: JSONObject) {
+        val emit = Runnable {
+            runCatching { activePort?.postMessage(payload) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            emit.run()
+        } else {
+            mainLooperHandler.post(emit)
+        }
+    }
+
+    private fun pushFilterSyncMetaToExtension(snapshot: AbpFilterEngine.CompiledFilterSnapshot) {
+        postToExtensionPort(
+            JSONObject()
+                .put("type", "filterSyncMeta")
+                .put("revision", snapshot.revision)
+                .put("networkRuleCount", snapshot.networkRuleCount)
+                .put("cosmeticRuleCount", snapshot.genericCosmeticCount + snapshot.specificCosmeticCount)
+        )
     }
 
     private fun pushConfigToExtension() {

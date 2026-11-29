@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.37",
-  "versionCode": 38,
-  "tag": "v1.0.37",
+  "versionName": "1.0.38",
+  "versionCode": 39,
+  "tag": "v1.0.38",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.37/Dextop-v1.0.37-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.37/Dextop-v1.0.37-release.apk.sha256",
-  "releaseNotes": "Block leaked popunder and banner ad networks (ads.desustream.com, gaslah.my.id, adtng.com, clickadu.net, sadbaguette.com, velvetloom.net, clickcandy2.com, spicybox-generations.b-cdn.net) and expand cosmetic CSS filters for sponsored cards, .banner-ad-container, .ad-event, #iklanbawah, .iklan*, .bloxkln, and .box_item_ads* containers.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.38/Dextop-v1.0.38-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.38/Dextop-v1.0.38-release.apk.sha256",
+  "releaseNotes": "Add EasyList / Adblock Plus filter subscription engine supporting EasyList, EasyPrivacy, ABPindo, Peter Lowe, and custom filter list URLs with fast host/token network matching and domain-specific + generic cosmetic CSS filtering.",
   "publishedAt": "2026-11-30"
 }

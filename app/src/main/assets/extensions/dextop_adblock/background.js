@@ -1,4 +1,4 @@
-/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS, DEXTOP_INDONESIAN_BLOCKED_DOMAINS, DEXTOP_INDONESIAN_URL_PATTERNS, DextopPrivacyBuilder */
+/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS, DEXTOP_INDONESIAN_BLOCKED_DOMAINS, DEXTOP_INDONESIAN_URL_PATTERNS, DextopPrivacyBuilder, DextopAbpEngine */
 
 const state = {
   enabled: true,
@@ -135,6 +135,111 @@ const tabOriginHosts = new Map();
 let nativePort = null;
 const pendingGeminiRequests = new Map();
 let geminiReqCounter = 1;
+
+const abpMatcher =
+  typeof DextopAbpEngine !== "undefined" ? new DextopAbpEngine.AbpMatcher() : null;
+let filterRevision = "empty";
+let validGenericSelectors = [];
+let cachedGenericCss = "";
+const siteCosmeticCache = new Map();
+const MAX_SITE_COSMETIC_CACHE = 150;
+const pendingSiteCosmeticRequests = new Map();
+let siteCosmeticReqCounter = 1;
+let activePullState = null;
+
+function applyCompiledFilters(revision, netTsv, cssRawText) {
+  filterRevision = revision || "empty";
+  if (abpMatcher) {
+    abpMatcher.compileFromTsv(netTsv || "", filterRevision);
+  }
+  if (typeof DextopAbpEngine !== "undefined" && cssRawText) {
+    validGenericSelectors = DextopAbpEngine.filterValidSelectors(cssRawText);
+    cachedGenericCss = DextopAbpEngine.formatSelectorBatches(validGenericSelectors);
+  } else {
+    validGenericSelectors = [];
+    cachedGenericCss = "";
+  }
+  siteCosmeticCache.clear();
+}
+
+(function hydrateCachedFilterLists() {
+  try {
+    if (browser.storage && browser.storage.local) {
+      browser.storage.local
+        .get("dextop_abp_cache")
+        .then((res) => {
+          const cached = res && res.dextop_abp_cache;
+          if (!cached || typeof cached !== "object") return;
+          if (filterRevision !== "empty") return;
+          applyCompiledFilters(cached.revision, cached.netTsv, cached.cssRaw);
+        })
+        .catch(() => {});
+    }
+  } catch (e) {}
+})();
+
+function persistCachedFilterLists(revision, netTsv, cssRaw) {
+  try {
+    if (browser.storage && browser.storage.local) {
+      browser.storage.local
+        .set({
+          dextop_abp_cache: {
+            revision,
+            netTsv,
+            cssRaw
+          }
+        })
+        .catch(() => {});
+    }
+  } catch (e) {}
+}
+
+function requestNextFilterChunk() {
+  if (!nativePort || !activePullState) return;
+  try {
+    nativePort.postMessage({
+      type: "pullFilterChunk",
+      kind: activePullState.kind,
+      revision: activePullState.revision,
+      offset: activePullState.offset,
+      maxChars: 120000
+    });
+  } catch (e) {
+    activePullState = null;
+  }
+}
+
+function fetchSiteCosmeticFromNative(host) {
+  if (!host || filterRevision === "empty") {
+    return Promise.resolve({ siteCss: "", excludedSelectors: [] });
+  }
+  const cacheKey = `${filterRevision}|${host}`;
+  if (siteCosmeticCache.has(cacheKey)) {
+    return Promise.resolve(siteCosmeticCache.get(cacheKey));
+  }
+  if (!nativePort) {
+    return Promise.resolve({ siteCss: "", excludedSelectors: [] });
+  }
+  const reqId = `sc_${siteCosmeticReqCounter++}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingSiteCosmeticRequests.delete(reqId);
+      resolve({ siteCss: "", excludedSelectors: [] });
+    }, 350);
+    pendingSiteCosmeticRequests.set(reqId, { resolve, timer, cacheKey });
+    try {
+      nativePort.postMessage({
+        type: "getSiteCosmetic",
+        requestId: reqId,
+        host
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      pendingSiteCosmeticRequests.delete(reqId);
+      resolve({ siteCss: "", excludedSelectors: [] });
+    }
+  });
+}
 
 // Keys pruned by Brave / uBlock Origin json-prune rules in YouTube InnerTube payloads
 const YT_AD_KEYS = new Set([
@@ -313,8 +418,15 @@ function shouldBlockRequest(details) {
   if (!reqHost) return false;
 
   if (details.type === "main_frame") {
-    if (!isPageAllowlisted(reqHost) && matchesDomainSet(reqHost, DEXTOP_POPUNDER_DOMAINS)) {
-      return true;
+    const originHost = extractHost(details.originUrl || details.documentUrl || "");
+    if (!isPageAllowlisted(reqHost)) {
+      if (matchesDomainSet(reqHost, DEXTOP_POPUNDER_DOMAINS)) {
+        return true;
+      }
+      if (abpMatcher) {
+        const abpRes = abpMatcher.match(url, reqHost, originHost, "main_frame");
+        if (abpRes.action === "block") return true;
+      }
     }
     if (details.tabId >= 0) {
       tabOriginHosts.set(details.tabId, reqHost);
@@ -332,6 +444,16 @@ function shouldBlockRequest(details) {
 
   if (matchesDomainSet(reqHost, state.customBlockedDomains)) {
     return true;
+  }
+
+  if (abpMatcher && abpMatcher.ruleCount > 0) {
+    const abpRes = abpMatcher.match(url, reqHost, originHost, details.type || "other");
+    if (abpRes.action === "allow") {
+      return false;
+    }
+    if (abpRes.action === "block") {
+      return true;
+    }
   }
 
   if (matchesDomainSet(reqHost, DEXTOP_BLOCKED_DOMAINS)) {
@@ -453,6 +575,65 @@ function connectNativeBridge() {
           state.customBlockedDomains = new Set(
             msg.customBlockedDomains.map((h) => String(h).toLowerCase())
           );
+        }
+      } else if (msg.type === "filterSyncMeta") {
+        const rev = String(msg.revision || "empty");
+        if (rev === "empty") {
+          activePullState = null;
+          applyCompiledFilters("empty", "", "");
+          persistCachedFilterLists("empty", "", "");
+        } else if (rev !== filterRevision) {
+          activePullState = {
+            revision: rev,
+            kind: "net",
+            offset: 0,
+            netChunks: [],
+            cssChunks: []
+          };
+          requestNextFilterChunk();
+        }
+      } else if (msg.type === "filterChunk" && activePullState) {
+        const chunkRev = String(msg.revision || "");
+        if (chunkRev !== activePullState.revision) return;
+        const kind = String(msg.kind || "");
+        if (kind !== activePullState.kind) return;
+        const data = typeof msg.data === "string" ? msg.data : "";
+        if (kind === "net") {
+          activePullState.netChunks.push(data);
+        } else {
+          activePullState.cssChunks.push(data);
+        }
+        if (!msg.done) {
+          activePullState.offset += data.length;
+          requestNextFilterChunk();
+        } else if (kind === "net") {
+          activePullState.kind = "css";
+          activePullState.offset = 0;
+          requestNextFilterChunk();
+        } else {
+          const finalNet = activePullState.netChunks.join("");
+          const finalCss = activePullState.cssChunks.join("");
+          const finalRev = activePullState.revision;
+          activePullState = null;
+          applyCompiledFilters(finalRev, finalNet, finalCss);
+          persistCachedFilterLists(finalRev, finalNet, finalCss);
+        }
+      } else if (msg.type === "siteCosmeticResponse" && msg.requestId) {
+        const entry = pendingSiteCosmeticRequests.get(String(msg.requestId));
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingSiteCosmeticRequests.delete(String(msg.requestId));
+          const siteCss = typeof msg.siteCss === "string" ? msg.siteCss : "";
+          const excludedSelectors = Array.isArray(msg.excludedSelectors)
+            ? msg.excludedSelectors.map((s) => String(s))
+            : [];
+          const value = { siteCss, excludedSelectors };
+          if (siteCosmeticCache.size >= MAX_SITE_COSMETIC_CACHE) {
+            const firstKey = siteCosmeticCache.keys().next().value;
+            if (firstKey) siteCosmeticCache.delete(firstKey);
+          }
+          siteCosmeticCache.set(entry.cacheKey, value);
+          entry.resolve(value);
         }
       } else if (msg.type === "mcpExec" && msg.requestId) {
         const requestId = String(msg.requestId);
@@ -895,7 +1076,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
       isPageAllowlisted(host) || (Boolean(topHost) && isPageAllowlisted(topHost));
     const siteProtected = state.enabled && !allowlisted;
     const active = siteProtected && state.cosmeticEnabled;
-    return Promise.resolve({
+    const targetCosmeticHost = host || topHost;
+    const buildPayload = (siteCss, genericCss) => ({
       active,
       enabled: siteProtected,
       indonesianEnabled: siteProtected && state.indonesianEnabled,
@@ -909,7 +1091,30 @@ browser.runtime.onMessage.addListener((message, sender) => {
         (!state.stealthMode || state.fingerprintingMode === "STRICT"),
       reducedLanguageTag: (state.reducedAcceptLanguage || "en-US").split(",")[0].split(";")[0].trim(),
       sponsorBlockCategories: state.sponsorBlockCategories,
-      debugLoggingEnabled: state.debugLoggingEnabled && !isDetailsPrivate(null, sender)
+      debugLoggingEnabled: state.debugLoggingEnabled && !isDetailsPrivate(null, sender),
+      siteCss: active ? siteCss : "",
+      genericCss: active ? genericCss : ""
+    });
+
+    if (!active || !targetCosmeticHost || filterRevision === "empty") {
+      return Promise.resolve(buildPayload("", ""));
+    }
+
+    return fetchSiteCosmeticFromNative(targetCosmeticHost).then((siteRes) => {
+      let genericCss = cachedGenericCss;
+      if (
+        siteRes &&
+        Array.isArray(siteRes.excludedSelectors) &&
+        siteRes.excludedSelectors.length > 0 &&
+        typeof DextopAbpEngine !== "undefined" &&
+        validGenericSelectors.length > 0
+      ) {
+        genericCss = DextopAbpEngine.formatSelectorBatches(
+          validGenericSelectors,
+          new Set(siteRes.excludedSelectors)
+        );
+      }
+      return buildPayload((siteRes && siteRes.siteCss) || "", genericCss);
     });
   }
 

@@ -1,6 +1,8 @@
 (function () {
   const STYLE_ID = "dextop-adshield-cosmetic";
   const ID_STYLE_ID = "dextop-adshield-cosmetic-id";
+  const ABP_GENERIC_STYLE_ID = "dextop-adshield-abp-generic";
+  const ABP_SITE_STYLE_ID = "dextop-adshield-abp-site";
   const SHORTS_STYLE_ID = "dextop-yt-shorts-cosmetic";
 
   const COSMETIC_CSS = `
@@ -384,6 +386,12 @@
           injectStyle(STYLE_ID, COSMETIC_CSS);
           if (res.indonesianEnabled) {
             injectStyle(ID_STYLE_ID, INDONESIAN_COSMETIC_CSS);
+          }
+          if (res.genericCss) {
+            injectStyle(ABP_GENERIC_STYLE_ID, res.genericCss);
+          }
+          if (res.siteCss) {
+            injectStyle(ABP_SITE_STYLE_ID, res.siteCss);
           }
         }
         if (res && res.blockYoutubeShorts && isYoutubePageHost()) {

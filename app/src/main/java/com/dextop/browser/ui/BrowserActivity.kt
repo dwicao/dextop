@@ -56,6 +56,7 @@ import com.dextop.browser.DextopApp
 import com.dextop.browser.R
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.adblock.BuiltinFilterList
 import com.dextop.browser.adblock.ColorSchemeOverride
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
@@ -85,6 +86,7 @@ import com.dextop.browser.databinding.DialogGeminiAgentBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
 import com.dextop.browser.databinding.DialogEngineUpdaterBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
+import com.dextop.browser.databinding.DialogFilterListsBinding
 import com.dextop.browser.databinding.DialogFingerprintSuiteBinding
 import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.databinding.DialogMcpBinding
@@ -1661,6 +1663,15 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             dialogBinding.btnFingerprintingMode.text = "Fingerprinting: $fpLabel"
             dialogBinding.btnSecureDns.text = "Secure DNS: $dnsLabel"
+            val flState = app.adblockManager.filterListState.value
+            val flSummary = if (flState.isUpdating) {
+                "Filter Lists: Updating..."
+            } else if (flState.totalRuleCount > 0) {
+                "Filter Lists: ${flState.enabledCount} active · ${flState.totalRuleCount} rules"
+            } else {
+                "Filter Lists: ${flState.enabledCount} enabled"
+            }
+            dialogBinding.btnFilterLists.text = flSummary
             dialogBinding.btnFingerprintSuite.text =
                 "13-Vector Suite · ${latest.identityPreset.shortLabel}${if (latest.deterministicNoiseEnabled) " + Noise" else ""}"
         }
@@ -1759,6 +1770,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
         }
 
+        dialogBinding.btnFilterLists.setOnClickListener {
+            showFilterListsDialog {
+                reloadNeeded = true
+                refreshShieldActionLabels()
+            }
+        }
+
         dialogBinding.btnFingerprintSuite.setOnClickListener {
             shieldDialog.dismiss()
             showFingerprintSuiteDialog()
@@ -1803,6 +1821,125 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     Toast.makeText(this, "Removed selected domain rules", Toast.LENGTH_SHORT).show()
                     onChanged()
                 }
+            }
+            .show()
+    }
+
+    private fun showFilterListsDialog(onChanged: () -> Unit = {}) {
+        val flBinding = DialogFilterListsBinding.inflate(layoutInflater)
+        var changed = false
+
+        fun renderFilterLists(flState: com.dextop.browser.adblock.FilterListSummaryState) {
+            flBinding.tvFilterListsSummary.text = if (flState.isUpdating) {
+                "Updating enabled filter lists..."
+            } else {
+                "${flState.enabledCount} active lists · ${flState.networkRuleCount} network + ${flState.cosmeticRuleCount} cosmetic rules"
+            }
+            flBinding.btnUpdateFilterLists.isEnabled = !flState.isUpdating
+            flBinding.btnUpdateFilterLists.text = if (flState.isUpdating) "Updating..." else "Update Filter Lists Now"
+            if (!flState.lastSyncError.isNullOrBlank()) {
+                flBinding.tvFilterListsError.visibility = View.VISIBLE
+                flBinding.tvFilterListsError.text = "Last sync note: ${flState.lastSyncError}"
+            } else {
+                flBinding.tvFilterListsError.visibility = View.GONE
+            }
+
+            flBinding.containerBuiltinLists.removeAllViews()
+            flBinding.containerCustomLists.removeAllViews()
+
+            val builtins = flState.items.filter { it.isBuiltin }
+            for (item in builtins) {
+                val builtinEnum = BuiltinFilterList.byId(item.id) ?: continue
+                val sizeLabel = if (item.downloaded) {
+                    " · ${AdblockRuleMatcher.formatDataSaved(item.byteSize)}"
+                } else {
+                    " · pending download"
+                }
+                val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                    text = "${item.label}$sizeLabel\n${item.description}"
+                    isChecked = item.enabled
+                    setOnCheckedChangeListener { _, isChecked ->
+                        app.adblockManager.setBuiltinFilterListEnabled(builtinEnum, isChecked)
+                        changed = true
+                    }
+                }
+                flBinding.containerBuiltinLists.addView(sw)
+            }
+
+            val customs = flState.items.filter { !it.isBuiltin }
+            if (customs.isEmpty()) {
+                val emptyTv = android.widget.TextView(this).apply {
+                    text = "No custom filter list URLs added yet."
+                    textSize = 12f
+                    setPadding(0, 6, 0, 6)
+                    setTextColor(ContextCompat.getColor(context, R.color.dextop_text_secondary))
+                }
+                flBinding.containerCustomLists.addView(emptyTv)
+            } else {
+                for (item in customs) {
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                    }
+                    val sizeLabel = if (item.downloaded) {
+                        " (${AdblockRuleMatcher.formatDataSaved(item.byteSize)})"
+                    } else {
+                        " (pending)"
+                    }
+                    val sw = com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        text = "${item.label}$sizeLabel"
+                        isChecked = item.enabled
+                        setOnCheckedChangeListener { _, isChecked ->
+                            app.adblockManager.setCustomFilterListEnabled(item.url, isChecked)
+                            changed = true
+                        }
+                    }
+                    val removeBtn = android.widget.Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+                        text = "Remove"
+                        textSize = 11.5f
+                        setOnClickListener {
+                            app.adblockManager.removeCustomFilterList(item.url)
+                            changed = true
+                        }
+                    }
+                    row.addView(sw)
+                    row.addView(removeBtn)
+                    flBinding.containerCustomLists.addView(row)
+                }
+            }
+        }
+
+        flBinding.btnUpdateFilterLists.setOnClickListener {
+            app.adblockManager.refreshFilterListsNow(force = true)
+            changed = true
+        }
+
+        flBinding.btnAddCustomFilterList.setOnClickListener {
+            val rawUrl = flBinding.etCustomFilterListUrl.text?.toString().orEmpty().trim()
+            if (app.adblockManager.addCustomFilterList(rawUrl)) {
+                flBinding.etCustomFilterListUrl.setText("")
+                changed = true
+                Toast.makeText(this, "Added filter list & started download", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Enter a valid https:// filter list URL", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        renderFilterLists(app.adblockManager.filterListState.value)
+        val collectJob = lifecycleScope.launch {
+            app.adblockManager.filterListState.collect { st ->
+                renderFilterLists(st)
+            }
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Filter Lists (EasyList / ABP)")
+            .setView(flBinding.root)
+            .setPositiveButton("Done", null)
+            .setOnDismissListener {
+                collectJob.cancel()
+                if (changed) onChanged()
             }
             .show()
     }
