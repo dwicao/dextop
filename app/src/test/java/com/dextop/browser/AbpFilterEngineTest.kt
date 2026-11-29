@@ -120,6 +120,25 @@ class AbpFilterEngineTest {
         assertTrue(BuiltinFilterList.EASYPRIVACY.defaultEnabled)
         assertTrue(BuiltinFilterList.ABPINDO.defaultEnabled)
         assertFalse(BuiltinFilterList.PETER_LOWE.defaultEnabled)
+        assertFalse(BuiltinFilterList.YOUTUBE_SHORTS.defaultEnabled)
+    }
+
+    @Test
+    fun braveYtShortsList_compilesIntoYoutubeCosmeticRules() {
+        val sampleShorts = """
+            ! Youtube Shorts
+            youtube.com##ytd-rich-section-renderer:has(a[href^="/shorts/"])
+            youtube.com##ytm-reel-shelf-renderer
+            youtube.com#?#.ytGridShelfViewModelHost:has-text(Shorts)
+        """.trimIndent()
+        val compiled = AbpFilterEngine.parseAndCompile(
+            listOf(AbpFilterEngine.FilterListSource("yt_shorts", sampleShorts)),
+            revision = "shorts-test"
+        )
+        val yt = compiled.resolveSiteCosmetic("https://m.youtube.com/watch?v=abc")
+        assertTrue(yt.siteCss.contains("ytd-rich-section-renderer:has(a[href^=\"/shorts/\"])"))
+        assertTrue(yt.siteCss.contains("ytm-reel-shelf-renderer"))
+        assertFalse(yt.siteCss.contains(":has-text("))
     }
 
     @Test

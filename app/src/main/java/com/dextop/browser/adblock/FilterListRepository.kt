@@ -162,13 +162,19 @@ class FilterListRepository(
         BuiltinFilterList.EASYLIST.id -> 2_100_000L
         BuiltinFilterList.EASYPRIVACY.id -> 1_520_000L
         BuiltinFilterList.ABPINDO.id -> 320_000L
+        BuiltinFilterList.YOUTUBE_SHORTS.id -> 1_100L
         else -> 0L
     }
 
     private fun isBuiltinEnabled(list: BuiltinFilterList): Boolean {
         val key = KEY_BUILTIN_PREFIX + list.id
-        if (!prefs.contains(key) && list == BuiltinFilterList.ABPINDO) {
-            return prefs.getBoolean("adblock_indonesian", list.defaultEnabled)
+        if (!prefs.contains(key)) {
+            if (list == BuiltinFilterList.ABPINDO) {
+                return prefs.getBoolean("adblock_indonesian", list.defaultEnabled)
+            }
+            if (list == BuiltinFilterList.YOUTUBE_SHORTS) {
+                return prefs.getBoolean("adblock_block_yt_shorts", list.defaultEnabled)
+            }
         }
         return prefs.getBoolean(key, list.defaultEnabled)
     }

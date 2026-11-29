@@ -534,7 +534,7 @@ class AdblockManager(context: Context) {
 
         return AdblockStatus(
             globalEnabled = prefs.getBoolean(KEY_GLOBAL_ENABLED, true),
-            cosmeticEnabled = prefs.getBoolean(KEY_COSMETIC_ENABLED, true),
+            cosmeticEnabled = true,
             indonesianEnabled = prefs.getBoolean(KEY_INDONESIAN_ENABLED, true),
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK_ENABLED, true),
             blockYoutubeShortsEnabled = prefs.getBoolean(KEY_BLOCK_YOUTUBE_SHORTS, false),
@@ -1295,6 +1295,10 @@ class AdblockManager(context: Context) {
         if (list == BuiltinFilterList.ABPINDO) {
             prefs.edit().putBoolean(KEY_INDONESIAN_ENABLED, enabled).apply()
             _status.value = _status.value.copy(indonesianEnabled = enabled)
+            pushConfigToExtension()
+        } else if (list == BuiltinFilterList.YOUTUBE_SHORTS) {
+            prefs.edit().putBoolean(KEY_BLOCK_YOUTUBE_SHORTS, enabled).apply()
+            _status.value = _status.value.copy(blockYoutubeShortsEnabled = enabled)
             pushConfigToExtension()
         }
         filterListRepository.setBuiltinEnabled(list, enabled)

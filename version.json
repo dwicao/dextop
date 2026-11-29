@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.39",
-  "versionCode": 40,
-  "tag": "v1.0.39",
+  "versionName": "1.0.40",
+  "versionCode": 41,
+  "tag": "v1.0.40",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.39/Dextop-v1.0.39-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.39/Dextop-v1.0.39-release.apk.sha256",
-  "releaseNotes": "Remove legacy hardcoded blocklists and cosmetic CSS in favor of the unified EasyList/EasyPrivacy/ABPindo filter engine with compressed built-in .txt.gz snapshots bundled in the APK for zero-delay offline cold-start protection.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.40/Dextop-v1.0.40-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.40/Dextop-v1.0.40-release.apk.sha256",
+  "releaseNotes": "Clean up Dextop AdShield menu by removing legacy cosmetic and Indonesian switches, moving Brave YouTube Shorts Blocker into Filter Lists (with bundled yt_shorts.txt.gz), and managing all filters from one unified Filter Lists menu.",
   "publishedAt": "2026-11-30"
 }

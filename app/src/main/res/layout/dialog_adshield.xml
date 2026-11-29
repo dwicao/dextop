@@ -40,32 +40,11 @@
             android:text="Global AdShield (default on)" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchCosmeticBlocking"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Hide empty ad containers (cosmetic)" />
-
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchIndonesianAdblock"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Indonesian Regional Filters (ABPindo)" />
-
-        <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchSponsorBlock"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:text="SponsorBlock for YouTube (auto-skip sponsors)" />
-
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/switchBlockYoutubeShorts"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Block YouTube Shorts (Brave yt-shorts rules)" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchPreventLangFp"
@@ -120,7 +99,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="Filter Lists (EasyList · EasyPrivacy · ABPindo)"
+            android:text="Filter Lists (EasyList · EasyPrivacy · ABPindo · YT Shorts)"
             android:textSize="12.5sp" />
 
         <Button

@@ -1,40 +1,6 @@
 (function () {
   const ABP_GENERIC_STYLE_ID = "dextop-adshield-abp-generic";
   const ABP_SITE_STYLE_ID = "dextop-adshield-abp-site";
-  const SHORTS_STYLE_ID = "dextop-yt-shorts-cosmetic";
-
-  // Brave yt-shorts.txt rules (https://github.com/brave/adblock-lists/blob/master/brave-lists/yt-shorts.txt)
-  const YT_SHORTS_COSMETIC_CSS = `
-    ytd-rich-section-renderer:has(a[href^="/shorts/"]),
-    ytm-reel-shelf-renderer,
-    .ytLockupViewModelWrapper:has(a[href^="/shorts/"]),
-    ytd-reel-shelf-renderer:has(a[href^="/shorts/"]),
-    ytd-reel-shelf-renderer,
-    .media-item-thumbnail-container[aria-hidden][href^="/shorts/"],
-    ytm-media-item:has(a[href^="/shorts/"]),
-    ytd-video-renderer:has(a[href^="/shorts/"]),
-    ytd-video-renderer > .ytd-video-renderer:has(a[href^="/shorts/"]),
-    ytd-rich-item-renderer:has(a[href^="/shorts/"]),
-    ytd-grid-video-renderer:has(a[href^="/shorts/"]),
-    .rich-section-content.fresh-feeds-dismissals,
-    #items.yt-horizontal-list-renderer > ytd-reel-item-renderer,
-    ytd-reel-item-renderer,
-    .pivot-shorts.pivot-bar-item-tab,
-    .yt-simple-endpoint[title="Shorts"],
-    ytd-guide-entry-renderer:has(> a[title="Shorts"]),
-    ytd-mini-guide-entry-renderer:has(> a[title="Shorts"]),
-    .ytGridShelfViewModelHost,
-    ytm-shorts-lockup-view-model-v2,
-    ytm-shorts-lockup-view-model,
-    .big-shorts-singleton,
-    [is-shorts] {
-      display: none !important;
-      visibility: hidden !important;
-      height: 0 !important;
-      min-height: 0 !important;
-      pointer-events: none !important;
-    }
-  `;
 
   let shortsBlockerActive = false;
   let shortsScanTimer = null;
@@ -282,7 +248,6 @@
         }
         if (res && res.blockYoutubeShorts && isYoutubePageHost()) {
           shortsBlockerActive = true;
-          injectStyle(SHORTS_STYLE_ID, YT_SHORTS_COSMETIC_CSS);
           applyYoutubeShortsProceduralFilters();
           window.addEventListener("yt-navigate-finish", scheduleYoutubeShortsScan);
           document.addEventListener("DOMContentLoaded", scheduleYoutubeShortsScan, { once: true });

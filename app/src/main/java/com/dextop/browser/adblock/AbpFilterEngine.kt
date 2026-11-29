@@ -39,6 +39,13 @@ enum class BuiltinFilterList(
         description = "Compact curated ad & tracker host list",
         url = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
         defaultEnabled = false
+    ),
+    YOUTUBE_SHORTS(
+        id = "yt_shorts",
+        label = "YouTube Shorts Blocker",
+        description = "Brave yt-shorts rules (hide Shorts shelves, tabs & feeds)",
+        url = "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/yt-shorts.txt",
+        defaultEnabled = false
     );
 
     companion object {

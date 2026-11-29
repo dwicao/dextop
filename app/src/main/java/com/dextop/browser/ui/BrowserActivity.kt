@@ -1632,10 +1632,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dialogBinding.switchSiteProtection.isEnabled = currentHost != null
         dialogBinding.switchSiteProtection.isChecked = app.adblockManager.isProtectedForUrl(currentUrl)
         dialogBinding.switchGlobalAdblock.isChecked = status.globalEnabled
-        dialogBinding.switchCosmeticBlocking.isChecked = status.cosmeticEnabled
-        dialogBinding.switchIndonesianAdblock.isChecked = status.indonesianEnabled
         dialogBinding.switchSponsorBlock.isChecked = status.sponsorBlockEnabled
-        dialogBinding.switchBlockYoutubeShorts.isChecked = status.blockYoutubeShortsEnabled
         dialogBinding.switchPreventLangFp.isChecked = status.preventLanguageFingerprinting
         dialogBinding.switchStealthMode.isChecked = status.stealthModeEnabled
         dialogBinding.switchStrictEtp.isChecked = status.strictEtpEnabled
@@ -1672,9 +1669,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 "Filter Lists: ${flState.enabledCount} enabled"
             }
             dialogBinding.btnFilterLists.text = flSummary
-            if (dialogBinding.switchIndonesianAdblock.isChecked != latest.indonesianEnabled) {
-                dialogBinding.switchIndonesianAdblock.isChecked = latest.indonesianEnabled
-            }
             dialogBinding.btnFingerprintSuite.text =
                 "13-Vector Suite · ${latest.identityPreset.shortLabel}${if (latest.deterministicNoiseEnabled) " + Noise" else ""}"
         }
@@ -1698,26 +1692,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             reloadNeeded = true
         }
 
-        dialogBinding.switchCosmeticBlocking.setOnCheckedChangeListener { _, isChecked ->
-            app.adblockManager.setCosmeticEnabled(isChecked)
-            reloadNeeded = true
-        }
-
-        dialogBinding.switchIndonesianAdblock.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked != app.adblockManager.status.value.indonesianEnabled) {
-                app.adblockManager.setIndonesianEnabled(isChecked)
-                refreshShieldActionLabels()
-                reloadNeeded = true
-            }
-        }
-
         dialogBinding.switchSponsorBlock.setOnCheckedChangeListener { _, isChecked ->
             app.adblockManager.setSponsorBlockEnabled(isChecked)
-            reloadNeeded = true
-        }
-
-        dialogBinding.switchBlockYoutubeShorts.setOnCheckedChangeListener { _, isChecked ->
-            app.adblockManager.setBlockYoutubeShortsEnabled(isChecked)
             reloadNeeded = true
         }
 
