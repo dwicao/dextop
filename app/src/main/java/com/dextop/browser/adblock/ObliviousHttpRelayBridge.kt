@@ -12,7 +12,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.Locale
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -45,7 +45,7 @@ class ObliviousHttpRelayBridge(
     companion object {
         private const val MAX_HEADER_LINE_BYTES = 16_384
         private const val MAX_BODY_BYTES = 65_536
-        private const val SOCKET_TIMEOUT_MS = 15_000
+        private const val SOCKET_TIMEOUT_MS = 30_000
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 8_000
 
@@ -94,12 +94,13 @@ class ObliviousHttpRelayBridge(
                 return localRelayUri
             }
 
+            // SynchronousQueue spawns worker threads immediately without queueing behind idle keep-alive sockets.
             val pool = ThreadPoolExecutor(
-                2,
-                16,
-                30L,
+                4,
+                64,
+                60L,
                 TimeUnit.SECONDS,
-                ArrayBlockingQueue(64),
+                SynchronousQueue(),
                 ThreadFactory { r ->
                     Thread(r, "dextop-ohttp-relay-${threadCounter.getAndIncrement()}").apply {
                         isDaemon = true
@@ -131,8 +132,35 @@ class ObliviousHttpRelayBridge(
             listener.isDaemon = true
             acceptThread = listener
             listener.start()
+            warmUpstreamConnection(pool, cleanUpstream)
 
             return localRelayUri
+        }
+    }
+
+    private fun warmUpstreamConnection(pool: ThreadPoolExecutor, upstreamUrl: String) {
+        if (upstreamConnector != null || !upstreamUrl.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        runCatching {
+            pool.execute {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(upstreamUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "HEAD"
+                        useCaches = false
+                        instanceFollowRedirects = false
+                        connectTimeout = CONNECT_TIMEOUT_MS
+                        readTimeout = READ_TIMEOUT_MS
+                        setRequestProperty("User-Agent", buildRelayUserAgent(firefoxVersion, androidVersion))
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code >= 400) conn.errorStream else conn.inputStream
+                    stream?.use { it.readBytes() }
+                } catch (_: Throwable) {
+                    runCatching { conn?.disconnect() }
+                }
+            }
         }
     }
 
@@ -280,9 +308,11 @@ class ObliviousHttpRelayBridge(
             val ct = conn.contentType ?: "message/ohttp-res"
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
             val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            // Intentionally avoid conn.disconnect() on clean completion so HttpURLConnection keeps the TLS socket pooled.
             UpstreamResponse(code, msg, ct, bytes)
-        } finally {
-            conn.disconnect()
+        } catch (err: Throwable) {
+            runCatching { conn.disconnect() }
+            throw err
         }
     }
 

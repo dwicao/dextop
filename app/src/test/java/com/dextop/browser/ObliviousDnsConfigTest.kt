@@ -14,7 +14,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ObliviousDnsConfigTest {
 
@@ -144,6 +148,68 @@ class ObliviousDnsConfigTest {
         } finally {
             bridge.stop()
             assertEquals("", bridge.localRelayUri)
+        }
+    }
+
+    @Test
+    fun obliviousHttpRelayBridge_handlesConcurrentKeepAliveSocketsWithoutQueueStarvation() {
+        val bridge = ObliviousHttpRelayBridge(
+            firefoxVersion = "161.0",
+            androidVersion = "16",
+            upstreamConnector = { _, _, _, _, _, body ->
+                ObliviousHttpRelayBridge.UpstreamResponse(
+                    statusCode = 200,
+                    statusMessage = "OK",
+                    contentType = "message/ohttp-res",
+                    body = body
+                )
+            }
+        )
+
+        val sockets = mutableListOf<Socket>()
+        try {
+            bridge.ensureStarted("https://dooh.waterfox.net/")
+            val port = bridge.boundPort
+            assertTrue(port > 0)
+
+            // Open 8 persistent keep-alive connections simultaneously (previously stalled after 2 threads)
+            val count = 8
+            val latch = CountDownLatch(count)
+            val okCount = AtomicInteger(0)
+            val payload = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+
+            for (i in 0 until count) {
+                val s = Socket("127.0.0.1", port).apply { soTimeout = 3000 }
+                sockets.add(s)
+                Thread {
+                    try {
+                        val req = buildString {
+                            append("POST / HTTP/1.1\r\n")
+                            append("Host: 127.0.0.1:$port\r\n")
+                            append("Content-Type: message/ohttp-req\r\n")
+                            append("Content-Length: ${payload.size}\r\n")
+                            append("Connection: keep-alive\r\n\r\n")
+                        }.toByteArray(Charsets.US_ASCII) + payload
+                        s.getOutputStream().write(req)
+                        s.getOutputStream().flush()
+
+                        val buf = ByteArray(512)
+                        val read = s.getInputStream().read(buf)
+                        val text = if (read > 0) String(buf, 0, read, Charsets.US_ASCII) else ""
+                        if (text.startsWith("HTTP/1.1 200 OK")) {
+                            okCount.incrementAndGet()
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }.start()
+            }
+
+            assertTrue("Concurrent keep-alive sockets timed out", latch.await(3, TimeUnit.SECONDS))
+            assertEquals(count, okCount.get())
+        } finally {
+            sockets.forEach { runCatching { it.close() } }
+            bridge.stop()
         }
     }
 }
