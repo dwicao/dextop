@@ -43,7 +43,18 @@
     [aria-label="Advertisement"],
     .sponsored-ad,
     .ad-container,
-    .ad-banner {
+    .ad-banner,
+    .banner-ad,
+    .banner-ad-container,
+    .ad-event,
+    div:has(> a[rel~="sponsored"]),
+    aside:has(> a[rel~="sponsored"]),
+    li:has(> a[rel~="sponsored"]),
+    iframe[src*="adtng.com"],
+    iframe[src*="sadbaguette.com"],
+    iframe[src*="velvetloom.net"],
+    iframe[src*="clickadu."],
+    iframe[src*="/ads/cl.html"] {
       display: none !important;
       visibility: hidden !important;
       height: 0 !important;
@@ -78,14 +89,20 @@
     #leaderboard-ads,
     .banner_top,
     .banner_bottom,
-    [class^="iklan-"],
-    [id^="iklan-"],
-    [id^="iklan_"],
+    .iklan,
+    [class^="iklan"],
+    [id^="iklan"],
     [class^="banner_iklan"],
+    .bloxkln,
+    .box_item_ads,
+    .box_item_ads_popup,
+    .ads-460,
+    .ads-720,
     iframe[src*="mgid.com"],
     iframe[src*="dable.io"],
     iframe[src*="innity."],
-    iframe[src*="adsterra"] {
+    iframe[src*="adsterra"],
+    iframe[src*="ads.desustream.com"] {
       display: none !important;
       visibility: hidden !important;
       height: 0 !important;

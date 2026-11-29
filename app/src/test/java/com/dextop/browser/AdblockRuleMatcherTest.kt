@@ -46,6 +46,9 @@ class AdblockRuleMatcherTest {
         assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://adserver.detik.com/banner.js"))
         assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://jsc.mgid.com/widget/123.js"))
         assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://cdn.example.co.id/assets/banner-iklan/promo.png"))
+        assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://ads.desustream.com/ads/pp/ads2.js"))
+        assertTrue(AdblockRuleMatcher.isIndonesianBlockedUrl("https://backup.gaslah.my.id/p/pp_e965346530e545e6b6e22764e5d7087a.js?v=1.2.0"))
+        assertFalse(AdblockRuleMatcher.isIndonesianBlockedUrl("https://desustream.net/dstream/odcdn/?id=abc123"))
         assertFalse(AdblockRuleMatcher.isIndonesianBlockedUrl("https://www.kompas.com/tren/read/2026/01/01/berita"))
     }
 

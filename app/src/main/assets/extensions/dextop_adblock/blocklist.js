@@ -124,6 +124,12 @@ const DEXTOP_BLOCKED_DOMAINS = new Set([
   "juicyads.com",
   "hilltopads.net",
   "clickadu.com",
+  "clickadu.net",
+  "adtng.com",
+  "sadbaguette.com",
+  "velvetloom.net",
+  "clickcandy2.com",
+  "spicybox-generations.b-cdn.net",
   "pushwoosh.com",
   "onesignal.com",
 
@@ -209,6 +215,7 @@ const DEXTOP_URL_PATTERNS = [
   /^https?:\/\/[^/]+\.googlevideo\.com\/videoplayback\?[^#]*[&?](oad|adformat)=/i,
   /^https?:\/\/[^/]+\.googlevideo\.com\/videoplayback\?[^#]*[&?]ctier=L(&|$)/i,
   /\/(pagead|adserver|adsystem|adservice|prebid|hb-bidder|vast\.xml|vpaid)[/?._-]/i,
+  /^https?:\/\/[^/]+\/ads\/(cl\.html|pp\/|pu\/)/i,
   /[?&](ad_type|adurl|utm_source=.*&utm_medium=|fbclid=|gclid=)/i
 ];
 
@@ -219,6 +226,9 @@ const DEXTOP_POPUNDER_DOMAINS = new Set([
   "propellerads.com",
   "adsterra.com",
   "clickadu.com",
+  "clickadu.net",
+  "clickcandy2.com",
+  "velvetloom.net",
   "hilltopads.net",
   "doubleclick.net",
   "onclkds.com",
@@ -324,12 +334,16 @@ const DEXTOP_INDONESIAN_BLOCKED_DOMAINS = new Set([
   "ouo.press",
   "safelinku.com",
   "semawur.com",
-  "shrinkme.io"
+  "shrinkme.io",
+  "ads.desustream.com",
+  "gaslah.my.id"
 ]);
 
 const DEXTOP_INDONESIAN_URL_PATTERNS = [
   /^https?:\/\/[^/]+\.(detik|kompas|tribunnews|liputan6|okezone|sindonews|suara|tempo|merdeka|viva)\.(com|co\.id)\/.*(\/ads\/|\/iklan\/|adserver|banner[-_]?(top|bottom|iklan))/i,
   /(\/|_|-)(iklan|banner[-_]?iklan|slot[-_]?gacor|judi[-_]?online|sticky[-_]?ads|floating[-_]?ads|popup[-_]?iklan)(\/|\.|_|-)/i,
+  /^https?:\/\/[^/]+\/ads\/(pp|pu)\//i,
+  /\/p\/pp_[0-9a-f]{16,}\.js/i,
   /^https?:\/\/([^/]+\.)?mgid\.(com|io)\//i,
   /^https?:\/\/([^/]+\.)?dable\.io\//i
 ];

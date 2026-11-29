@@ -87,12 +87,16 @@ object AdblockRuleMatcher {
         "adsterra.com",
         "propellerads.com",
         "popads.net",
-        "popcash.net"
+        "popcash.net",
+        "ads.desustream.com",
+        "gaslah.my.id"
     )
 
     private val INDONESIAN_URL_PATTERNS = listOf(
         Regex("""(\/|_|-)(iklan|banner[-_]?iklan|slot[-_]?gacor|judi[-_]?online|sticky[-_]?ads|floating[-_]?ads)(\/|\.|_|-)""", RegexOption.IGNORE_CASE),
-        Regex("""^https?:\/\/[^/]+\.(detik|kompas|tribunnews|liputan6|okezone|sindonews)\.(com|co\.id)\/.*(\/ads\/|\/iklan\/|adserver)""", RegexOption.IGNORE_CASE)
+        Regex("""^https?:\/\/[^/]+\.(detik|kompas|tribunnews|liputan6|okezone|sindonews)\.(com|co\.id)\/.*(\/ads\/|\/iklan\/|adserver)""", RegexOption.IGNORE_CASE),
+        Regex("""^https?://[^/]+/ads/(?:pp|pu)/""", RegexOption.IGNORE_CASE),
+        Regex("""/p/pp_[0-9a-f]{16,}\.js""", RegexOption.IGNORE_CASE)
     )
 
     fun isIndonesianBlockedUrl(rawUrl: String?): Boolean {

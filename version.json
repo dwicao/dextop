@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.36",
-  "versionCode": 37,
-  "tag": "v1.0.36",
+  "versionName": "1.0.37",
+  "versionCode": 38,
+  "tag": "v1.0.37",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.36/Dextop-v1.0.36-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.36/Dextop-v1.0.36-release.apk.sha256",
-  "releaseNotes": "Fix broken embedded video players (such as Video.js on cdn.jsdelivr.net) when Strict ETP is enabled by excluding GeckoView's un-exempted CONTENT tracker list (content-track-digest256) while preserving ad, analytics, social, cryptomining, fingerprinting, email, STP, strict cookie partitioning, cookie purging, and query parameter stripping.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.37/Dextop-v1.0.37-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.37/Dextop-v1.0.37-release.apk.sha256",
+  "releaseNotes": "Block leaked popunder and banner ad networks (ads.desustream.com, gaslah.my.id, adtng.com, clickadu.net, sadbaguette.com, velvetloom.net, clickcandy2.com, spicybox-generations.b-cdn.net) and expand cosmetic CSS filters for sponsored cards, .banner-ad-container, .ad-event, #iklanbawah, .iklan*, .bloxkln, and .box_item_ads* containers.",
   "publishedAt": "2026-11-30"
 }
