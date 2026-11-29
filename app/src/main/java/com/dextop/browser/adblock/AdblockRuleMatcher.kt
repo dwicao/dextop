@@ -168,6 +168,28 @@ object AdblockRuleMatcher {
      */
     fun buildReducedAcceptLanguage(rawHeaderOrTag: String?, strictEnglishOnly: Boolean = false): String {
         if (strictEnglishOnly) return "en-US,en;q=0.9"
+        val (base, region) = parsePrimaryLocaleParts(rawHeaderOrTag)
+        if (region == null) {
+            return base
+        }
+        return "$base-$region,$base;q=0.9"
+    }
+
+    /**
+     * Produces a valid Gecko `intl.accept_languages` preference value (comma-separated BCP-47 tags
+     * WITHOUT `;q=` weights). Passing `;q=0.9` into `intl.accept_languages` leaks `"en;q=0.9"` into
+     * `navigator.languages`, which triggers anti-bot / reCAPTCHA Enterprise evaluation failures.
+     */
+    fun buildIntlAcceptLanguagesPref(rawHeaderOrTag: String?, strictEnglishOnly: Boolean = false): String {
+        if (strictEnglishOnly) return "en-US, en"
+        val (base, region) = parsePrimaryLocaleParts(rawHeaderOrTag)
+        if (region == null) {
+            return base
+        }
+        return "$base-$region, $base"
+    }
+
+    private fun parsePrimaryLocaleParts(rawHeaderOrTag: String?): Pair<String, String?> {
         val first = rawHeaderOrTag
             ?.split(',')
             ?.firstOrNull()
@@ -177,12 +199,12 @@ object AdblockRuleMatcher {
             ?.takeIf { it.isNotEmpty() }
             ?: "en-US"
         val parts = first.split('-').filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return "en-US,en;q=0.9"
+        if (parts.isEmpty()) return "en" to "US"
         val base = parts[0].lowercase(Locale.ROOT)
         if (parts.size == 1) {
-            return base
+            return base to null
         }
         val region = parts[1].uppercase(Locale.ROOT)
-        return "$base-$region,$base;q=0.9"
+        return base to region
     }
 }

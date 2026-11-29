@@ -576,9 +576,11 @@
           return origFetch(input, init).then(
             (res) => {
               const dt = Date.now() - t0;
-              if (!res.ok || watch) {
+              const isOpaque = res.type === "opaque" || res.type === "opaqueredirect";
+              if ((!res.ok && !isOpaque) || watch) {
                 const ct = (res.headers && res.headers.get && res.headers.get("content-type")) || "";
-                const canReadBody = !/html|javascript|css|image|font|wasm/i.test(ct) || !res.ok;
+                const canReadBody = !isOpaque && (!/html|javascript|css|image|font|wasm/i.test(ct) || !res.ok);
+                const tag = res.ok ? "FETCH" : (isOpaque ? "FETCH_OPAQUE" : "FETCH_ERR");
                 if (canReadBody && typeof res.clone === "function") {
                   res
                     .clone()
@@ -586,16 +588,16 @@
                     .then(
                       (txt) => {
                         emit(
-                          res.ok ? "FETCH" : "FETCH_ERR",
+                          tag,
                           `${res.status} ${method} ${url} (${dt}ms ct=${ct}) body=${safeText(txt, 500)}`
                         );
                       },
                       () => {
-                        emit(res.ok ? "FETCH" : "FETCH_ERR", `${res.status} ${method} ${url} (${dt}ms)`);
+                        emit(tag, `${res.status} ${method} ${url} (${dt}ms)`);
                       }
                     );
                 } else {
-                  emit(res.ok ? "FETCH" : "FETCH_ERR", `${res.status} ${method} ${url} (${dt}ms ct=${ct})`);
+                  emit(tag, `${res.status} ${method} ${url} (${dt}ms ct=${ct})`);
                 }
               }
               return res;

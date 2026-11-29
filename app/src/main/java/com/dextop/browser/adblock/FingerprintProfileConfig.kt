@@ -200,6 +200,17 @@ object FingerprintProfileEngine {
         )
     }
 
+    fun resolveIntlAcceptLanguagesPref(
+        config: FingerprintShieldConfig,
+        systemLocaleTag: String = Locale.getDefault().toLanguageTag()
+    ): String {
+        val tag = resolveEffectiveLocaleTag(config, systemLocaleTag)
+        return AdblockRuleMatcher.buildIntlAcceptLanguagesPref(
+            tag,
+            strictEnglishOnly = config.fingerprintingMode == FingerprintingMode.STRICT
+        )
+    }
+
     fun resolveEffectivePreset(
         desktopMode: Boolean,
         stealthModeEnabled: Boolean,
@@ -484,8 +495,8 @@ object FingerprintProfileEngine {
             (config.fingerprintingMode != FingerprintingMode.OFF && config.preventLanguageFingerprinting)
         ) {
             val effectiveTag = resolveEffectiveLocaleTag(config, systemLocaleTag)
-            val acceptLangHeader = resolveAcceptLanguageHeader(config, systemLocaleTag)
-            prefs += GeckoPrefSpec("intl.accept_languages", GeckoPrefValue.Str(acceptLangHeader))
+            val intlAcceptLangs = resolveIntlAcceptLanguagesPref(config, systemLocaleTag)
+            prefs += GeckoPrefSpec("intl.accept_languages", GeckoPrefValue.Str(intlAcceptLangs))
             prefs += GeckoPrefSpec("intl.locale.requested", GeckoPrefValue.Str(effectiveTag))
             prefs += GeckoPrefSpec(
                 "privacy.spoof_english",

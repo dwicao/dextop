@@ -96,7 +96,7 @@ class FingerprintProfileConfigTest {
         assertEquals(GeckoPrefValue.Bool(true), prefs["media.peerconnection.ice.proxy_only"])
         assertEquals(GeckoPrefValue.IntVal(0), prefs["layout.css.prefers-color-scheme.content-override"])
         assertEquals(GeckoPrefValue.Str("1.0"), prefs["layout.css.devPixelsPerPx"])
-        assertEquals(GeckoPrefValue.Str("en-US,en;q=0.9"), prefs["intl.accept_languages"])
+        assertEquals(GeckoPrefValue.Str("en-US, en"), prefs["intl.accept_languages"])
         assertEquals(GeckoPrefValue.Str("en-US"), prefs["intl.locale.requested"])
         assertEquals(GeckoPrefValue.IntVal(2), prefs["network.http.referer.XOriginTrimmingPolicy"])
         assertNull(prefs["dom.gamepad.enabled"])

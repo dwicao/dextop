@@ -80,6 +80,18 @@ class AdblockRuleMatcherTest {
             "en-US,en;q=0.9",
             AdblockRuleMatcher.buildReducedAcceptLanguage("id-ID,en-US;q=0.8", strictEnglishOnly = true)
         )
+        assertEquals(
+            "en-US, en",
+            AdblockRuleMatcher.buildIntlAcceptLanguagesPref("en-US")
+        )
+        assertEquals(
+            "id-ID, id",
+            AdblockRuleMatcher.buildIntlAcceptLanguagesPref("id-ID,id;q=0.9,en-US;q=0.8")
+        )
+        assertEquals(
+            "en-US, en",
+            AdblockRuleMatcher.buildIntlAcceptLanguagesPref("id-ID", strictEnglishOnly = true)
+        )
     }
 
     @Test
