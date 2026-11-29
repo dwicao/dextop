@@ -122,6 +122,8 @@ object FingerprintProfileEngine {
 
     const val FIREFOX_STANDARD_BUILD_ID = "20181001000000"
     const val DEFAULT_STORAGE_QUOTA_KB = 10_485_760 // 10 GiB standard desktop quota
+    const val DESKTOP_POINTER_CAPABILITIES_FINE_HOVER = 6 // Fine (2) | Hover (4)
+    const val POINTING_DEVICE_MOUSE = 1 // PointingDeviceKinds::Mouse
 
     val COMMON_TIMEZONES = listOf(
         "" to "System Default",
@@ -247,7 +249,7 @@ object FingerprintProfileEngine {
                 platform = "Win32",
                 oscpu = "Windows NT 10.0; Win64; x64",
                 buildId = FIREFOX_STANDARD_BUILD_ID,
-                webglVendor = "Google Inc. (NVIDIA)",
+                webglVendor = "Mozilla",
                 webglRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
                 hardwareConcurrency = 8,
                 storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
@@ -260,7 +262,7 @@ object FingerprintProfileEngine {
                 platform = "MacIntel",
                 oscpu = "Intel Mac OS X 10.15",
                 buildId = FIREFOX_STANDARD_BUILD_ID,
-                webglVendor = "Apple",
+                webglVendor = "Mozilla",
                 webglRenderer = "Apple M2",
                 hardwareConcurrency = 8,
                 storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
@@ -277,7 +279,7 @@ object FingerprintProfileEngine {
                 platform = "Linux x86_64",
                 oscpu = "Linux x86_64",
                 buildId = FIREFOX_STANDARD_BUILD_ID,
-                webglVendor = "Intel",
+                webglVendor = "Mozilla",
                 webglRenderer = "Mesa Intel(R) UHD Graphics 630 (CFL GT2)",
                 hardwareConcurrency = 8,
                 storageQuotaKb = DEFAULT_STORAGE_QUOTA_KB,
@@ -388,7 +390,7 @@ object FingerprintProfileEngine {
         }
         prefs += GeckoPrefSpec(
             "webgl.sanitize-unmasked-renderer",
-            if (isOff) null else GeckoPrefValue.Bool(config.fingerprintingMode == FingerprintingMode.STRICT)
+            if (isOff) null else GeckoPrefValue.Bool(true)
         )
 
         // 04/05/10/11. Native RFP Randomization stability across session (avoid mid-session drift)
@@ -425,6 +427,34 @@ object FingerprintProfileEngine {
         } else {
             prefs += GeckoPrefSpec("dom.maxHardwareConcurrency", null)
             prefs += GeckoPrefSpec("dom.quotaManager.temporaryStorage.fixedLimit", null)
+        }
+
+        // Align touch, CSS pointer/hover media queries, and speech synthesis with desktop presets in native C++.
+        // Setting dom.w3c_touch_events.enabled = 0 disables web TouchEvent/ontouchstart detection without disabling APZ scroll/tap.
+        if (isSpoofedDesktopOs) {
+            prefs += GeckoPrefSpec("dom.maxtouchpoints.testing.value", GeckoPrefValue.IntVal(identity!!.maxTouchPoints))
+            prefs += GeckoPrefSpec("dom.w3c_touch_events.enabled", GeckoPrefValue.IntVal(0))
+            prefs += GeckoPrefSpec("dom.w3c_touch_events.legacy_apis.enabled", GeckoPrefValue.Bool(false))
+            prefs += GeckoPrefSpec(
+                "ui.primaryPointerCapabilities",
+                GeckoPrefValue.IntVal(DESKTOP_POINTER_CAPABILITIES_FINE_HOVER)
+            )
+            prefs += GeckoPrefSpec(
+                "ui.allPointerCapabilities",
+                GeckoPrefValue.IntVal(DESKTOP_POINTER_CAPABILITIES_FINE_HOVER)
+            )
+            prefs += GeckoPrefSpec("ui.touchDeviceSupportPresent", GeckoPrefValue.IntVal(0))
+            prefs += GeckoPrefSpec("ui.pointingDeviceKinds", GeckoPrefValue.IntVal(POINTING_DEVICE_MOUSE))
+            prefs += GeckoPrefSpec("media.webspeech.synth.enabled", GeckoPrefValue.Bool(false))
+        } else {
+            prefs += GeckoPrefSpec("dom.maxtouchpoints.testing.value", null)
+            prefs += GeckoPrefSpec("dom.w3c_touch_events.enabled", null)
+            prefs += GeckoPrefSpec("dom.w3c_touch_events.legacy_apis.enabled", null)
+            prefs += GeckoPrefSpec("ui.primaryPointerCapabilities", null)
+            prefs += GeckoPrefSpec("ui.allPointerCapabilities", null)
+            prefs += GeckoPrefSpec("ui.touchDeviceSupportPresent", null)
+            prefs += GeckoPrefSpec("ui.pointingDeviceKinds", null)
+            prefs += GeckoPrefSpec("media.webspeech.synth.enabled", null)
         }
 
         // 07. Network Info, Mobile Sensors/Battery & WebRTC IP leak protection

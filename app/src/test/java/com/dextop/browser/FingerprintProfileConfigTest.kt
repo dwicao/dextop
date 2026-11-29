@@ -30,7 +30,7 @@ class FingerprintProfileConfigTest {
         assertEquals("5.0 (Windows)", win.appVersion)
         assertEquals("Windows NT 10.0; Win64; x64", win.oscpu)
         assertTrue(win.userAgent.contains("Windows NT 10.0; Win64; x64; rv:161.0"))
-        assertTrue(win.webglVendor!!.contains("NVIDIA"))
+        assertEquals("Mozilla", win.webglVendor)
         assertTrue(win.webglRenderer!!.contains("Direct3D11"))
         assertEquals(0, win.maxTouchPoints)
 
@@ -44,7 +44,7 @@ class FingerprintProfileConfigTest {
         assertEquals("MacIntel", mac.platform)
         assertEquals("5.0 (Macintosh)", mac.appVersion)
         assertEquals("Intel Mac OS X 10.15", mac.oscpu)
-        assertEquals("Apple", mac.webglVendor)
+        assertEquals("Mozilla", mac.webglVendor)
 
         val linux = FingerprintProfileEngine.resolveDesktopIdentity(
             desktopMode = true,
@@ -58,7 +58,7 @@ class FingerprintProfileConfigTest {
         assertEquals("Linux x86_64", linux.platform)
         assertEquals("5.0 (X11)", linux.appVersion)
         assertEquals("Linux x86_64", linux.oscpu)
-        assertEquals("Intel", linux.webglVendor)
+        assertEquals("Mozilla", linux.webglVendor)
 
         val linuxX64 = FingerprintProfileEngine.resolveDesktopIdentity(
             desktopMode = true,
@@ -69,7 +69,7 @@ class FingerprintProfileConfigTest {
         )!!
         assertEquals("Linux x86_64", linuxX64.platform)
         assertEquals("5.0 (X11)", linuxX64.appVersion)
-        assertEquals("Intel", linuxX64.webglVendor)
+        assertEquals("Mozilla", linuxX64.webglVendor)
 
         assertNull(
             FingerprintProfileEngine.resolveDesktopIdentity(
@@ -108,7 +108,16 @@ class FingerprintProfileConfigTest {
         assertEquals(GeckoPrefValue.Str("Win32"), prefs["general.platform.override"])
         assertEquals(GeckoPrefValue.Str("5.0 (Windows)"), prefs["general.appversion.override"])
         assertEquals(GeckoPrefValue.Str("20181001000000"), prefs["general.buildID.override"])
-        assertEquals(GeckoPrefValue.Str("Google Inc. (NVIDIA)"), prefs["webgl.override-unmasked-vendor"])
+        assertEquals(GeckoPrefValue.Str("Mozilla"), prefs["webgl.override-unmasked-vendor"])
+        assertEquals(GeckoPrefValue.Bool(true), prefs["webgl.sanitize-unmasked-renderer"])
+        assertEquals(GeckoPrefValue.IntVal(0), prefs["dom.maxtouchpoints.testing.value"])
+        assertEquals(GeckoPrefValue.IntVal(0), prefs["dom.w3c_touch_events.enabled"])
+        assertEquals(GeckoPrefValue.Bool(false), prefs["dom.w3c_touch_events.legacy_apis.enabled"])
+        assertEquals(GeckoPrefValue.IntVal(6), prefs["ui.primaryPointerCapabilities"])
+        assertEquals(GeckoPrefValue.IntVal(6), prefs["ui.allPointerCapabilities"])
+        assertEquals(GeckoPrefValue.IntVal(0), prefs["ui.touchDeviceSupportPresent"])
+        assertEquals(GeckoPrefValue.IntVal(1), prefs["ui.pointingDeviceKinds"])
+        assertEquals(GeckoPrefValue.Bool(false), prefs["media.webspeech.synth.enabled"])
         assertEquals(GeckoPrefValue.Bool(false), prefs["dom.netinfo.enabled"])
         assertEquals(GeckoPrefValue.Bool(false), prefs["dom.battery.enabled"])
         assertEquals(GeckoPrefValue.Bool(false), prefs["device.sensors.enabled"])
@@ -143,7 +152,16 @@ class FingerprintProfileConfigTest {
 
         assertEquals(GeckoPrefValue.Str("Linux x86_64"), stealthPrefs["general.platform.override"])
         assertEquals(GeckoPrefValue.Str("Linux x86_64"), stealthPrefs["general.oscpu.override"])
-        assertEquals(GeckoPrefValue.Str("Intel"), stealthPrefs["webgl.override-unmasked-vendor"])
+        assertEquals(GeckoPrefValue.Str("Mozilla"), stealthPrefs["webgl.override-unmasked-vendor"])
+        assertEquals(GeckoPrefValue.Bool(true), stealthPrefs["webgl.sanitize-unmasked-renderer"])
+        assertEquals(GeckoPrefValue.IntVal(0), stealthPrefs["dom.maxtouchpoints.testing.value"])
+        assertEquals(GeckoPrefValue.IntVal(0), stealthPrefs["dom.w3c_touch_events.enabled"])
+        assertEquals(GeckoPrefValue.Bool(false), stealthPrefs["dom.w3c_touch_events.legacy_apis.enabled"])
+        assertEquals(GeckoPrefValue.IntVal(6), stealthPrefs["ui.primaryPointerCapabilities"])
+        assertEquals(GeckoPrefValue.IntVal(6), stealthPrefs["ui.allPointerCapabilities"])
+        assertEquals(GeckoPrefValue.IntVal(0), stealthPrefs["ui.touchDeviceSupportPresent"])
+        assertEquals(GeckoPrefValue.IntVal(1), stealthPrefs["ui.pointingDeviceKinds"])
+        assertEquals(GeckoPrefValue.Bool(false), stealthPrefs["media.webspeech.synth.enabled"])
         assertEquals(GeckoPrefValue.IntVal(8), stealthPrefs["dom.maxHardwareConcurrency"])
         assertEquals(
             GeckoPrefValue.IntVal(FingerprintProfileEngine.DEFAULT_STORAGE_QUOTA_KB),
@@ -176,12 +194,43 @@ class FingerprintProfileConfigTest {
         assertNull(offPrefs["dom.battery.enabled"])
         assertNull(offPrefs["device.sensors.enabled"])
         assertNull(offPrefs["dom.gamepad.enabled"])
+        assertNull(offPrefs["dom.maxtouchpoints.testing.value"])
+        assertNull(offPrefs["dom.w3c_touch_events.enabled"])
+        assertNull(offPrefs["dom.w3c_touch_events.legacy_apis.enabled"])
+        assertNull(offPrefs["ui.primaryPointerCapabilities"])
+        assertNull(offPrefs["ui.allPointerCapabilities"])
+        assertNull(offPrefs["ui.touchDeviceSupportPresent"])
+        assertNull(offPrefs["ui.pointingDeviceKinds"])
+        assertNull(offPrefs["media.webspeech.synth.enabled"])
+        assertNull(offPrefs["webgl.sanitize-unmasked-renderer"])
         assertNull(offPrefs["media.peerconnection.enabled"])
         assertNull(offPrefs["media.peerconnection.ice.default_address_only"])
         assertNull(offPrefs["intl.accept_languages"])
         assertNull(offPrefs["browser.send_pings"])
         assertNull(offPrefs["network.http.referer.XOriginTrimmingPolicy"])
         assertNull(offPrefs["dom.security.https_only_mode_pbm"])
+
+        val mobileStandard = FingerprintShieldConfig(
+            desktopMode = false,
+            stealthModeEnabled = true,
+            fingerprintingMode = FingerprintingMode.STANDARD,
+            identityPreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
+        )
+        val mobilePrefs = FingerprintProfileEngine.buildNativeGeckoPrefs(
+            config = mobileStandard,
+            firefoxVersion = "161.0",
+            primaryAbi = "arm64-v8a",
+            systemLocaleTag = "en-US"
+        ).associate { it.name to it.value }
+
+        assertNull(mobilePrefs["dom.maxtouchpoints.testing.value"])
+        assertNull(mobilePrefs["dom.w3c_touch_events.enabled"])
+        assertNull(mobilePrefs["dom.w3c_touch_events.legacy_apis.enabled"])
+        assertNull(mobilePrefs["ui.primaryPointerCapabilities"])
+        assertNull(mobilePrefs["ui.allPointerCapabilities"])
+        assertNull(mobilePrefs["ui.touchDeviceSupportPresent"])
+        assertNull(mobilePrefs["ui.pointingDeviceKinds"])
+        assertNull(mobilePrefs["media.webspeech.synth.enabled"])
     }
 
     @Test

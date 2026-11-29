@@ -2001,7 +2001,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
                 append("01 Identity: $identityLabel\n")
                 append("02 Display: ${s.screenPreset.label} · 24-bit · ${s.colorSchemeOverride.label}\n")
-                append("03 WebGL/GPU: ${if (s.spoofWebGlEnabled && resolved?.webglVendor != null) resolved.webglVendor else "Native Hardware"}\n")
+                append("03 WebGL/GPU: ${if (s.spoofWebGlEnabled && resolved?.webglVendor != null) "${resolved.webglVendor} · ${resolved.webglRenderer}" else "Native Hardware"}\n")
                 append("04 Canvas: $noiseModeLabel\n")
                 append("05 Audio DSP: $noiseModeLabel\n")
                 append("06 Specs/Quota: ${if (s.spoofDeviceSpecsEnabled) "${resolved?.hardwareConcurrency ?: 8} cores · 10 GiB quota (C++)" else "Device native"}\n")
