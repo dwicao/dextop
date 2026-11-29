@@ -1,117 +1,7 @@
 (function () {
-  const STYLE_ID = "dextop-adshield-cosmetic";
-  const ID_STYLE_ID = "dextop-adshield-cosmetic-id";
   const ABP_GENERIC_STYLE_ID = "dextop-adshield-abp-generic";
   const ABP_SITE_STYLE_ID = "dextop-adshield-abp-site";
   const SHORTS_STYLE_ID = "dextop-yt-shorts-cosmetic";
-
-  const COSMETIC_CSS = `
-    ins.adsbygoogle,
-    [id^="div-gpt-ad"],
-    [id^="google_ads_iframe"],
-    iframe[src*="doubleclick.net"],
-    iframe[src*="googlesyndication.com"],
-    iframe[id^="aswift_"],
-    .OUTBRAIN,
-    [data-widget-id^="outbrain"],
-    .taboola,
-    [id^="taboola-"],
-    [class*="taboola"],
-    amp-ad,
-    amp-sticky-ad,
-    ytd-ad-slot-renderer,
-    ytd-in-feed-ad-layout-renderer,
-    ytd-banner-promo-renderer,
-    ytd-statement-banner-renderer,
-    ytd-brand-video-singleton-renderer,
-    ytd-promoted-sparkles-web-renderer,
-    ytd-promoted-sparkles-text-search-renderer,
-    ytd-display-ad-renderer,
-    ytd-companion-slot-renderer,
-    ytd-action-companion-ad-renderer,
-    ytd-enforcement-message-view-model,
-    ytm-promoted-sparkles-web-renderer,
-    ytm-companion-slot-renderer,
-    ad-slot-renderer,
-    #masthead-ad,
-    #player-ads,
-    .ytp-ad-overlay-container,
-    .ytp-ad-text-overlay,
-    .ytp-ad-module,
-    .ytd-mealbar-promo-renderer,
-    [target-id="engagement-panel-ads"],
-    [data-ad-slot],
-    [data-ad-unit],
-    [aria-label="Advertisement"],
-    .sponsored-ad,
-    .ad-container,
-    .ad-banner,
-    .banner-ad,
-    .banner-ad-container,
-    .ad-event,
-    div:has(> a[rel~="sponsored"]),
-    aside:has(> a[rel~="sponsored"]),
-    li:has(> a[rel~="sponsored"]),
-    iframe[src*="adtng.com"],
-    iframe[src*="sadbaguette.com"],
-    iframe[src*="velvetloom.net"],
-    iframe[src*="clickadu."],
-    iframe[src*="/ads/cl.html"] {
-      display: none !important;
-      visibility: hidden !important;
-      height: 0 !important;
-      min-height: 0 !important;
-      pointer-events: none !important;
-    }
-  `;
-
-  // Indonesian portal, streaming, and blog ad/popup cosmetic containers
-  const INDONESIAN_COSMETIC_CSS = `
-    [id*="ScriptRoot"],
-    .mgid-widget,
-    .dable-widget,
-    [id^="dablewidget_"],
-    .ads-detik,
-    .kly-ads,
-    .kompas-ads,
-    .tribun-ads,
-    .billboard-ad,
-    .parallax-ads,
-    .floating-ads,
-    .sticky-ads,
-    .popup-ads,
-    .slot-iklan,
-    .iklan-banner,
-    .banner-iklan,
-    .iklan_top,
-    .iklan_bottom,
-    .iklan-tengah,
-    #iklan-melayang,
-    #iklan-footer,
-    #leaderboard-ads,
-    .banner_top,
-    .banner_bottom,
-    .iklan,
-    [class^="iklan"],
-    [id^="iklan"],
-    [class^="banner_iklan"],
-    .bloxkln,
-    .box_item_ads,
-    .box_item_ads_popup,
-    .ads-460,
-    .ads-720,
-    iframe[src*="mgid.com"],
-    iframe[src*="dable.io"],
-    iframe[src*="innity."],
-    iframe[src*="adsterra"],
-    iframe[src*="ads.desustream.com"] {
-      display: none !important;
-      visibility: hidden !important;
-      height: 0 !important;
-      min-height: 0 !important;
-      pointer-events: none !important;
-    }
-  `;
 
   // Brave yt-shorts.txt rules (https://github.com/brave/adblock-lists/blob/master/brave-lists/yt-shorts.txt)
   const YT_SHORTS_COSMETIC_CSS = `
@@ -383,10 +273,6 @@
         }
         pendingDebugEvents.length = 0;
         if (res && res.active) {
-          injectStyle(STYLE_ID, COSMETIC_CSS);
-          if (res.indonesianEnabled) {
-            injectStyle(ID_STYLE_ID, INDONESIAN_COSMETIC_CSS);
-          }
           if (res.genericCss) {
             injectStyle(ABP_GENERIC_STYLE_ID, res.genericCss);
           }

@@ -52,62 +52,6 @@ object AdblockRuleMatcher {
         return !matchesDomainSet(host, allowlistedHosts)
     }
 
-    val INDONESIAN_AD_DOMAINS = setOf(
-        "adserver.detik.com",
-        "adx.detik.com",
-        "ads.kompas.com",
-        "ad.kompas.com",
-        "ads.liputan6.com",
-        "ads.kapanlagi.com",
-        "ads.tribunnews.com",
-        "ads.okezone.com",
-        "ads.sindonews.com",
-        "ads.suara.com",
-        "ads.tempo.co",
-        "ads.merdeka.com",
-        "ads.viva.co.id",
-        "ads.idntimes.com",
-        "ads.kumparan.com",
-        "ads.cnnindonesia.com",
-        "ads.cnbcindonesia.com",
-        "ads.vidio.com",
-        "adx.kly.id",
-        "idblognetwork.com",
-        "adplus.co.id",
-        "innity.com",
-        "innity.net",
-        "adskom.com",
-        "genieessp.com",
-        "mgid.com",
-        "mgid.io",
-        "dable.io",
-        "accesstrade.co.id",
-        "histats.com",
-        "whos.amung.us",
-        "adsterra.com",
-        "propellerads.com",
-        "popads.net",
-        "popcash.net",
-        "ads.desustream.com",
-        "gaslah.my.id"
-    )
-
-    private val INDONESIAN_URL_PATTERNS = listOf(
-        Regex("""(\/|_|-)(iklan|banner[-_]?iklan|slot[-_]?gacor|judi[-_]?online|sticky[-_]?ads|floating[-_]?ads)(\/|\.|_|-)""", RegexOption.IGNORE_CASE),
-        Regex("""^https?:\/\/[^/]+\.(detik|kompas|tribunnews|liputan6|okezone|sindonews)\.(com|co\.id)\/.*(\/ads\/|\/iklan\/|adserver)""", RegexOption.IGNORE_CASE),
-        Regex("""^https?://[^/]+/ads/(?:pp|pu)/""", RegexOption.IGNORE_CASE),
-        Regex("""/p/pp_[0-9a-f]{16,}\.js""", RegexOption.IGNORE_CASE)
-    )
-
-    fun isIndonesianBlockedUrl(rawUrl: String?): Boolean {
-        val host = normalizeHost(rawUrl)
-        if (host != null && matchesDomainSet(host, INDONESIAN_AD_DOMAINS)) {
-            return true
-        }
-        val url = rawUrl ?: return false
-        return INDONESIAN_URL_PATTERNS.any { it.containsMatchIn(url) }
-    }
-
     fun isYoutubeHost(host: String?): Boolean {
         val clean = normalizeHost(host) ?: return false
         return matchesDomainSet(clean, setOf("youtube.com", "youtube-nocookie.com"))

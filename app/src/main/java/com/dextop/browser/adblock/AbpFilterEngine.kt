@@ -70,6 +70,33 @@ object AbpFilterEngine {
     const val TYPE_OTHER = 1 shl 10
     const val TYPE_POPUP = 1 shl 11
 
+    // Compact ABP supplement rules not yet present upstream in EasyList / ABPindo
+    val BUNDLED_EXTRA_GLOBAL_RULES = """
+        ||velvetloom.net^
+        ||clickcandy2.com^
+        ||spicybox-generations.b-cdn.net^
+        /^https?:\/\/[^\/]+\.googlevideo\.com\/videoplayback\?[^#]*[&?](oad|adformat)=/${'$'}domain=youtube.com|youtube-nocookie.com
+        /^https?:\/\/[^\/]+\.googlevideo\.com\/videoplayback\?[^#]*[&?]ctier=L(&|$)/${'$'}domain=youtube.com|youtube-nocookie.com
+        ##.ad-event
+        ##.banner-ad
+        ##.banner-ad-container
+        ##div:has(> a[rel~="sponsored"])
+        ##aside:has(> a[rel~="sponsored"])
+        youtube.com,youtube-nocookie.com##ytd-enforcement-message-view-model
+        youtube.com,youtube-nocookie.com##.ytp-ad-overlay-container
+        youtube.com,youtube-nocookie.com##.ytp-ad-text-overlay
+        youtube.com,youtube-nocookie.com##.ytp-ad-module
+    """.trimIndent()
+
+    val BUNDLED_EXTRA_ABPINDO_RULES = """
+        ||ads.desustream.com^
+        ##.bloxkln
+        otakudesu.*##.box_item_ads
+        otakudesu.*##.box_item_ads_popup
+        otakudesu.*##.ads-460
+        otakudesu.*##.ads-720
+    """.trimIndent()
+
     // Modifiers whose semantics modify responses/headers/CSP rather than purely blocking requests;
     // skipping them prevents false breakage on pages that only expect redirect/removeparam/csp.
     private val UNSUPPORTED_BLOCK_OPTIONS = setOf(

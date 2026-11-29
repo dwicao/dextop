@@ -121,4 +121,32 @@ class AbpFilterEngineTest {
         assertTrue(BuiltinFilterList.ABPINDO.defaultEnabled)
         assertFalse(BuiltinFilterList.PETER_LOWE.defaultEnabled)
     }
+
+    @Test
+    fun bundledExtraAbpRules_coverRecentGapDomainsAndYoutubeSelectors() {
+        val compiled = AbpFilterEngine.parseAndCompile(
+            listOf(
+                AbpFilterEngine.FilterListSource("extra_global", AbpFilterEngine.BUNDLED_EXTRA_GLOBAL_RULES),
+                AbpFilterEngine.FilterListSource("extra_abpindo", AbpFilterEngine.BUNDLED_EXTRA_ABPINDO_RULES)
+            ),
+            revision = "extra-test"
+        )
+        assertTrue(compiled.compiledNetworkTsv.contains("velvetloom.net"))
+        assertTrue(compiled.compiledNetworkTsv.contains("clickcandy2.com"))
+        assertTrue(compiled.compiledNetworkTsv.contains("spicybox-generations.b-cdn.net"))
+        assertTrue(compiled.compiledNetworkTsv.contains("ads.desustream.com"))
+        assertTrue(compiled.compiledNetworkTsv.contains("googlevideo"))
+
+        val generic = compiled.genericSelectorsText.lines().toSet()
+        assertTrue(generic.contains(".ad-event"))
+        assertTrue(generic.contains(".bloxkln"))
+
+        val yt = compiled.resolveSiteCosmetic("https://www.youtube.com/watch?v=123")
+        assertTrue(yt.siteCss.contains("ytd-enforcement-message-view-model"))
+        assertTrue(yt.siteCss.contains(".ytp-ad-overlay-container"))
+
+        val od = compiled.resolveSiteCosmetic("otakudesu.blog")
+        assertTrue(od.siteCss.contains(".box_item_ads"))
+        assertTrue(od.siteCss.contains(".box_item_ads_popup"))
+    }
 }

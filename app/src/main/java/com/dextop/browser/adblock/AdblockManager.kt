@@ -1064,6 +1064,7 @@ class AdblockManager(context: Context) {
     fun setIndonesianEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_INDONESIAN_ENABLED, enabled).apply()
         _status.value = _status.value.copy(indonesianEnabled = enabled)
+        filterListRepository.setBuiltinEnabled(BuiltinFilterList.ABPINDO, enabled)
         pushConfigToExtension()
     }
 
@@ -1291,6 +1292,11 @@ class AdblockManager(context: Context) {
     }
 
     fun setBuiltinFilterListEnabled(list: BuiltinFilterList, enabled: Boolean) {
+        if (list == BuiltinFilterList.ABPINDO) {
+            prefs.edit().putBoolean(KEY_INDONESIAN_ENABLED, enabled).apply()
+            _status.value = _status.value.copy(indonesianEnabled = enabled)
+            pushConfigToExtension()
+        }
         filterListRepository.setBuiltinEnabled(list, enabled)
     }
 

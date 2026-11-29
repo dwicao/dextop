@@ -1,4 +1,4 @@
-/* global DEXTOP_BLOCKED_DOMAINS, DEXTOP_URL_PATTERNS, DEXTOP_POPUNDER_DOMAINS, DEXTOP_INDONESIAN_BLOCKED_DOMAINS, DEXTOP_INDONESIAN_URL_PATTERNS, DextopPrivacyBuilder, DextopAbpEngine */
+/* global DextopPrivacyBuilder, DextopAbpEngine */
 
 const state = {
   enabled: true,
@@ -419,14 +419,9 @@ function shouldBlockRequest(details) {
 
   if (details.type === "main_frame") {
     const originHost = extractHost(details.originUrl || details.documentUrl || "");
-    if (!isPageAllowlisted(reqHost)) {
-      if (matchesDomainSet(reqHost, DEXTOP_POPUNDER_DOMAINS)) {
-        return true;
-      }
-      if (abpMatcher) {
-        const abpRes = abpMatcher.match(url, reqHost, originHost, "main_frame");
-        if (abpRes.action === "block") return true;
-      }
+    if (!isPageAllowlisted(reqHost) && abpMatcher && abpMatcher.ruleCount > 0) {
+      const abpRes = abpMatcher.match(url, reqHost, originHost, "main_frame");
+      if (abpRes.action === "block") return true;
     }
     if (details.tabId >= 0) {
       tabOriginHosts.set(details.tabId, reqHost);
@@ -453,28 +448,6 @@ function shouldBlockRequest(details) {
     }
     if (abpRes.action === "block") {
       return true;
-    }
-  }
-
-  if (matchesDomainSet(reqHost, DEXTOP_BLOCKED_DOMAINS)) {
-    return true;
-  }
-
-  if (state.indonesianEnabled && matchesDomainSet(reqHost, DEXTOP_INDONESIAN_BLOCKED_DOMAINS)) {
-    return true;
-  }
-
-  for (let i = 0; i < DEXTOP_URL_PATTERNS.length; i++) {
-    if (DEXTOP_URL_PATTERNS[i].test(url)) {
-      return true;
-    }
-  }
-
-  if (state.indonesianEnabled) {
-    for (let i = 0; i < DEXTOP_INDONESIAN_URL_PATTERNS.length; i++) {
-      if (DEXTOP_INDONESIAN_URL_PATTERNS[i].test(url)) {
-        return true;
-      }
     }
   }
 

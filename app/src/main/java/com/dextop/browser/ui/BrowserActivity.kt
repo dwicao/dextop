@@ -1672,6 +1672,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 "Filter Lists: ${flState.enabledCount} enabled"
             }
             dialogBinding.btnFilterLists.text = flSummary
+            if (dialogBinding.switchIndonesianAdblock.isChecked != latest.indonesianEnabled) {
+                dialogBinding.switchIndonesianAdblock.isChecked = latest.indonesianEnabled
+            }
             dialogBinding.btnFingerprintSuite.text =
                 "13-Vector Suite · ${latest.identityPreset.shortLabel}${if (latest.deterministicNoiseEnabled) " + Noise" else ""}"
         }
@@ -1701,8 +1704,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
 
         dialogBinding.switchIndonesianAdblock.setOnCheckedChangeListener { _, isChecked ->
-            app.adblockManager.setIndonesianEnabled(isChecked)
-            reloadNeeded = true
+            if (isChecked != app.adblockManager.status.value.indonesianEnabled) {
+                app.adblockManager.setIndonesianEnabled(isChecked)
+                refreshShieldActionLabels()
+                reloadNeeded = true
+            }
         }
 
         dialogBinding.switchSponsorBlock.setOnCheckedChangeListener { _, isChecked ->

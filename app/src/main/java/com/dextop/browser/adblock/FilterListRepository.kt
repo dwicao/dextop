@@ -21,6 +21,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.zip.GZIPInputStream
 
 data class FilterListItemStatus(
     val id: String,
@@ -141,8 +142,36 @@ class FilterListRepository(
         return File(cacheDir, safeName)
     }
 
-    private fun isBuiltinEnabled(list: BuiltinFilterList): Boolean =
-        prefs.getBoolean(KEY_BUILTIN_PREFIX + list.id, list.defaultEnabled)
+    private fun hasBundledAsset(id: String): Boolean {
+        if (!id.matches(Regex("[a-z0-9_]+"))) return false
+        return runCatching {
+            appContext.assets.open("adblock_lists/$id.txt.gz").use { true }
+        }.getOrDefault(false)
+    }
+
+    private fun readBundledAssetText(id: String): String? {
+        if (!id.matches(Regex("[a-z0-9_]+"))) return null
+        return runCatching {
+            appContext.assets.open("adblock_lists/$id.txt.gz").use { raw ->
+                GZIPInputStream(raw).bufferedReader(Charsets.UTF_8).readText()
+            }
+        }.getOrNull()
+    }
+
+    private fun bundledAssetByteHint(id: String): Long = when (id) {
+        BuiltinFilterList.EASYLIST.id -> 2_100_000L
+        BuiltinFilterList.EASYPRIVACY.id -> 1_520_000L
+        BuiltinFilterList.ABPINDO.id -> 320_000L
+        else -> 0L
+    }
+
+    private fun isBuiltinEnabled(list: BuiltinFilterList): Boolean {
+        val key = KEY_BUILTIN_PREFIX + list.id
+        if (!prefs.contains(key) && list == BuiltinFilterList.ABPINDO) {
+            return prefs.getBoolean("adblock_indonesian", list.defaultEnabled)
+        }
+        return prefs.getBoolean(key, list.defaultEnabled)
+    }
 
     private fun getCustomUrls(): List<String> =
         (prefs.getStringSet(KEY_CUSTOM_URLS, emptySet()) ?: emptySet())
@@ -157,6 +186,8 @@ class FilterListRepository(
         for (builtin in BuiltinFilterList.entries) {
             val f = cacheFileForId(builtin.id)
             val m = meta[builtin.id]
+            val cachedOnDisk = f.exists() && f.length() > 0L
+            val bundled = !cachedOnDisk && hasBundledAsset(builtin.id)
             items.add(
                 FilterListItemStatus(
                     id = builtin.id,
@@ -165,9 +196,9 @@ class FilterListRepository(
                     url = builtin.url,
                     isBuiltin = true,
                     enabled = isBuiltinEnabled(builtin),
-                    downloaded = f.exists() && f.length() > 0L,
+                    downloaded = cachedOnDisk || bundled,
                     lastUpdatedMs = m?.lastUpdatedMs ?: 0L,
-                    byteSize = if (f.exists()) f.length() else 0L,
+                    byteSize = if (cachedOnDisk) f.length() else if (bundled) bundledAssetByteHint(builtin.id) else 0L,
                     lastError = m?.lastError
                 )
             )
@@ -272,13 +303,36 @@ class FilterListRepository(
             val items = buildItemsSnapshot()
             val sources = ArrayList<AbpFilterEngine.FilterListSource>()
             val revBuilder = StringBuilder()
+            var anyEnabled = false
+            var abpindoEnabled = false
             for (item in items) {
                 if (!item.enabled) continue
+                anyEnabled = true
+                if (item.id == BuiltinFilterList.ABPINDO.id) {
+                    abpindoEnabled = true
+                }
                 val file = cacheFileForId(item.id)
-                if (!file.exists() || file.length() <= 0L) continue
-                val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+                val cachedText = if (file.exists() && file.length() > 0L) {
+                    runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                } else {
+                    null
+                }
+                val text = cachedText ?: if (item.isBuiltin) readBundledAssetText(item.id) else null
+                if (text.isNullOrBlank()) continue
                 sources.add(AbpFilterEngine.FilterListSource(item.id, text))
-                revBuilder.append(item.id).append(':').append(file.length()).append(':').append(file.lastModified()).append(';')
+                if (cachedText != null) {
+                    revBuilder.append(item.id).append(':').append(file.length()).append(':').append(file.lastModified()).append(';')
+                } else {
+                    revBuilder.append(item.id).append(":bundled:").append(text.length).append(';')
+                }
+            }
+            if (anyEnabled) {
+                sources.add(AbpFilterEngine.FilterListSource("dextop_extra_global", AbpFilterEngine.BUNDLED_EXTRA_GLOBAL_RULES))
+                revBuilder.append("extra_global:v1;")
+            }
+            if (abpindoEnabled) {
+                sources.add(AbpFilterEngine.FilterListSource("dextop_extra_abpindo", AbpFilterEngine.BUNDLED_EXTRA_ABPINDO_RULES))
+                revBuilder.append("extra_abpindo:v1;")
             }
             val rev = if (sources.isEmpty()) "empty" else sha256Short(revBuilder.toString())
             val compiled = if (sources.isEmpty()) {
