@@ -4,13 +4,17 @@ import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.AdblockStatus
 import com.dextop.browser.adblock.GeckoPrefValue
 import com.dextop.browser.adblock.ObliviousDnsPreset
+import com.dextop.browser.adblock.ObliviousHttpRelayBridge
 import com.dextop.browser.adblock.SecureDnsMode
 import com.dextop.browser.adblock.SecureDnsProvider
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
 
 class ObliviousDnsConfigTest {
 
@@ -23,11 +27,14 @@ class ObliviousDnsConfigTest {
         )
 
         assertTrue(status.isOhttpDnsActive)
-        val specs = AdblockManager.buildObliviousDnsGeckoPrefs(status)
+        val specs = AdblockManager.buildObliviousDnsGeckoPrefs(
+            status,
+            relayUriOverride = "http://127.0.0.1:41234/"
+        )
         val byName = specs.associate { it.name to it.value }
 
         assertEquals(GeckoPrefValue.Bool(false), byName["network.trr.useGET"])
-        assertEquals(GeckoPrefValue.Str("https://dooh.waterfox.net/"), byName["network.trr.ohttp.relay_uri"])
+        assertEquals(GeckoPrefValue.Str("http://127.0.0.1:41234/"), byName["network.trr.ohttp.relay_uri"])
         assertEquals(
             GeckoPrefValue.Str("https://dooh.cloudflare-dns.com/.well-known/doohconfig"),
             byName["network.trr.ohttp.config_uri"]
@@ -83,5 +90,60 @@ class ObliviousDnsConfigTest {
         assertFalse(AdblockManager.isValidHttpsEndpoint("http://dooh.waterfox.net/"))
         assertFalse(AdblockManager.isValidHttpsEndpoint("https://"))
         assertFalse(AdblockManager.isValidHttpsEndpoint(""))
+    }
+
+    @Test
+    fun obliviousHttpRelayBridge_forwardsEncryptedOhttpWithAndroidFirefoxUserAgent() {
+        val expectedReq = byteArrayOf(0x32, 0x00, 0x20, 0x01, 0x02, 0x03)
+        val expectedResp = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+        var capturedUpstream = ""
+        var capturedUa = ""
+        var capturedCt = ""
+        var capturedBody = ByteArray(0)
+
+        val bridge = ObliviousHttpRelayBridge(
+            firefoxVersion = "161.0",
+            androidVersion = "16",
+            upstreamConnector = { upstreamUrl, _, contentType, _, userAgent, body ->
+                capturedUpstream = upstreamUrl
+                capturedCt = contentType
+                capturedUa = userAgent
+                capturedBody = body
+                ObliviousHttpRelayBridge.UpstreamResponse(
+                    statusCode = 200,
+                    statusMessage = "OK",
+                    contentType = "message/ohttp-res",
+                    body = expectedResp
+                )
+            }
+        )
+
+        try {
+            val localUrl = bridge.ensureStarted("https://dooh.waterfox.net/")
+            assertTrue(localUrl.startsWith("http://127.0.0.1:"))
+
+            val conn = (URL(localUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "message/ohttp-req")
+                setRequestProperty("Accept", "message/ohttp-res")
+                // Simulate Gecko's TRRServiceChannel sending a Desktop Linux UA
+                setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0")
+            }
+            conn.outputStream.use { it.write(expectedReq) }
+
+            assertEquals(200, conn.responseCode)
+            assertEquals("message/ohttp-res", conn.contentType)
+            val actualResp = conn.inputStream.use { it.readBytes() }
+            assertArrayEquals(expectedResp, actualResp)
+            assertEquals("https://dooh.waterfox.net/", capturedUpstream)
+            assertEquals("message/ohttp-req", capturedCt)
+            assertEquals("Mozilla/5.0 (Android 16; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0", capturedUa)
+            assertArrayEquals(expectedReq, capturedBody)
+            conn.disconnect()
+        } finally {
+            bridge.stop()
+            assertEquals("", bridge.localRelayUri)
+        }
     }
 }

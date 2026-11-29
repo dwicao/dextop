@@ -286,11 +286,16 @@ class AdblockManager(context: Context) {
          * OHTTP encapsulates DNS queries in a POST body (useGET = false) and routes them
          * through an intermediate OHTTP relay so neither relay nor target sees both IP and query.
          */
-        fun buildObliviousDnsGeckoPrefs(status: AdblockStatus): List<GeckoPrefSpec> {
-            return if (status.isOhttpDnsActive) {
+        fun buildObliviousDnsGeckoPrefs(
+            status: AdblockStatus,
+            relayUriOverride: String? = null
+        ): List<GeckoPrefSpec> {
+            val effectiveRelay = relayUriOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: status.activeOhttpRelayUri
+            return if (status.isOhttpDnsActive && effectiveRelay.isNotBlank()) {
                 listOf(
                     GeckoPrefSpec("network.trr.useGET", GeckoPrefValue.Bool(false)),
-                    GeckoPrefSpec("network.trr.ohttp.relay_uri", GeckoPrefValue.Str(status.activeOhttpRelayUri)),
+                    GeckoPrefSpec("network.trr.ohttp.relay_uri", GeckoPrefValue.Str(effectiveRelay)),
                     GeckoPrefSpec("network.trr.ohttp.config_uri", GeckoPrefValue.Str(status.activeOhttpConfigUri)),
                     GeckoPrefSpec("network.trr.ohttp.uri", GeckoPrefValue.Str(status.activeOhttpTargetUri)),
                     GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(true))
@@ -412,6 +417,10 @@ class AdblockManager(context: Context) {
     private var activePort: WebExtension.Port? = null
     private var attachedRuntime: GeckoRuntime? = null
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ohttpRelayBridge = ObliviousHttpRelayBridge(
+        firefoxVersion = BuildConfig.FIREFOX_VERSION,
+        androidVersion = Build.VERSION.RELEASE ?: "16"
+    )
     @Volatile
     private var lastSyncedNativePrefSpecs: List<GeckoPrefSpec>? = null
 
@@ -621,6 +630,8 @@ class AdblockManager(context: Context) {
 
         runCatching { applyContentBlockingSettings(settings.contentBlocking, snap) }
 
+        syncNativeFingerprintPrefs(lastDesktopModeForSync)
+
         val uri = snap.effectiveTrrFallbackUri
         if (snap.secureDnsMode == SecureDnsMode.OFF || uri.isBlank()) {
             settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
@@ -629,8 +640,6 @@ class AdblockManager(context: Context) {
             settings.setTrustedRecursiveResolverUri(uri)
             settings.setTrustedRecursiveResolverMode(snap.secureDnsMode.trrMode)
         }
-
-        syncNativeFingerprintPrefs(lastDesktopModeForSync)
     }
 
     @OptIn(ExperimentalGeckoViewApi::class)
@@ -639,7 +648,21 @@ class AdblockManager(context: Context) {
         lastDesktopModeForSync = desktopMode
         val snap = _status.value
         val config = snap.toShieldConfig(desktopMode)
-        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config) + buildObliviousDnsGeckoPrefs(snap)
+        val effectiveRelayUri = if (
+            snap.isOhttpDnsActive &&
+            snap.activeOhttpRelayUri.startsWith("https://", ignoreCase = true)
+        ) {
+            runCatching { ohttpRelayBridge.ensureStarted(snap.activeOhttpRelayUri) }
+                .getOrElse { err ->
+                    WebDebugLogger.log("OHTTP_DNS", "Bridge start failed: ${err.message}")
+                    snap.activeOhttpRelayUri
+                }
+        } else {
+            ohttpRelayBridge.stop()
+            snap.activeOhttpRelayUri
+        }
+        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config) +
+            buildObliviousDnsGeckoPrefs(snap, relayUriOverride = effectiveRelayUri)
         val prefsUnchanged = specs == lastSyncedNativePrefSpecs
         if (desktopChanged) {
             pushConfigToExtension()
@@ -665,7 +688,17 @@ class AdblockManager(context: Context) {
                     }
                 }
                 if (toSet.isNotEmpty()) {
-                    GeckoPreferenceController.setGeckoPrefs(toSet)
+                    GeckoPreferenceController.setGeckoPrefs(toSet).accept(
+                        { results ->
+                            val failed = results?.filterValues { !it }?.keys.orEmpty()
+                            if (failed.isNotEmpty()) {
+                                WebDebugLogger.log("OHTTP_DNS", "Gecko prefs rejected: ${failed.joinToString()}")
+                            }
+                        },
+                        { err ->
+                            WebDebugLogger.log("OHTTP_DNS", "setGeckoPrefs failed: ${err?.message}")
+                        }
+                    )
                 }
                 lastSyncedNativePrefSpecs = specs
             }
