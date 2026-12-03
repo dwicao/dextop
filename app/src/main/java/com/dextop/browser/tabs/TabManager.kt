@@ -746,7 +746,6 @@ class TabManager(
             customUserAgent = customUserAgent
         )?.userAgent
 
-        @OptIn(ExperimentalGeckoViewApi::class)
         fun syncNativeIdentityPrefs(
             desktopMode: Boolean,
             stealthModeEnabled: Boolean,
@@ -772,29 +771,35 @@ class TabManager(
             lastSyncedIdentityProfile = profile
 
             val applyPrefs = Runnable {
-                runCatching {
-                    if (profile == null) {
-                        GeckoPreferenceController.clearGeckoUserPref(PREF_UA_OVERRIDE)
-                        GeckoPreferenceController.clearGeckoUserPref(PREF_APPVERSION_OVERRIDE)
-                        GeckoPreferenceController.clearGeckoUserPref(PREF_PLATFORM_OVERRIDE)
-                        GeckoPreferenceController.clearGeckoUserPref(PREF_OSCPU_OVERRIDE)
-                    } else {
-                        val branch = GeckoPreferenceController.PREF_BRANCH_USER
-                        GeckoPreferenceController.setGeckoPrefs(
-                            listOf(
-                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_UA_OVERRIDE, profile.userAgent, branch),
-                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_APPVERSION_OVERRIDE, profile.appVersion, branch),
-                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_PLATFORM_OVERRIDE, profile.platform, branch),
-                                GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_OSCPU_OVERRIDE, profile.oscpu, branch)
-                            )
-                        )
-                    }
-                }
+                applyIdentityProfilePrefs(profile)
             }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 applyPrefs.run()
             } else {
                 mainLooperHandler.post(applyPrefs)
+            }
+        }
+
+        @androidx.annotation.OptIn(markerClass = [ExperimentalGeckoViewApi::class])
+        @OptIn(ExperimentalGeckoViewApi::class)
+        private fun applyIdentityProfilePrefs(profile: DesktopIdentityProfile?) {
+            runCatching {
+                if (profile == null) {
+                    GeckoPreferenceController.clearGeckoUserPref(PREF_UA_OVERRIDE)
+                    GeckoPreferenceController.clearGeckoUserPref(PREF_APPVERSION_OVERRIDE)
+                    GeckoPreferenceController.clearGeckoUserPref(PREF_PLATFORM_OVERRIDE)
+                    GeckoPreferenceController.clearGeckoUserPref(PREF_OSCPU_OVERRIDE)
+                } else {
+                    val branch = GeckoPreferenceController.PREF_BRANCH_USER
+                    GeckoPreferenceController.setGeckoPrefs(
+                        listOf(
+                            GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_UA_OVERRIDE, profile.userAgent, branch),
+                            GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_APPVERSION_OVERRIDE, profile.appVersion, branch),
+                            GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_PLATFORM_OVERRIDE, profile.platform, branch),
+                            GeckoPreferenceController.SetGeckoPreference.setStringPref(PREF_OSCPU_OVERRIDE, profile.oscpu, branch)
+                        )
+                    )
+                }
             }
         }
 

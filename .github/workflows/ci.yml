@@ -33,6 +33,14 @@ jobs:
       - name: Run Android Lint
         run: ./gradlew lintDebug
 
+      - name: Print Lint Errors on Failure
+        if: failure()
+        run: |
+          REPORT="app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
+          if [ -f "$REPORT" ]; then
+            cat "$REPORT"
+          fi
+
       - name: Assemble signed release APK (AOSP testkey)
         run: ./gradlew assembleRelease
 

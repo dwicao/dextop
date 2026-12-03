@@ -817,7 +817,6 @@ class AdblockManager(context: Context) {
         }
     }
 
-    @OptIn(ExperimentalGeckoViewApi::class)
     fun syncNativeFingerprintPrefs(desktopMode: Boolean = lastDesktopModeForSync) {
         val desktopChanged = lastDesktopModeForSync != desktopMode
         lastDesktopModeForSync = desktopMode
@@ -875,41 +874,46 @@ class AdblockManager(context: Context) {
         }
 
         val applyRunnable = Runnable {
-            runCatching {
-                val branch = GeckoPreferenceController.PREF_BRANCH_USER
-                val toSet = buildList<GeckoPreferenceController.SetGeckoPreference<*>> {
-                    for (spec in specs) {
-                        when (val v = spec.value) {
-                            null -> GeckoPreferenceController.clearGeckoUserPref(spec.name)
-                            is GeckoPrefValue.Str ->
-                                add(GeckoPreferenceController.SetGeckoPreference.setStringPref(spec.name, v.value, branch))
-                            is GeckoPrefValue.Bool ->
-                                add(GeckoPreferenceController.SetGeckoPreference.setBoolPref(spec.name, v.value, branch))
-                            is GeckoPrefValue.IntVal ->
-                                add(GeckoPreferenceController.SetGeckoPreference.setIntPref(spec.name, v.value, branch))
-                        }
-                    }
-                }
-                if (toSet.isNotEmpty()) {
-                    GeckoPreferenceController.setGeckoPrefs(toSet).accept(
-                        { results ->
-                            val failed = results?.filterValues { !it }?.keys.orEmpty()
-                            if (failed.isNotEmpty()) {
-                                WebDebugLogger.log("OHTTP_DNS", "Gecko prefs rejected: ${failed.joinToString()}")
-                            }
-                        },
-                        { err ->
-                            WebDebugLogger.log("OHTTP_DNS", "setGeckoPrefs failed: ${err?.message}")
-                        }
-                    )
-                }
-                lastSyncedNativePrefSpecs = specs
-            }
+            applyNativePrefSpecs(specs)
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             applyRunnable.run()
         } else {
             mainLooperHandler.post(applyRunnable)
+        }
+    }
+
+    @androidx.annotation.OptIn(markerClass = [ExperimentalGeckoViewApi::class])
+    @OptIn(ExperimentalGeckoViewApi::class)
+    private fun applyNativePrefSpecs(specs: List<GeckoPrefSpec>) {
+        runCatching {
+            val branch = GeckoPreferenceController.PREF_BRANCH_USER
+            val toSet = ArrayList<GeckoPreferenceController.SetGeckoPreference<*>>(specs.size)
+            for (spec in specs) {
+                when (val v = spec.value) {
+                    null -> GeckoPreferenceController.clearGeckoUserPref(spec.name)
+                    is GeckoPrefValue.Str ->
+                        toSet.add(GeckoPreferenceController.SetGeckoPreference.setStringPref(spec.name, v.value, branch))
+                    is GeckoPrefValue.Bool ->
+                        toSet.add(GeckoPreferenceController.SetGeckoPreference.setBoolPref(spec.name, v.value, branch))
+                    is GeckoPrefValue.IntVal ->
+                        toSet.add(GeckoPreferenceController.SetGeckoPreference.setIntPref(spec.name, v.value, branch))
+                }
+            }
+            if (toSet.isNotEmpty()) {
+                GeckoPreferenceController.setGeckoPrefs(toSet).accept(
+                    { results ->
+                        val failed = results?.filterValues { !it }?.keys.orEmpty()
+                        if (failed.isNotEmpty()) {
+                            WebDebugLogger.log("OHTTP_DNS", "Gecko prefs rejected: ${failed.joinToString()}")
+                        }
+                    },
+                    { err ->
+                        WebDebugLogger.log("OHTTP_DNS", "setGeckoPrefs failed: ${err?.message}")
+                    }
+                )
+            }
+            lastSyncedNativePrefSpecs = specs
         }
     }
 
