@@ -203,6 +203,19 @@ object ProxyParser {
         }
     }
 
+    /**
+     * Multi-line proxy parser for GoLogin-style bulk proxy imports.
+     * Ignores blank lines and `#` comments; returns all valid parsed proxies.
+     */
+    fun parseBulk(rawLines: String, defaultType: ProxyType = ProxyType.SOCKS5): List<ProxyConfig> {
+        if (rawLines.isBlank()) return emptyList()
+        return rawLines.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+            .mapNotNull { line -> parse(line, defaultType) }
+            .toList()
+    }
+
     private fun parseHostPort(raw: String): Pair<String, Int>? {
         val clean = raw.trim()
         if (clean.startsWith("[")) {
@@ -360,6 +373,7 @@ data class BrowserProfile(
     val spoofDeviceSpecsEnabled: Boolean = true,
     val hardwareConcurrencyOverride: Int = 0,
     val blockSensorsAndBattery: Boolean = true,
+    val customUserAgent: String = "",
     val geolocation: GeolocationSpoof = GeolocationSpoof(),
     // Network Proxy
     val proxy: ProxyConfig = ProxyConfig()
@@ -402,6 +416,7 @@ data class BrowserProfile(
         put("spoofDeviceSpecsEnabled", spoofDeviceSpecsEnabled)
         put("hardwareConcurrencyOverride", hardwareConcurrencyOverride)
         put("blockSensorsAndBattery", blockSensorsAndBattery)
+        if (customUserAgent.isNotBlank()) put("customUserAgent", customUserAgent)
         put("geolocation", geolocation.toJson())
         put("proxy", proxy.toJson())
     }
@@ -445,10 +460,85 @@ data class BrowserProfile(
                 spoofDeviceSpecsEnabled = obj.optBoolean("spoofDeviceSpecsEnabled", true),
                 hardwareConcurrencyOverride = obj.optInt("hardwareConcurrencyOverride", 0).coerceIn(0, 32),
                 blockSensorsAndBattery = obj.optBoolean("blockSensorsAndBattery", true),
+                customUserAgent = obj.optString("customUserAgent", "").trim(),
                 geolocation = GeolocationSpoof.fromJson(obj.optJSONObject("geolocation")),
                 proxy = ProxyConfig.fromJson(obj.optJSONObject("proxy"))
             )
         }
+    }
+}
+
+data class SavedProxyItem(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String = "",
+    val proxy: ProxyConfig,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    fun displayTitle(): String {
+        val base = label.trim().ifBlank { "${proxy.type.shortLabel} · ${proxy.host}:${proxy.port}" }
+        val cc = proxy.lastCheckedCountryCode.trim().uppercase(Locale.ROOT)
+        return if (cc.isNotEmpty() && !base.contains(cc)) "$base [$cc]" else base
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("label", label)
+        put("proxy", proxy.toJson())
+        put("createdAt", createdAt)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): SavedProxyItem? {
+            val proxy = ProxyConfig.fromJson(obj.optJSONObject("proxy"))
+            if (!proxy.isEnabled) return null
+            return SavedProxyItem(
+                id = obj.optString("id", UUID.randomUUID().toString()).ifBlank { UUID.randomUUID().toString() },
+                label = obj.optString("label", ""),
+                proxy = proxy,
+                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+            )
+        }
+    }
+}
+
+/**
+ * Portable GoLogin-style profile bundle supporting optional exported cookies.
+ */
+data class ProfileExportBundle(
+    val profile: BrowserProfile,
+    val cookiesJson: String = "[]"
+) {
+    fun toJsonString(): String = JSONObject().apply {
+        put("format", "dextop-profile-v1")
+        put("exportedAt", System.currentTimeMillis())
+        put("profile", profile.toJson())
+        val parsedCookies = runCatching { org.json.JSONArray(cookiesJson) }.getOrNull()
+        if (parsedCookies != null) {
+            put("cookies", parsedCookies)
+        }
+    }.toString(2)
+
+    companion object {
+        fun fromJsonString(raw: String): ProfileExportBundle? = runCatching {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val root = JSONObject(trimmed)
+            val profileObj = root.optJSONObject("profile") ?: root
+            if (!profileObj.has("name") && !profileObj.has("identityPreset")) return null
+            val rawProf = BrowserProfile.fromJson(profileObj)
+            val freshId = UUID.randomUUID().toString()
+            val importedProfile = rawProf.copy(
+                id = freshId,
+                geckoContextId = BrowserProfile.newContextId(freshId),
+                createdAt = System.currentTimeMillis(),
+                lastUsedAt = System.currentTimeMillis()
+            )
+            val cookiesArr = root.optJSONArray("cookies")
+            ProfileExportBundle(
+                profile = importedProfile,
+                cookiesJson = cookiesArr?.toString() ?: "[]"
+            )
+        }.getOrNull()
     }
 }
 

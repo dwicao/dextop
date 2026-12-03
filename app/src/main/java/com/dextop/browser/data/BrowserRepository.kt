@@ -75,6 +75,7 @@ class BrowserRepository(
 
     private fun bookmarksKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_BOOKMARKS)
     private fun historyKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_HISTORY)
+    private fun downloadsKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_DOWNLOADS)
     private fun savedTabsKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_SAVED_TABS)
     private fun sitePermissionsKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_SITE_PERMISSIONS)
 
@@ -152,6 +153,9 @@ class BrowserRepository(
             _bookmarks.value = loadBookmarks(nextId)
         }
         _history.value = loadHistory(nextId)
+        synchronized(downloadsLock) {
+            _downloads.value = loadDownloads(nextId)
+        }
         synchronized(sitePermissionsLock) {
             sitePermissionsCache.clear()
             sitePermissionsCache.putAll(loadSitePermissions(nextId))
@@ -163,6 +167,7 @@ class BrowserRepository(
         prefs.edit()
             .remove(bookmarksKey(profileId))
             .remove(historyKey(profileId))
+            .remove(downloadsKey(profileId))
             .remove(savedTabsKey(profileId))
             .remove(sitePermissionsKey(profileId))
             .apply()
@@ -398,6 +403,7 @@ class BrowserRepository(
     }
 
     private fun saveDownloadsLocked(items: List<DownloadRecord>) {
+        val targetKey = downloadsKey()
         _downloads.value = items
         val publicOnly = items.filterNot { it.isPrivate }
         val arr = JSONArray()
@@ -422,7 +428,7 @@ class BrowserRepository(
                 }
             })
         }
-        prefs.edit().putString(KEY_DOWNLOADS, arr.toString()).apply()
+        prefs.edit().putString(targetKey, arr.toString()).apply()
     }
 
     data class SitePermissionRule(
@@ -554,8 +560,8 @@ class BrowserRepository(
     private fun escapeHtmlText(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-    private fun loadDownloads(): List<DownloadRecord> {
-        val raw = prefs.getString(KEY_DOWNLOADS, null) ?: return emptyList()
+    private fun loadDownloads(profileId: String = activeProfileId): List<DownloadRecord> {
+        val raw = prefs.getString(downloadsKey(profileId), null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {

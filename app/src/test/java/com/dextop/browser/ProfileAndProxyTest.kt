@@ -1,5 +1,6 @@
 package com.dextop.browser
 
+import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.ColorSchemeOverride
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintShieldConfig
@@ -16,10 +17,13 @@ import com.dextop.browser.profiles.DesktopGpuCatalog
 import com.dextop.browser.profiles.GeolocationSpoof
 import com.dextop.browser.profiles.LocalProxyBridge
 import com.dextop.browser.profiles.ProfileColorTag
+import com.dextop.browser.profiles.ProfileExportBundle
+import com.dextop.browser.profiles.ProfileManager
 import com.dextop.browser.profiles.ProxyChecker
 import com.dextop.browser.profiles.ProxyConfig
 import com.dextop.browser.profiles.ProxyParser
 import com.dextop.browser.profiles.ProxyType
+import com.dextop.browser.profiles.SavedProxyItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -438,5 +442,88 @@ class ProfileAndProxyTest {
             bridge.stop()
             mockHttpProxy.close()
         }
+    }
+
+    @Test
+    fun bulkProxyParser_savedProxyPool_andProfileExportBundle_workEndToEnd() {
+        val bulk = """
+            # US proxies
+            socks5://userA:passA@198.51.100.11:1080
+            // comment line
+            203.0.113.44:8080:userB:passB
+            invalid-line
+            http://10.0.0.5:3128
+        """.trimIndent()
+        val parsed = ProxyParser.parseBulk(bulk, defaultType = ProxyType.HTTP)
+        assertEquals(3, parsed.size)
+        assertEquals(ProxyType.SOCKS5, parsed[0].type)
+        assertEquals("userA", parsed[0].username)
+        assertEquals(ProxyType.HTTP, parsed[1].type)
+        assertEquals("203.0.113.44", parsed[1].host)
+        assertEquals("userB", parsed[1].username)
+        assertEquals("passB", parsed[1].password)
+        assertEquals("10.0.0.5", parsed[2].host)
+
+        val savedItem = SavedProxyItem(
+            id = "px-1",
+            label = "US Residential",
+            proxy = parsed[0].copy(lastCheckedCountryCode = "US")
+        )
+        val restoredProxyItem = SavedProxyItem.fromJson(savedItem.toJson())
+        assertNotNull(restoredProxyItem)
+        assertEquals("US Residential [US]", restoredProxyItem!!.displayTitle())
+        assertEquals(parsed[0].host, restoredProxyItem.proxy.host)
+
+        val profile = BrowserProfileGenerator.generateStealthProfile(
+            name = "Exported Acc",
+            preferredOs = IdentityProfilePreset.DESKTOP_WINDOWS_11,
+            proxy = parsed[0]
+        ).copy(customUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0")
+        val bundleJson = ProfileExportBundle(
+            profile = profile,
+            cookiesJson = """[{"domain":".example.com","name":"sid","value":"xyz"}]"""
+        ).toJsonString()
+        val imported = ProfileExportBundle.fromJsonString(bundleJson)
+        assertNotNull(imported)
+        assertEquals("Exported Acc", imported!!.profile.name)
+        assertNotEquals(profile.id, imported.profile.id)
+        assertNotEquals(profile.geckoContextId, imported.profile.geckoContextId)
+        assertEquals(profile.customUserAgent, imported.profile.customUserAgent)
+        assertTrue(imported.cookiesJson.contains("sid"))
+    }
+
+    @Test
+    fun profileFilter_adblockPrefDeferral_andCustomUaOverride_behaveCorrectly() {
+        val p1 = BrowserProfile(
+            id = "p1",
+            name = "US Ads",
+            identityPreset = IdentityProfilePreset.DESKTOP_WINDOWS_11,
+            proxy = ProxyConfig(type = ProxyType.SOCKS5, host = "198.51.100.1", port = 1080, lastCheckedCountryCode = "US")
+        )
+        val p2 = BrowserProfile(
+            id = "p2",
+            name = "Tokyo Shop",
+            identityPreset = IdentityProfilePreset.DESKTOP_MACOS,
+            timezoneOverride = "Asia/Tokyo"
+        )
+        assertEquals(listOf(p1), ProfileManager.filterProfiles(listOf(p1, p2), "us"))
+        assertEquals(listOf(p2), ProfileManager.filterProfiles(listOf(p1, p2), "tokyo"))
+        assertEquals(2, ProfileManager.filterProfiles(listOf(p1, p2), "").size)
+
+        // Startup deferral: never skip native pref sync before GeckoRuntime is attached!
+        assertFalse(AdblockManager.shouldSkipPrefSync(hasAttachedRuntime = false, specsUnchanged = true))
+        assertFalse(AdblockManager.shouldSkipPrefSync(hasAttachedRuntime = true, specsUnchanged = false))
+        assertTrue(AdblockManager.shouldSkipPrefSync(hasAttachedRuntime = true, specsUnchanged = true))
+
+        assertEquals("allowlisted_hosts", AdblockManager.scopedPrefKey(BrowserProfile.DEFAULT_PROFILE_ID, "allowlisted_hosts"))
+        assertEquals("p_p2_allowlisted_hosts", AdblockManager.scopedPrefKey("p2", "allowlisted_hosts"))
+
+        val customIdentity = FingerprintProfileEngine.resolveDesktopIdentity(
+            desktopMode = true,
+            stealthModeEnabled = true,
+            requestedPreset = IdentityProfilePreset.DESKTOP_WINDOWS_11,
+            customUserAgent = "Mozilla/5.0 Custom/1.0"
+        )!!
+        assertEquals("Mozilla/5.0 Custom/1.0", customIdentity.userAgent)
     }
 }

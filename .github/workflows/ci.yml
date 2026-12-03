@@ -30,6 +30,9 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
 
+      - name: Run Android Lint
+        run: ./gradlew lintDebug
+
       - name: Assemble signed release APK (AOSP testkey)
         run: ./gradlew assembleRelease
 

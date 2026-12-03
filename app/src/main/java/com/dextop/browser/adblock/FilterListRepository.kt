@@ -17,11 +17,15 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import com.dextop.browser.profiles.ProxyConfig
 
 data class FilterListItemStatus(
     val id: String,
@@ -66,6 +70,9 @@ class FilterListRepository(
     @Volatile
     var currentSnapshot: AbpFilterEngine.CompiledFilterSnapshot = AbpFilterEngine.CompiledFilterSnapshot.empty()
         private set
+
+    @Volatile
+    var localProxyProvider: (() -> Pair<ProxyConfig, Int>)? = null
 
     private val _state = MutableStateFlow(FilterListSummaryState())
     val state: StateFlow<FilterListSummaryState> = _state.asStateFlow()
@@ -452,7 +459,20 @@ class FilterListRepository(
                 if (!AdblockManager.isValidHttpsEndpoint(currentUrl)) {
                     return DownloadOutcome.Failed("Redirected to non-HTTPS URL")
                 }
-                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                val targetUrl = URL(currentUrl)
+                val proxyPair = localProxyProvider?.invoke()
+                val activeProxy = proxyPair?.first
+                val localPort = proxyPair?.second ?: 0
+                val rawConn = if (activeProxy?.isEnabled == true) {
+                    if (localPort !in 1..65535) {
+                        throw IOException("Active profile proxy bridge unavailable")
+                    }
+                    val jType = if (activeProxy.type.isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP
+                    targetUrl.openConnection(Proxy(jType, InetSocketAddress("127.0.0.1", localPort)))
+                } else {
+                    targetUrl.openConnection()
+                }
+                conn = (rawConn as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = false
                     connectTimeout = CONNECT_TIMEOUT_MS

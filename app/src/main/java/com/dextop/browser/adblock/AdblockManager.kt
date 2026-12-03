@@ -125,6 +125,7 @@ data class AdblockStatus(
     val spoofDeviceSpecsEnabled: Boolean = true,
     val hardwareConcurrencyOverride: Int = 0,
     val blockSensorsAndBattery: Boolean = true,
+    val customUserAgent: String = "",
     val geolocation: GeolocationSpoof = GeolocationSpoof(),
     val activeProxy: ProxyConfig = ProxyConfig(),
     val secureDnsMode: SecureDnsMode = SecureDnsMode.AUTOMATIC,
@@ -215,7 +216,8 @@ data class AdblockStatus(
         geolocationLat = geolocation.latitude,
         geolocationLon = geolocation.longitude,
         geolocationAccuracyMeters = geolocation.accuracyMeters,
-        proxyActive = activeProxy.isEnabled
+        proxyActive = activeProxy.isEnabled,
+        customUserAgent = customUserAgent
     )
 }
 
@@ -277,6 +279,16 @@ class AdblockManager(context: Context) {
         private const val KEY_CUSTOM_RULES = "custom_blocked_domains"
         private const val MAX_RECENT_DOMAINS = 25
         private const val MAX_TOP_DOMAINS = 40
+
+        internal fun shouldSkipPrefSync(hasAttachedRuntime: Boolean, specsUnchanged: Boolean): Boolean =
+            hasAttachedRuntime && specsUnchanged
+
+        internal fun scopedPrefKey(profileId: String, baseKey: String): String =
+            if (profileId.isBlank() || profileId == BrowserProfile.DEFAULT_PROFILE_ID) {
+                baseKey
+            } else {
+                "p_${profileId}_$baseKey"
+            }
 
         val DEFAULT_SPONSORBLOCK_CATEGORIES = listOf(
             "sponsor",
@@ -435,6 +447,9 @@ class AdblockManager(context: Context) {
     private val _status = MutableStateFlow(loadInitialStatus())
     val status: StateFlow<AdblockStatus> = _status.asStateFlow()
 
+    @Volatile
+    private var activeProfileId: String = BrowserProfile.DEFAULT_PROFILE_ID
+
     private val filterListRepository = FilterListRepository(appContext, prefs) { snapshot ->
         pushFilterSyncMetaToExtension(snapshot)
     }
@@ -464,6 +479,9 @@ class AdblockManager(context: Context) {
 
     fun attachProxyBridge(bridge: LocalProxyBridge) {
         proxyBridge = bridge
+        filterListRepository.localProxyProvider = {
+            bridge.currentProxy() to bridge.boundPort
+        }
     }
 
     /**
@@ -471,6 +489,12 @@ class AdblockManager(context: Context) {
      * WebRTC, and upstream Proxy) into AdblockManager, LocalProxyBridge, GeckoRuntime, and WebExtension.
      */
     fun applyProfile(profile: BrowserProfile, runtime: GeckoRuntime? = attachedRuntime) {
+        activeProfileId = profile.id.ifBlank { BrowserProfile.DEFAULT_PROFILE_ID }
+        val allowlistKey = scopedPrefKey(activeProfileId, KEY_ALLOWLIST)
+        val customRulesKey = scopedPrefKey(activeProfileId, KEY_CUSTOM_RULES)
+        val profileAllowlist = prefs.getStringSet(allowlistKey, emptySet())?.toSet() ?: emptySet()
+        val profileCustomRules = prefs.getStringSet(customRulesKey, emptySet())?.toSet() ?: emptySet()
+
         val nextProxy = profile.proxy
         if (nextProxy.isEnabled) {
             proxyBridge?.configure(nextProxy)
@@ -511,8 +535,11 @@ class AdblockManager(context: Context) {
             spoofDeviceSpecsEnabled = profile.spoofDeviceSpecsEnabled,
             hardwareConcurrencyOverride = profile.hardwareConcurrencyOverride,
             blockSensorsAndBattery = profile.blockSensorsAndBattery,
+            customUserAgent = profile.customUserAgent,
             geolocation = profile.geolocation,
-            activeProxy = nextProxy
+            activeProxy = nextProxy,
+            allowlistedHosts = profileAllowlist,
+            customBlockedDomains = profileCustomRules
         )
         persistStartupEnv(profile.timezoneOverride, profile.localeOverride, profile.screenPreset.name)
         lastSyncedNativePrefSpecs = null
@@ -825,19 +852,26 @@ class AdblockManager(context: Context) {
         val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config) +
             ohttpSpecs +
             LocalProxyBridge.buildProxyGeckoPrefs(snap.activeProxy, localProxyPort)
-        val prefsUnchanged = specs == lastSyncedNativePrefSpecs
+        val hasRuntime = attachedRuntime != null
+        val specsUnchanged = specs == lastSyncedNativePrefSpecs
         if (desktopChanged) {
             pushConfigToExtension()
         }
-        if (prefsUnchanged) {
+        if (shouldSkipPrefSync(hasRuntime, specsUnchanged)) {
             return
         }
         val desktopFontsEnabled = config.desktopMode && config.fingerprintingMode != FingerprintingMode.OFF
         Thread {
-            runCatching { DesktopFontInstaller.syncProfileFonts(appContext, desktopFontsEnabled) }
+            runCatching {
+                DesktopFontInstaller.syncProfileFonts(appContext, desktopFontsEnabled, config.identityPreset)
+            }
         }.apply {
             isDaemon = true
             start()
+        }
+        if (!hasRuntime) {
+            // Do not call GeckoPreferenceController or cache specs before GeckoRuntime.create().
+            return
         }
 
         val applyRunnable = Runnable {
@@ -1423,7 +1457,7 @@ class AdblockManager(context: Context) {
             current.add(host)
             false
         }
-        prefs.edit().putStringSet(KEY_ALLOWLIST, current).apply()
+        prefs.edit().putStringSet(scopedPrefKey(activeProfileId, KEY_ALLOWLIST), current).apply()
         _status.value = _status.value.copy(allowlistedHosts = current.toSet())
         pushConfigToExtension()
         return nowProtected
@@ -1436,7 +1470,7 @@ class AdblockManager(context: Context) {
             val current = snap.customBlockedDomains.toMutableSet()
             if (current.add(normalized)) {
                 added = true
-                prefs.edit().putStringSet(KEY_CUSTOM_RULES, current).apply()
+                prefs.edit().putStringSet(scopedPrefKey(activeProfileId, KEY_CUSTOM_RULES), current).apply()
                 snap.copy(customBlockedDomains = current.toSet())
             } else {
                 snap
@@ -1457,7 +1491,7 @@ class AdblockManager(context: Context) {
             val current = snap.customBlockedDomains.toMutableSet()
             if (current.remove(normalized) || current.remove(domain)) {
                 removed = true
-                prefs.edit().putStringSet(KEY_CUSTOM_RULES, current).apply()
+                prefs.edit().putStringSet(scopedPrefKey(activeProfileId, KEY_CUSTOM_RULES), current).apply()
                 snap.copy(customBlockedDomains = current.toSet())
             } else {
                 snap
@@ -1467,6 +1501,14 @@ class AdblockManager(context: Context) {
             pushConfigToExtension()
         }
         return removed
+    }
+
+    fun clearProfileAdblockData(profileId: String) {
+        if (profileId.isBlank() || profileId == BrowserProfile.DEFAULT_PROFILE_ID) return
+        prefs.edit()
+            .remove(scopedPrefKey(profileId, KEY_ALLOWLIST))
+            .remove(scopedPrefKey(profileId, KEY_CUSTOM_RULES))
+            .apply()
     }
 
     fun setBuiltinFilterListEnabled(list: BuiltinFilterList, enabled: Boolean) {
@@ -1523,7 +1565,8 @@ class AdblockManager(context: Context) {
             desktopMode = lastDesktopModeForSync,
             stealthModeEnabled = snap.stealthModeEnabled,
             requestedPreset = snap.identityPreset,
-            fingerprintingMode = snap.fingerprintingMode
+            fingerprintingMode = snap.fingerprintingMode,
+            customUserAgent = snap.customUserAgent
         )
         val reducedAcceptLang = FingerprintProfileEngine.resolveAcceptLanguageHeader(shieldConfig)
         val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(shieldConfig)

@@ -708,7 +708,8 @@ class TabManager(
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
             primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
             identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
-            fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD
+            fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
+            customUserAgent: String = ""
         ): DesktopIdentityProfile? {
             val resolved = FingerprintProfileEngine.resolveDesktopIdentity(
                 desktopMode = desktopMode,
@@ -716,7 +717,8 @@ class TabManager(
                 requestedPreset = identityPreset,
                 firefoxVersion = firefoxVersion,
                 primaryAbi = primaryAbi,
-                fingerprintingMode = fingerprintingMode
+                fingerprintingMode = fingerprintingMode,
+                customUserAgent = customUserAgent
             ) ?: return null
             return DesktopIdentityProfile(
                 userAgent = resolved.userAgent,
@@ -732,14 +734,16 @@ class TabManager(
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
             primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
             identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
-            fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD
+            fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
+            customUserAgent: String = ""
         ): String? = resolveDesktopIdentityProfile(
             desktopMode = desktopMode,
             stealthModeEnabled = stealthModeEnabled,
             firefoxVersion = firefoxVersion,
             primaryAbi = primaryAbi,
             identityPreset = identityPreset,
-            fingerprintingMode = fingerprintingMode
+            fingerprintingMode = fingerprintingMode,
+            customUserAgent = customUserAgent
         )?.userAgent
 
         @OptIn(ExperimentalGeckoViewApi::class)
@@ -749,7 +753,8 @@ class TabManager(
             firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
             primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
             identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
-            fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD
+            fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
+            customUserAgent: String = ""
         ) {
             val profile = resolveDesktopIdentityProfile(
                 desktopMode = desktopMode,
@@ -757,7 +762,8 @@ class TabManager(
                 firefoxVersion = firefoxVersion,
                 primaryAbi = primaryAbi,
                 identityPreset = identityPreset,
-                fingerprintingMode = fingerprintingMode
+                fingerprintingMode = fingerprintingMode,
+                customUserAgent = customUserAgent
             )
             if (hasSyncedIdentityOnce && lastSyncedIdentityProfile == profile) {
                 return
@@ -1098,7 +1104,8 @@ class TabManager(
             desktopMode = desktopMode,
             stealthModeEnabled = snap.stealthModeEnabled,
             identityPreset = snap.identityPreset,
-            fingerprintingMode = snap.fingerprintingMode
+            fingerprintingMode = snap.fingerprintingMode,
+            customUserAgent = snap.customUserAgent
         )?.let { ua ->
             builder.userAgentOverride(ua)
         }
@@ -1114,7 +1121,8 @@ class TabManager(
             desktopMode = desktopMode,
             stealthModeEnabled = snap.stealthModeEnabled,
             identityPreset = snap.identityPreset,
-            fingerprintingMode = snap.fingerprintingMode
+            fingerprintingMode = snap.fingerprintingMode,
+            customUserAgent = snap.customUserAgent
         )
         session.settings.viewportMode = resolveViewportMode(desktopMode)
     }

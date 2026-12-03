@@ -46,7 +46,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
+import com.dextop.browser.profiles.ProxyConfig
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -154,6 +157,19 @@ class MultiConnectionDownloader(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + workerExceptionHandler)
     @Volatile
     private var geckoExecutor: GeckoWebExecutor? = null
+
+    /**
+     * Provides active profile proxy config and loopback port so fallback HTTP connections
+     * never bypass the profile proxy or leak the device's real IP.
+     */
+    @Volatile
+    var localProxyProvider: (() -> Pair<ProxyConfig, Int>)? = null
+
+    fun reloadForActiveProfile() {
+        synchronized(recordLock) {
+            _downloads.value = repository.downloads.value
+        }
+    }
 
     private val baseDir: File by lazy {
         val parent = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: appContext.filesDir
@@ -924,7 +940,19 @@ class MultiConnectionDownloader(
         var redirects = 0
         while (redirects < MAX_REDIRECTS) {
             val parsed = URL(currentUrl)
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+            val proxyPair = localProxyProvider?.invoke()
+            val activeProxy = proxyPair?.first
+            val localPort = proxyPair?.second ?: 0
+            val rawConn = if (activeProxy?.isEnabled == true) {
+                if (localPort !in 1..65535) {
+                    throw IOException("Active profile proxy bridge unavailable (fail-closed)")
+                }
+                val jType = if (activeProxy.type.isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP
+                parsed.openConnection(Proxy(jType, InetSocketAddress("127.0.0.1", localPort)))
+            } else {
+                parsed.openConnection()
+            }
+            val conn = (rawConn as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS

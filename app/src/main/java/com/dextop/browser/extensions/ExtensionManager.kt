@@ -114,6 +114,13 @@ class ExtensionManager(context: Context) {
         }
     private var lastProcessRespawnAt = 0L
 
+    /**
+     * Returns the active profile's GeckoView contextId so extension popups run inside the
+     * active profile's isolated cookie/storage container.
+     */
+    @Volatile
+    var activeContextIdProvider: (() -> String?)? = null
+
     private val _extensions = MutableStateFlow<List<WebExtension>>(emptyList())
     val extensions: StateFlow<List<WebExtension>> = _extensions.asStateFlow()
 
@@ -465,8 +472,12 @@ class ExtensionManager(context: Context) {
     ): GeckoResult<GeckoSession>? {
         val rt = runtime ?: return null
         val host = uiHost ?: return null
+        val ctxId = activeContextIdProvider?.invoke()?.takeIf { it.isNotBlank() }
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
+            .apply {
+                if (ctxId != null) contextId(ctxId)
+            }
             .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
             .displayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER)
             .allowJavascript(true)

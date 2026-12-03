@@ -16,21 +16,56 @@ object DesktopFontInstaller {
     private const val MANAGED_PREFIX = "dextop_"
     private const val FONT_EXTENSION = ".ttf"
 
+    private val MACOS_ONLY_FONTS = setOf(
+        "dextop_geneva.ttf",
+        "dextop_monaco.ttf"
+    )
+    private val WINDOWS_SPECIFIC_FONTS = setOf(
+        "dextop_tahoma.ttf",
+        "dextop_lucida_sans_unicode.ttf",
+        "dextop_bookman.ttf"
+    )
+    private val MACOS_EXCLUDED_FONTS = WINDOWS_SPECIFIC_FONTS
+    private val WINDOWS_EXCLUDED_FONTS = MACOS_ONLY_FONTS + setOf("dextop_helvetica.ttf")
+    private val LINUX_EXCLUDED_FONTS = MACOS_ONLY_FONTS + setOf(
+        "dextop_tahoma.ttf",
+        "dextop_lucida_sans_unicode.ttf"
+    )
+
+    /**
+     * Filters bundled desktop compatibility fonts by OS preset so Windows, macOS, and Linux
+     * profiles expose realistic, distinct font inventories in FreeType/HarfBuzz.
+     */
+    fun fontsForPreset(preset: IdentityProfilePreset, availableAssets: List<String>): List<String> {
+        val excluded = when (preset) {
+            IdentityProfilePreset.DESKTOP_WINDOWS_11 -> WINDOWS_EXCLUDED_FONTS
+            IdentityProfilePreset.DESKTOP_MACOS -> MACOS_EXCLUDED_FONTS
+            IdentityProfilePreset.NATIVE_STEALTH_LINUX,
+            IdentityProfilePreset.DESKTOP_LINUX_X64 -> LINUX_EXCLUDED_FONTS
+        }
+        return availableAssets.filterNot { it in excluded }.sorted()
+    }
+
     /**
      * Synchronizes bundled desktop compatibility fonts into every existing GeckoView profile dir
      * under `filesDir/mozilla` and returns the number of profile directories updated.
      */
-    fun syncProfileFonts(context: Context, enabled: Boolean): Int {
+    fun syncProfileFonts(
+        context: Context,
+        enabled: Boolean,
+        identityPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX
+    ): Int {
         val mozillaDir = File(context.filesDir, "mozilla")
         val profileDirs = findGeckoProfileDirs(mozillaDir)
         if (profileDirs.isEmpty()) return 0
 
         val assetNames = if (enabled) {
             runCatching {
-                context.assets.list(ASSET_DIR)
+                val all = context.assets.list(ASSET_DIR)
                     ?.filter { it.startsWith(MANAGED_PREFIX) && it.endsWith(FONT_EXTENSION) }
                     ?.sorted()
                     .orEmpty()
+                fontsForPreset(identityPreset, all)
             }.getOrDefault(emptyList())
         } else {
             emptyList()

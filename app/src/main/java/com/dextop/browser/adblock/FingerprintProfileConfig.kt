@@ -120,7 +120,8 @@ data class FingerprintShieldConfig(
     val geolocationLat: Double = 0.0,
     val geolocationLon: Double = 0.0,
     val geolocationAccuracyMeters: Double = 100.0,
-    val proxyActive: Boolean = false
+    val proxyActive: Boolean = false,
+    val customUserAgent: String = ""
 )
 
 /**
@@ -241,7 +242,8 @@ object FingerprintProfileEngine {
         requestedPreset: IdentityProfilePreset = IdentityProfilePreset.NATIVE_STEALTH_LINUX,
         firefoxVersion: String = BuildConfig.FIREFOX_VERSION,
         primaryAbi: String = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
-        fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD
+        fingerprintingMode: FingerprintingMode = FingerprintingMode.STANDARD,
+        customUserAgent: String = ""
     ): ResolvedDesktopIdentity? {
         val effectivePreset = resolveEffectivePreset(
             desktopMode = desktopMode,
@@ -250,7 +252,7 @@ object FingerprintProfileEngine {
             fingerprintingMode = fingerprintingMode
         ) ?: return null
 
-        return when (effectivePreset) {
+        val base = when (effectivePreset) {
             IdentityProfilePreset.DESKTOP_WINDOWS_11 -> ResolvedDesktopIdentity(
                 preset = effectivePreset,
                 userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:$firefoxVersion) Gecko/20100101 Firefox/$firefoxVersion",
@@ -295,6 +297,8 @@ object FingerprintProfileEngine {
                 maxTouchPoints = 0
             )
         }
+        val cleanCustomUa = customUserAgent.trim()
+        return if (cleanCustomUa.isNotEmpty()) base.copy(userAgent = cleanCustomUa) else base
     }
 
     /**
@@ -348,7 +352,8 @@ object FingerprintProfileEngine {
             requestedPreset = config.identityPreset,
             firefoxVersion = firefoxVersion,
             primaryAbi = primaryAbi,
-            fingerprintingMode = config.fingerprintingMode
+            fingerprintingMode = config.fingerprintingMode,
+            customUserAgent = config.customUserAgent
         )
 
         val prefs = mutableListOf<GeckoPrefSpec>()

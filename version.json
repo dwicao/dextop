@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.45",
-  "versionCode": 46,
-  "tag": "v1.0.45",
+  "versionName": "1.0.46",
+  "versionCode": 47,
+  "tag": "v1.0.46",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.45/Dextop-v1.0.45-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.45/Dextop-v1.0.45-release.apk.sha256",
-  "releaseNotes": "Default to Always Desktop Mode on fresh install and update (with one-time migration from legacy Auto default and synchronous commit persistence), plus improved Android 15/16 Desktop Windowing & Samsung DeX caption-bar detection.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.46/Dextop-v1.0.46-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.46/Dextop-v1.0.46-release.apk.sha256",
+  "releaseNotes": "Audit & Stealth Hardening Update: fixed pre-GeckoRuntime pref-sync race so all proxy/WebGL/WebRTC/geo prefs apply reliably on cold start, routed download fallback and filter updates through active profile proxy (fail-closed), isolated Clear Browsing Data & extension popups per profile contextId, synchronized multi-window DeX profile switching, added OS-specific desktop font subsets, Saved Proxy Pool, Bulk Proxy Import, Profile Bundle Export/Import, profile search, custom UA override, modular UI controllers, and CI lint enforcement.",
   "publishedAt": "2026-12-03"
 }

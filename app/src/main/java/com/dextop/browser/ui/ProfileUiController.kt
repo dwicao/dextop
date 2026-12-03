@@ -6,9 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Process
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -29,11 +33,14 @@ import com.dextop.browser.profiles.CountryLocaleMapper
 import com.dextop.browser.profiles.DesktopGpuCatalog
 import com.dextop.browser.profiles.GeolocationSpoof
 import com.dextop.browser.profiles.ProfileColorTag
+import com.dextop.browser.profiles.ProfileExportBundle
+import com.dextop.browser.profiles.ProfileManager
 import com.dextop.browser.profiles.ProxyCheckResult
 import com.dextop.browser.profiles.ProxyChecker
 import com.dextop.browser.profiles.ProxyConfig
 import com.dextop.browser.profiles.ProxyParser
 import com.dextop.browser.profiles.ProxyType
+import com.dextop.browser.profiles.SavedProxyItem
 import com.dextop.browser.tabs.TabManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -55,11 +62,12 @@ class ProfileUiController(
     fun showProfilesManagerDialog() {
         val binding = DialogProfilesManagerBinding.inflate(LayoutInflater.from(activity))
         var dialogRef: AlertDialog? = null
+        var searchQuery = ""
 
         lateinit var adapter: ProfilesAdapter
         fun refreshManagerUi() {
             val active = app.profileManager.activeProfile.value
-            val all = app.profileManager.profiles.value
+            val all = ProfileManager.filterProfiles(app.profileManager.profiles.value, searchQuery)
             binding.viewActiveProfileDot.backgroundTintList = ColorStateList.valueOf(active.colorTag.colorHex)
             binding.tvActiveProfileTitle.text = "Active: ${active.name}"
             binding.tvActiveProxyBadge.text = if (active.proxy.isEnabled) {
@@ -133,6 +141,23 @@ class ProfileUiController(
             )
         }
 
+        binding.btnBulkImportProxies.setOnClickListener {
+            showBulkImportProxiesDialog(onImported = { refreshManagerUi() })
+        }
+
+        binding.btnImportProfileJson.setOnClickListener {
+            showImportProfileBundleDialog(onImported = { refreshManagerUi() })
+        }
+
+        binding.etProfileSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString().orEmpty()
+                refreshManagerUi()
+            }
+        })
+
         refreshManagerUi()
 
         dialogRef = MaterialAlertDialogBuilder(activity)
@@ -152,13 +177,14 @@ class ProfileUiController(
         val menu = PopupMenu(activity, anchor)
         menu.menu.add(0, 1, 0, "Edit Profile & Proxy")
         menu.menu.add(0, 2, 1, "Clone Profile (Fresh Storage)")
+        menu.menu.add(0, 7, 2, "Export Profile Bundle (JSON)")
         if (isActive) {
-            menu.menu.add(0, 3, 2, "Export Cookies (JSON)")
-            menu.menu.add(0, 4, 3, "Import Cookies (JSON)")
+            menu.menu.add(0, 3, 3, "Export Cookies (JSON)")
+            menu.menu.add(0, 4, 4, "Import Cookies (JSON)")
         }
-        menu.menu.add(0, 5, 4, "Wipe Cookies & Storage")
+        menu.menu.add(0, 5, 5, "Wipe Cookies & Storage")
         if (!profile.isDefault) {
-            menu.menu.add(0, 6, 5, "Delete Profile")
+            menu.menu.add(0, 6, 6, "Delete Profile")
         }
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -172,6 +198,10 @@ class ProfileUiController(
                         onChanged()
                         Toast.makeText(activity, "Cloned as ${cloned.name}", Toast.LENGTH_SHORT).show()
                     }
+                    true
+                }
+                7 -> {
+                    showExportProfileBundleDialog(profile, isActive)
                     true
                 }
                 3 -> {
@@ -231,7 +261,8 @@ class ProfileUiController(
 
         fun renderDraft() {
             binding.btnProfileColor.text = "Color: ${draft.colorTag.label}"
-            binding.btnProxyType.text = "Proxy Type: ${draft.proxy.type.label}"
+            binding.btnProxyType.text = "Proxy: ${draft.proxy.type.shortLabel}"
+            binding.btnPickSavedProxy.text = "Saved Pool (${app.profileManager.savedProxies.value.size})"
             binding.proxyFieldsContainer.visibility =
                 if (draft.proxy.type == ProxyType.DIRECT) View.GONE else View.VISIBLE
 
@@ -301,6 +332,7 @@ class ProfileUiController(
         if (draft.proxy.port > 0) binding.etProxyPort.setText(draft.proxy.port.toString())
         binding.etProxyUser.setText(draft.proxy.username)
         binding.etProxyPass.setText(draft.proxy.password)
+        binding.etEditorCustomUa.setText(draft.customUserAgent)
         renderDraft()
 
         binding.btnProfileColor.setOnClickListener {
@@ -355,6 +387,21 @@ class ProfileUiController(
                     dlg.dismiss()
                 }
                 .show()
+        }
+
+        binding.btnPickSavedProxy.setOnClickListener {
+            showSavedProxyPoolPicker(
+                onPicked = { picked ->
+                    draft = draft.copy(proxy = picked.proxy)
+                    lastCheckResult = null
+                    binding.etProxyHost.setText(picked.proxy.host)
+                    binding.etProxyPort.setText(picked.proxy.port.toString())
+                    binding.etProxyUser.setText(picked.proxy.username)
+                    binding.etProxyPass.setText(picked.proxy.password)
+                    renderDraft()
+                },
+                onDeleted = { renderDraft() }
+            )
         }
 
         binding.btnCheckProxy.setOnClickListener {
@@ -606,12 +653,21 @@ class ProfileUiController(
         fun buildFinalProfile(): BrowserProfile? {
             val name = binding.etProfileName.text?.toString()?.trim().orEmpty().ifBlank { draft.name }
             val notes = binding.etProfileNotes.text?.toString()?.trim().orEmpty()
+            val customUa = binding.etEditorCustomUa.text?.toString()?.trim().orEmpty()
             val finalProxy = readProxyFieldsIntoDraft()
             if (finalProxy.type != ProxyType.DIRECT && !finalProxy.isEnabled) {
                 Toast.makeText(activity, "Proxy requires valid host and port (1-65535), or select Direct", Toast.LENGTH_LONG).show()
                 return null
             }
-            return draft.copy(name = name, notes = notes, proxy = finalProxy)
+            if (finalProxy.isEnabled) {
+                app.profileManager.saveProxyToPool(finalProxy, label = name)
+            }
+            return draft.copy(
+                name = name,
+                notes = notes,
+                customUserAgent = customUa,
+                proxy = finalProxy
+            )
         }
 
         val dialogTitle = if (isNew) "New Stealth Profile" else "Edit Profile · ${draft.name}"
@@ -697,6 +753,7 @@ class ProfileUiController(
         // Instant zero-restart switch when TZ & Screen match current runtime boot values
         app.adblockManager.applyProfile(activated, app.geckoRuntime)
         app.repository.switchProfile(activated.id)
+        app.downloader.reloadForActiveProfile()
         tabManager.switchToProfileContext(activated.geckoContextId, defaultDesktopModeProvider())
         tabManager.refreshDesktopSettingsForAllTabs()
         Toast.makeText(
@@ -704,6 +761,201 @@ class ProfileUiController(
             "Switched to ${activated.name} · ${activated.proxy.displaySummary()}",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    private fun showSavedProxyPoolPicker(
+        onPicked: (SavedProxyItem) -> Unit,
+        onDeleted: () -> Unit
+    ) {
+        val pool = app.profileManager.savedProxies.value
+        if (pool.isEmpty()) {
+            Toast.makeText(
+                activity,
+                "Saved Proxy Pool is empty. Save a proxy in any profile or use Bulk Proxies.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val labels = pool.map { item ->
+            val authFlag = if (item.proxy.hasAuth) " [auth]" else ""
+            "${item.displayTitle()}$authFlag\n${item.proxy.host}:${item.proxy.port}"
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Saved Proxy Pool (${pool.size})")
+            .setItems(labels) { _, which ->
+                onPicked(pool[which])
+            }
+            .setNeutralButton("Manage / Delete") { _, _ ->
+                val selected = BooleanArray(pool.size)
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Remove Saved Proxies")
+                    .setMultiChoiceItems(labels, selected) { _, idx, isChecked ->
+                        selected[idx] = isChecked
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete Selected") { _, _ ->
+                        var removed = 0
+                        pool.forEachIndexed { idx, item ->
+                            if (selected[idx] && app.profileManager.removeSavedProxy(item.id)) removed++
+                        }
+                        if (removed > 0) {
+                            onDeleted()
+                            Toast.makeText(activity, "Removed $removed saved proxies", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showBulkImportProxiesDialog(onImported: () -> Unit) {
+        var defaultType = ProxyType.SOCKS5
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (18 * activity.resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val btnType = com.google.android.material.button.MaterialButton(
+            activity,
+            null,
+            com.google.android.material.R.attr.materialButtonTonalStyle
+        ).apply {
+            text = "Default Protocol (when no scheme): ${defaultType.shortLabel}"
+            setOnClickListener {
+                val choices = arrayOf(ProxyType.SOCKS5, ProxyType.HTTP, ProxyType.HTTPS, ProxyType.SOCKS4A)
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("Default Protocol")
+                    .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOf(defaultType).coerceAtLeast(0)) { dlg, w ->
+                        defaultType = choices[w]
+                        text = "Default Protocol (when no scheme): ${defaultType.shortLabel}"
+                        dlg.dismiss()
+                    }
+                    .show()
+            }
+        }
+        val cbCreateProfiles = CheckBox(activity).apply {
+            text = "Auto-create a Stealth Profile for each imported proxy"
+            isChecked = true
+        }
+        val input = EditText(activity).apply {
+            hint = "One proxy per line:\nsocks5://user:pass@ip:port\nip:port:user:pass\nhttp://ip:port"
+            minLines = 6
+            maxLines = 12
+            textSize = 12f
+        }
+        container.addView(btnType)
+        container.addView(cbCreateProfiles)
+        container.addView(input)
+
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Bulk Import Proxies")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Import") { _, _ ->
+                val raw = input.text?.toString().orEmpty()
+                val (saved, created) = app.profileManager.bulkImportProxies(
+                    rawLines = raw,
+                    defaultType = defaultType,
+                    createProfiles = cbCreateProfiles.isChecked
+                )
+                if (saved == 0) {
+                    Toast.makeText(activity, "No valid proxies found", Toast.LENGTH_SHORT).show()
+                } else {
+                    onImported()
+                    val msg = if (created > 0) {
+                        "Imported $saved proxies & created $created stealth profiles"
+                    } else {
+                        "Saved $saved proxies to pool"
+                    }
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
+    private fun showExportProfileBundleDialog(profile: BrowserProfile, isActive: Boolean) {
+        lifecycleScope.launch {
+            val cookiesJson = if (isActive) {
+                withContext(Dispatchers.IO) {
+                    val res = app.adblockManager.exportProfileCookiesJson()
+                    if (res.optBoolean("ok", false)) res.optString("cookiesJson", "[]") else "[]"
+                }
+            } else {
+                "[]"
+            }
+            val bundleJson = ProfileExportBundle(profile, cookiesJson).toJsonString()
+            val preview = EditText(activity).apply {
+                setText(bundleJson)
+                isFocusable = false
+                maxLines = 12
+                textSize = 11f
+            }
+            MaterialAlertDialogBuilder(activity)
+                .setTitle("Export Profile · ${profile.name}")
+                .setView(preview)
+                .setPositiveButton("Copy JSON") { _, _ ->
+                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("dextop_profile_${profile.name}", bundleJson))
+                    Toast.makeText(activity, "Copied profile bundle to clipboard", Toast.LENGTH_SHORT).show()
+                }
+                .setNeutralButton("Share") { _, _ ->
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_SUBJECT, "Dextop Profile: ${profile.name}")
+                        putExtra(Intent.EXTRA_TEXT, bundleJson)
+                    }
+                    runCatching { activity.startActivity(Intent.createChooser(share, "Share Profile JSON")) }
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun showImportProfileBundleDialog(onImported: () -> Unit) {
+        val input = EditText(activity).apply {
+            hint = "Paste exported Dextop Profile JSON bundle"
+            minLines = 6
+            maxLines = 12
+            textSize = 11.5f
+        }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("Import Profile Bundle")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Import") { _, _ ->
+                val bundle = ProfileExportBundle.fromJsonString(input.text?.toString().orEmpty())
+                if (bundle == null) {
+                    Toast.makeText(activity, "Invalid Dextop profile JSON", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val created = app.profileManager.createProfile(bundle.profile)
+                if (created.proxy.isEnabled) {
+                    app.profileManager.saveProxyToPool(created.proxy, label = created.name)
+                }
+                onImported()
+                Toast.makeText(activity, "Imported profile: ${created.name}", Toast.LENGTH_SHORT).show()
+                val hasCookies = bundle.cookiesJson.trim().let { it.startsWith("[") && it.length > 4 }
+                if (hasCookies) {
+                    MaterialAlertDialogBuilder(activity)
+                        .setTitle("Launch & Restore Cookies?")
+                        .setMessage("This profile bundle contains cookies. Switch to ${created.name} now to import them into its isolated storage?")
+                        .setNegativeButton("Later", null)
+                        .setPositiveButton("Switch & Import") { _, _ ->
+                            switchToProfile(created)
+                            if (!app.profileManager.requiresRestartForNativeCoherence(created)) {
+                                lifecycleScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        app.adblockManager.importProfileCookiesJson(bundle.cookiesJson)
+                                    }
+                                    tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                                }
+                            }
+                        }
+                        .show()
+                }
+            }
+            .show()
     }
 
     private fun relaunchAppCleanly() {
@@ -823,10 +1075,12 @@ class ProfileUiController(
                     val defaultProfile = app.profileManager.profiles.value.first { it.isDefault }
                     dismissParent()
                     app.repository.clearProfileData(profile.id)
+                    app.adblockManager.clearProfileAdblockData(profile.id)
                     app.profileManager.deleteProfile(profile.id, app.geckoRuntime)
                     switchToProfile(defaultProfile)
                 } else {
                     app.repository.clearProfileData(profile.id)
+                    app.adblockManager.clearProfileAdblockData(profile.id)
                     app.profileManager.deleteProfile(profile.id, app.geckoRuntime)
                     onChanged()
                 }

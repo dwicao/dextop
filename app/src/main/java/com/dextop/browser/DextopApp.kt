@@ -93,8 +93,16 @@ class DextopApp : Application() {
         }
 
         repository = BrowserRepository(this, activeProfile.id)
-        downloader = MultiConnectionDownloader(this, repository)
-        extensionManager = ExtensionManager(this)
+        downloader = MultiConnectionDownloader(this, repository).apply {
+            localProxyProvider = {
+                localProxyBridge.currentProxy() to localProxyBridge.boundPort
+            }
+        }
+        extensionManager = ExtensionManager(this).apply {
+            activeContextIdProvider = {
+                profileManager.activeProfile.value.geckoContextId
+            }
+        }
 
         val status = adblockManager.status.value
         val contentBlockingSettings = AdblockManager.buildContentBlockingSettings(status)
@@ -165,7 +173,7 @@ class DextopApp : Application() {
         val desktopFontsEnabled = initialDexState.effectiveDesktopUserAgent &&
             status.fingerprintingMode != FingerprintingMode.OFF
         val syncedProfileFontDirs = runCatching {
-            DesktopFontInstaller.syncProfileFonts(this, desktopFontsEnabled)
+            DesktopFontInstaller.syncProfileFonts(this, desktopFontsEnabled, activeProfile.identityPreset)
         }.getOrDefault(0)
 
         geckoRuntime = GeckoRuntime.create(this, runtimeSettings)
@@ -174,7 +182,11 @@ class DextopApp : Application() {
                 repeat(20) {
                     Thread.sleep(250)
                     val synced = runCatching {
-                        DesktopFontInstaller.syncProfileFonts(this, true)
+                        DesktopFontInstaller.syncProfileFonts(
+                            this,
+                            true,
+                            profileManager.activeProfile.value.identityPreset
+                        )
                     }.getOrDefault(0)
                     if (synced > 0) return@Thread
                 }
@@ -199,7 +211,8 @@ class DextopApp : Application() {
             desktopMode = initialDexState.effectiveDesktopUserAgent,
             stealthModeEnabled = status.stealthModeEnabled,
             identityPreset = status.identityPreset,
-            fingerprintingMode = status.fingerprintingMode
+            fingerprintingMode = status.fingerprintingMode,
+            customUserAgent = activeProfile.customUserAgent
         )
         extensionManager.attach(geckoRuntime)
 

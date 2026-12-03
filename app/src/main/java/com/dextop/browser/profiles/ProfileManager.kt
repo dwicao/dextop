@@ -29,8 +29,24 @@ class ProfileManager(
     companion object {
         private const val PREFS_NAME = "dextop_profiles_prefs"
         private const val KEY_PROFILES_JSON = "profiles_json"
+        private const val KEY_SAVED_PROXIES_JSON = "saved_proxies_json"
         private const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         private const val STARTUP_PROPS_FILE = "fingerprint_startup.properties"
+
+        fun filterProfiles(profiles: List<BrowserProfile>, rawQuery: String): List<BrowserProfile> {
+            val q = rawQuery.trim()
+            if (q.isEmpty()) return profiles
+            return profiles.filter { p ->
+                p.name.contains(q, ignoreCase = true) ||
+                    p.notes.contains(q, ignoreCase = true) ||
+                    p.identityPreset.label.contains(q, ignoreCase = true) ||
+                    p.effectiveGpuLabel.contains(q, ignoreCase = true) ||
+                    p.proxy.host.contains(q, ignoreCase = true) ||
+                    p.proxy.lastCheckedIp.contains(q, ignoreCase = true) ||
+                    p.proxy.lastCheckedCountryCode.contains(q, ignoreCase = true) ||
+                    p.timezoneOverride.contains(q, ignoreCase = true)
+            }
+        }
 
         fun readStartupScreenPreset(context: Context): ScreenProfilePreset {
             val file = File(context.applicationContext.filesDir, STARTUP_PROPS_FILE)
@@ -51,6 +67,9 @@ class ProfileManager(
     private val _profiles = MutableStateFlow<List<BrowserProfile>>(emptyList())
     val profiles: StateFlow<List<BrowserProfile>> = _profiles.asStateFlow()
 
+    private val _savedProxies = MutableStateFlow<List<SavedProxyItem>>(emptyList())
+    val savedProxies: StateFlow<List<SavedProxyItem>> = _savedProxies.asStateFlow()
+
     private val _activeProfile = MutableStateFlow(createDefaultProfile(initialLegacyStatus))
     val activeProfile: StateFlow<BrowserProfile> = _activeProfile.asStateFlow()
 
@@ -69,8 +88,87 @@ class ProfileManager(
         val resolvedActive = loaded.firstOrNull { it.id == storedActiveId }
             ?: loaded.first()
         _profiles.value = loaded
+        _savedProxies.value = loadSavedProxiesFromDisk()
         _activeProfile.value = resolvedActive
         persistStartupEnvForProfile(resolvedActive)
+    }
+
+    fun saveProxyToPool(proxy: ProxyConfig, label: String = ""): SavedProxyItem? {
+        if (!proxy.isEnabled) return null
+        synchronized(lock) {
+            val current = _savedProxies.value.toMutableList()
+            val existingIdx = current.indexOfFirst {
+                it.proxy.type == proxy.type &&
+                    it.proxy.host.equals(proxy.host, ignoreCase = true) &&
+                    it.proxy.port == proxy.port &&
+                    it.proxy.username == proxy.username
+            }
+            val item = if (existingIdx >= 0) {
+                current[existingIdx].copy(
+                    label = label.trim().ifBlank { current[existingIdx].label },
+                    proxy = proxy
+                ).also { current[existingIdx] = it }
+            } else {
+                SavedProxyItem(label = label.trim(), proxy = proxy).also { current.add(0, it) }
+            }
+            _savedProxies.value = current
+            persistSavedProxiesLocked(current)
+            return item
+        }
+    }
+
+    fun bulkImportProxies(
+        rawLines: String,
+        defaultType: ProxyType = ProxyType.SOCKS5,
+        createProfiles: Boolean = false
+    ): Pair<Int, Int> {
+        val parsed = ProxyParser.parseBulk(rawLines, defaultType)
+        if (parsed.isEmpty()) return 0 to 0
+        var savedCount = 0
+        var createdCount = 0
+        for (proxy in parsed) {
+            if (saveProxyToPool(proxy) != null) savedCount++
+            if (createProfiles) {
+                val idx = _profiles.value.size + 1
+                val prof = BrowserProfileGenerator.generateStealthProfile(
+                    name = "Proxy #$idx (${proxy.host})",
+                    proxy = proxy
+                )
+                createProfile(prof)
+                createdCount++
+            }
+        }
+        return savedCount to createdCount
+    }
+
+    fun removeSavedProxy(proxyId: String): Boolean {
+        synchronized(lock) {
+            val updated = _savedProxies.value.filterNot { it.id == proxyId }
+            if (updated.size == _savedProxies.value.size) return false
+            _savedProxies.value = updated
+            persistSavedProxiesLocked(updated)
+            return true
+        }
+    }
+
+    private fun loadSavedProxiesFromDisk(): List<SavedProxyItem> {
+        val raw = prefs.getString(KEY_SAVED_PROXIES_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        SavedProxyItem.fromJson(obj)?.let { add(it) }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistSavedProxiesLocked(items: List<SavedProxyItem>) {
+        val arr = JSONArray()
+        items.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_SAVED_PROXIES_JSON, arr.toString()).apply()
     }
 
     fun recordRuntimeBootFingerprint(timezone: String, screenPreset: ScreenProfilePreset) {
@@ -197,7 +295,8 @@ class ProfileManager(
                 webglRendererOverride = status.webglRendererOverride,
                 spoofDeviceSpecsEnabled = status.spoofDeviceSpecsEnabled,
                 hardwareConcurrencyOverride = status.hardwareConcurrencyOverride,
-                blockSensorsAndBattery = status.blockSensorsAndBattery
+                blockSensorsAndBattery = status.blockSensorsAndBattery,
+                customUserAgent = status.customUserAgent
             )
             if (updatedProfile == cur) return
             val updatedList = _profiles.value.map { if (it.id == updatedProfile.id) updatedProfile else it }
