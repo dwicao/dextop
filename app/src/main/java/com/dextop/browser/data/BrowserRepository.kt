@@ -27,6 +27,7 @@ class BrowserRepository(
         private const val KEY_SEARCH_ENGINE = "search_engine"
         private const val KEY_HOME_URL = "home_url"
         private const val KEY_DESKTOP_MODE_PREF = "desktop_mode_pref"
+        private const val KEY_DESKTOP_DEFAULT_MIGRATED_V45 = "desktop_default_migrated_v45"
         private const val KEY_SHOW_BOOKMARKS_BAR = "show_bookmarks_bar"
         private const val KEY_SAVED_TABS = "saved_open_tabs_json"
         private const val KEY_SITE_PERMISSIONS = "site_permissions_json"
@@ -34,6 +35,24 @@ class BrowserRepository(
         private const val MAX_DOWNLOAD_ITEMS = 100
         private const val MAX_SAVED_TABS = 40
         private const val MAX_SESSION_STATE_CHARS = 131_072
+
+        internal fun resolveDesktopModeMigration(
+            storedRaw: String?,
+            alreadyMigrated: Boolean
+        ): DesktopModePreference {
+            val parsed = storedRaw?.let { raw ->
+                runCatching { DesktopModePreference.valueOf(raw) }.getOrNull()
+            }
+            if (alreadyMigrated) {
+                return parsed ?: DesktopModePreference.ALWAYS_DESKTOP
+            }
+            // One-time upgrade from legacy AUTO_DEX default so Dextop always opens in Desktop Mode
+            // immediately after installing or updating (preserving an explicit MOBILE choice).
+            return when (parsed) {
+                DesktopModePreference.MOBILE -> DesktopModePreference.MOBILE
+                else -> DesktopModePreference.ALWAYS_DESKTOP
+            }
+        }
 
         internal fun scopedKey(profileId: String, baseKey: String): String =
             if (profileId.isBlank() || profileId == com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID) {
@@ -85,11 +104,15 @@ class BrowserRepository(
     var desktopModePreference: DesktopModePreference
         get() = runCatching {
             DesktopModePreference.valueOf(
-                prefs.getString(KEY_DESKTOP_MODE_PREF, DesktopModePreference.AUTO_DEX.name)!!
+                prefs.getString(KEY_DESKTOP_MODE_PREF, DesktopModePreference.ALWAYS_DESKTOP.name)!!
             )
-        }.getOrDefault(DesktopModePreference.AUTO_DEX)
+        }.getOrDefault(DesktopModePreference.ALWAYS_DESKTOP)
         set(value) {
-            prefs.edit().putString(KEY_DESKTOP_MODE_PREF, value.name).apply()
+            // Use commit() so desktop/mobile preference survives immediate profile relaunches or updates.
+            prefs.edit()
+                .putString(KEY_DESKTOP_MODE_PREF, value.name)
+                .putBoolean(KEY_DESKTOP_DEFAULT_MIGRATED_V45, true)
+                .commit()
         }
 
     var showBookmarksBar: Boolean
@@ -99,6 +122,16 @@ class BrowserRepository(
         }
 
     init {
+        if (!prefs.getBoolean(KEY_DESKTOP_DEFAULT_MIGRATED_V45, false)) {
+            val resolved = resolveDesktopModeMigration(
+                storedRaw = prefs.getString(KEY_DESKTOP_MODE_PREF, null),
+                alreadyMigrated = false
+            )
+            prefs.edit()
+                .putString(KEY_DESKTOP_MODE_PREF, resolved.name)
+                .putBoolean(KEY_DESKTOP_DEFAULT_MIGRATED_V45, true)
+                .commit()
+        }
         if (!prefs.contains(bookmarksKey())) {
             seedDefaultBookmarks()
         }

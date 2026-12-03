@@ -29,31 +29,20 @@ data class DexState(
  */
 object DexEnvironment {
 
-    private const val WIDE_VIEWPORT_DP = 720
+    internal const val WIDE_VIEWPORT_DP = 600
     private const val SEM_DESKTOP_MODE_ENABLED_VALUE = 1
 
-    fun inspect(
-        context: Context,
-        config: Configuration = context.resources.configuration,
-        preference: DesktopModePreference = DesktopModePreference.AUTO_DEX
+    internal fun computeState(
+        samsungDex: Boolean,
+        deskUiMode: Boolean,
+        hasExternalDisplay: Boolean,
+        hasHardwareInput: Boolean,
+        inDesktopWindow: Boolean,
+        screenWidthDp: Int,
+        preference: DesktopModePreference
     ): DexState {
-        val samsungDex = isSamsungDesktopModeEnabled(config)
-        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        val deskUiMode =
-            (config.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_DESK ||
-                uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_DESK
-
-        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        val hasExternalDisplay = displayManager?.displays?.any { display ->
-            display.displayId != Display.DEFAULT_DISPLAY &&
-                display.state != Display.STATE_OFF &&
-                (display.flags and Display.FLAG_PRIVATE) == 0
-        } == true
-
-        val hasHardwareInput = hasMouseOrKeyboardAttached()
-        val isWide = config.screenWidthDp >= WIDE_VIEWPORT_DP
-
-        val isDesktopEnv = samsungDex || deskUiMode || hasExternalDisplay || (isWide && hasHardwareInput)
+        val isWide = screenWidthDp >= WIDE_VIEWPORT_DP
+        val isDesktopEnv = samsungDex || deskUiMode || hasExternalDisplay || inDesktopWindow || hasHardwareInput
 
         val effectiveLayout = when (preference) {
             DesktopModePreference.ALWAYS_DESKTOP -> true
@@ -69,12 +58,43 @@ object DexEnvironment {
 
         return DexState(
             isSamsungDex = samsungDex,
-            isDeskUiMode = deskUiMode,
+            isDeskUiMode = deskUiMode || inDesktopWindow,
             hasExternalDisplay = hasExternalDisplay,
             hasHardwareKeyboardOrMouse = hasHardwareInput,
             isWideViewport = isWide,
             effectiveDesktopLayout = effectiveLayout,
             effectiveDesktopUserAgent = effectiveDesktopUa
+        )
+    }
+
+    fun inspect(
+        context: Context,
+        config: Configuration = context.resources.configuration,
+        preference: DesktopModePreference = DesktopModePreference.ALWAYS_DESKTOP,
+        inDesktopWindow: Boolean = false
+    ): DexState {
+        val samsungDex = isSamsungDesktopModeEnabled(config)
+        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val deskUiMode =
+            (config.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_DESK ||
+                uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_DESK
+
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val hasExternalDisplay = displayManager?.displays?.any { display ->
+            display.displayId != Display.DEFAULT_DISPLAY &&
+                display.state != Display.STATE_OFF &&
+                (display.flags and Display.FLAG_PRIVATE) == 0
+        } == true
+
+        val hasHardwareInput = hasMouseOrKeyboardAttached()
+        return computeState(
+            samsungDex = samsungDex,
+            deskUiMode = deskUiMode,
+            hasExternalDisplay = hasExternalDisplay,
+            hasHardwareInput = hasHardwareInput,
+            inDesktopWindow = inDesktopWindow,
+            screenWidthDp = config.screenWidthDp,
+            preference = preference
         )
     }
 

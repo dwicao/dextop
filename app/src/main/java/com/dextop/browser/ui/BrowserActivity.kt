@@ -231,7 +231,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dexState = DexEnvironment.inspect(
             context = this,
             config = resources.configuration,
-            preference = app.repository.desktopModePreference
+            preference = app.repository.desktopModePreference,
+            inDesktopWindow = isInCaptionBarMode
         )
 
         tabManager = TabManager(
@@ -386,6 +387,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
             val canDrawIntoCaptionBar =
                 captionInsets.top > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
+            val prevCaptionBarMode = isInCaptionBarMode
 
             if (canDrawIntoCaptionBar) {
                 // Samsung DeX / Desktop Windowing caption bar: place tab strip inside the top caption bar
@@ -445,6 +447,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     0
                 )
                 updateCaptionExclusionRects()
+            }
+
+            if (prevCaptionBarMode != isInCaptionBarMode &&
+                ::dexState.isInitialized &&
+                ::tabManager.isInitialized
+            ) {
+                view.post { refreshDexEnvironment() }
             }
 
             windowInsets
@@ -552,7 +561,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         dexState = DexEnvironment.inspect(
             context = this,
             config = config,
-            preference = app.repository.desktopModePreference
+            preference = app.repository.desktopModePreference,
+            inDesktopWindow = isInCaptionBarMode
         )
         if (app.repository.desktopModePreference == DesktopModePreference.AUTO_DEX) {
             tabManager.syncDesktopModeForAutoDex(dexState.effectiveDesktopUserAgent)
@@ -2874,7 +2884,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private fun showDexModeDialog() {
         val options = arrayOf(
             "Auto (Desktop on Samsung DeX / wide displays)",
-            "Always Desktop",
+            "Always Desktop (Default)",
             "Mobile"
         )
         val currentIdx = app.repository.desktopModePreference.ordinal
