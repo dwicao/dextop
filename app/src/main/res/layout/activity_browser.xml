@@ -40,6 +40,41 @@
                 android:textSize="11sp"
                 android:textStyle="bold" />
 
+            <!-- Active Antidetect Profile & Proxy Switcher Pill -->
+            <LinearLayout
+                android:id="@+id/btnProfileSwitcher"
+                android:layout_width="wrap_content"
+                android:layout_height="24dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_profile_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="7dp"
+                android:paddingEnd="8dp"
+                android:tooltipText="Switch Stealth Profile &amp; Proxy">
+
+                <View
+                    android:id="@+id/viewProfileColorDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:background="@drawable/bg_profile_dot" />
+
+                <TextView
+                    android:id="@+id/tvActiveProfilePill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:ellipsize="end"
+                    android:maxWidth="136dp"
+                    android:maxLines="1"
+                    android:text="Default"
+                    android:textColor="@color/dextop_text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
             <ImageButton
                 android:id="@+id/btnTabScrollLeft"
                 android:layout_width="24dp"
@@ -426,12 +461,22 @@
                         android:orientation="horizontal">
 
                         <Button
-                            android:id="@+id/btnBlankShieldSettings"
+                            android:id="@+id/btnBlankProfiles"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Shield &amp; Filter Lists"
+                            android:text="Profiles &amp; Proxy"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnBlankShieldSettings"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:text="Shield &amp; Filters"
                             android:textSize="12sp" />
 
                         <Button
@@ -440,7 +485,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
-                            android:text="Full Stats"
+                            android:text="Stats"
                             android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>

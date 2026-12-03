@@ -91,6 +91,8 @@ class TabManager(
     private val persistHandler = Handler(Looper.getMainLooper())
     private val persistRunnable = Runnable { persistOpenTabsNow() }
     var persistSessionEnabled: Boolean = true
+    @Volatile
+    var activeContextId: String? = null
 
     fun activeTab(): BrowserTab? {
         val id = _activeTabId.value ?: return null
@@ -201,6 +203,68 @@ class TabManager(
                 activeIndex = activeIndex
             )
         )
+    }
+
+    fun persistOpenTabsSync() {
+        if (!persistSessionEnabled) return
+        persistHandler.removeCallbacks(persistRunnable)
+        val currentTabs = _tabs.value
+        if (currentTabs.isEmpty()) return
+        val nonPrivateTabs = currentTabs.filterNot { it.isPrivate }
+        if (nonPrivateTabs.isEmpty()) {
+            repository.saveOpenTabsSessionSync(SavedSessionSnapshot(tabs = emptyList(), activeIndex = 0))
+            return
+        }
+        val activeId = _activeTabId.value
+        val activeIndex = nonPrivateTabs.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        val savedRecords = nonPrivateTabs.map { tab ->
+            SavedTabRecord(
+                url = tab.url.ifBlank { repository.homeUrl },
+                title = tab.title,
+                isDesktopMode = tab.isDesktopMode,
+                isPinned = tab.isPinned,
+                sessionStateJson = tab.sessionState?.toString()
+            )
+        }
+        repository.saveOpenTabsSessionSync(
+            SavedSessionSnapshot(
+                tabs = savedRecords,
+                activeIndex = activeIndex
+            )
+        )
+    }
+
+    /**
+     * Cleanly closes all tabs belonging to the outgoing profile, updates GeckoView's isolated
+     * storage contextId, clears cross-profile in-memory caches, and restores or opens tabs for
+     * the newly active profile.
+     */
+    fun switchToProfileContext(newContextId: String?, defaultDesktopMode: Boolean) {
+        persistOpenTabsSync()
+        val oldTabs = _tabs.value
+        activeMediaSessions.clear()
+        recentDesktopRewrites.clear()
+        recentPopupTimestamps.clear()
+        closedTabStack.clear()
+        FaviconLoader.clearMemoryCache()
+        _tabs.value = emptyList()
+        _activeTabId.value = null
+        lastNotifiedActiveSession = null
+        lastNotifiedWasOpen = false
+        oldTabs.forEach { tab ->
+            callbacks.onSessionClosed(tab.session)
+            runCatching { tab.session.close() }
+        }
+        activeContextId = newContextId?.takeIf { it.isNotBlank() }
+        val restored = restoreSavedTabs()
+        if (!restored) {
+            openNewTab(
+                initialUrl = repository.homeUrl,
+                isPrivate = false,
+                desktopMode = defaultDesktopMode,
+                select = true
+            )
+        }
     }
 
     fun restoreSavedTabs(): Boolean {
@@ -1013,8 +1077,14 @@ class TabManager(
         desktopMode: Boolean
     ): GeckoSession {
         val snap = adblockManager.status.value
+        val ctxId = activeContextId
         val builder = GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
+            .apply {
+                if (!isPrivate && !ctxId.isNullOrBlank()) {
+                    contextId(ctxId)
+                }
+            }
             .useTrackingProtection(snap.globalEnabled)
             .userAgentMode(
                 if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP

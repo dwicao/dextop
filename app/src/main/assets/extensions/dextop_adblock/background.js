@@ -608,6 +608,25 @@ function connectNativeBridge() {
           siteCosmeticCache.set(entry.cacheKey, value);
           entry.resolve(value);
         }
+      } else if (msg.type === "exportCookies" && msg.requestId) {
+        const requestId = String(msg.requestId);
+        handleExportCookies().then((res) => {
+          if (nativePort) {
+            try {
+              nativePort.postMessage(Object.assign({ type: "cookieOpResult", requestId }, res));
+            } catch (e) {}
+          }
+        });
+      } else if (msg.type === "importCookies" && msg.requestId) {
+        const requestId = String(msg.requestId);
+        const cookiesJson = String(msg.cookiesJson || "[]");
+        handleImportCookies(cookiesJson).then((res) => {
+          if (nativePort) {
+            try {
+              nativePort.postMessage(Object.assign({ type: "cookieOpResult", requestId }, res));
+            } catch (e) {}
+          }
+        });
       } else if (msg.type === "mcpExec" && msg.requestId) {
         const requestId = String(msg.requestId);
         const targetUrl = String(msg.targetUrl || "");
@@ -634,6 +653,116 @@ function connectNativeBridge() {
     });
   } catch (e) {
     nativePort = null;
+  }
+}
+
+async function resolveActiveCookieStoreId() {
+  try {
+    const activeTabs = await browser.tabs.query({ active: true });
+    if (Array.isArray(activeTabs) && activeTabs.length > 0 && activeTabs[0].cookieStoreId) {
+      return activeTabs[0].cookieStoreId;
+    }
+    const allTabs = await browser.tabs.query({});
+    if (Array.isArray(allTabs) && allTabs.length > 0 && allTabs[0].cookieStoreId) {
+      return allTabs[0].cookieStoreId;
+    }
+  } catch (e) {}
+  return "firefox-default";
+}
+
+async function handleExportCookies() {
+  try {
+    if (!browser.cookies || typeof browser.cookies.getAll !== "function") {
+      return { ok: false, error: "Cookies API unavailable" };
+    }
+    const storeId = await resolveActiveCookieStoreId();
+    const cookies = await browser.cookies.getAll({ storeId });
+    const exported = (cookies || []).map((c) => {
+      const out = {
+        domain: c.domain,
+        name: c.name,
+        value: c.value,
+        path: c.path || "/",
+        secure: Boolean(c.secure),
+        httpOnly: Boolean(c.httpOnly),
+        hostOnly: Boolean(c.hostOnly),
+        sameSite: c.sameSite || "no_restriction"
+      };
+      if (typeof c.expirationDate === "number" && Number.isFinite(c.expirationDate)) {
+        out.expirationDate = c.expirationDate;
+      }
+      return out;
+    });
+    return {
+      ok: true,
+      count: exported.length,
+      storeId,
+      cookiesJson: JSON.stringify(exported, null, 2)
+    };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err || "Export failed") };
+  }
+}
+
+async function handleImportCookies(rawJson) {
+  try {
+    if (!browser.cookies || typeof browser.cookies.set !== "function") {
+      return { ok: false, error: "Cookies API unavailable" };
+    }
+    const parsed = JSON.parse(String(rawJson || "[]"));
+    const list = Array.isArray(parsed)
+      ? parsed
+      : (parsed && Array.isArray(parsed.cookies) ? parsed.cookies : null);
+    if (!list) {
+      return { ok: false, error: "Expected a JSON array of cookie objects" };
+    }
+    const storeId = await resolveActiveCookieStoreId();
+    let imported = 0;
+    let failed = 0;
+    for (const item of list) {
+      if (!item || typeof item !== "object" || !item.name || !item.domain) {
+        failed++;
+        continue;
+      }
+      try {
+        const rawDomain = String(item.domain).trim();
+        const hostForUrl = rawDomain.replace(/^\.+/, "");
+        const path = item.path ? String(item.path) : "/";
+        const secure = Boolean(item.secure);
+        const url = `${secure ? "https" : "http"}://${hostForUrl}${path.startsWith("/") ? path : "/" + path}`;
+        const details = {
+          url,
+          name: String(item.name),
+          value: item.value != null ? String(item.value) : "",
+          path,
+          secure,
+          httpOnly: Boolean(item.httpOnly),
+          storeId
+        };
+        if (!item.hostOnly && rawDomain.startsWith(".")) {
+          details.domain = rawDomain;
+        } else if (!item.hostOnly && rawDomain) {
+          details.domain = rawDomain;
+        }
+        const ss = String(item.sameSite || "").toLowerCase();
+        if (ss === "strict" || ss === "lax" || ss === "no_restriction") {
+          details.sameSite = ss;
+        } else if (ss === "none") {
+          details.sameSite = "no_restriction";
+          details.secure = true;
+        }
+        if (typeof item.expirationDate === "number" && Number.isFinite(item.expirationDate)) {
+          details.expirationDate = item.expirationDate;
+        }
+        await browser.cookies.set(details);
+        imported++;
+      } catch (e) {
+        failed++;
+      }
+    }
+    return { ok: true, imported, failed, storeId };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err || "Invalid cookies JSON") };
   }
 }
 

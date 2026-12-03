@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.43",
-  "versionCode": 44,
-  "tag": "v1.0.43",
+  "versionName": "1.0.44",
+  "versionCode": 45,
+  "tag": "v1.0.44",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.43/Dextop-v1.0.43-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.43/Dextop-v1.0.43-release.apk.sha256",
-  "releaseNotes": "Install native open-source desktop compatibility fonts into the Gecko profile fonts directory so Gecko FreeType/HarfBuzz exposes real desktop font families natively without JS hooks.",
-  "publishedAt": "2026-11-30"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.44/Dextop-v1.0.44-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.44/Dextop-v1.0.44-release.apk.sha256",
+  "releaseNotes": "GoLogin-style Multi-Profile Antidetect & Zero-Leak Proxy Engine: isolated GeckoView contextId storage, per-profile tabs/bookmarks/history, OS-matched WebGL GPU & CPU pool, native C++ Geolocation spoof, dual-protocol loopback proxy bridge (HTTP/HTTPS/SOCKS5/SOCKS4a with auth, remote DNS, QUIC & WebRTC leak lock), live Proxy Checker with 1-tap TZ/Locale/Geo auto-sync, and JSON Cookie Import/Export.",
+  "publishedAt": "2026-12-03"
 }

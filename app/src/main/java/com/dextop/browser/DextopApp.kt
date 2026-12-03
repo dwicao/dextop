@@ -20,6 +20,9 @@ import com.dextop.browser.extensions.ExtensionManager
 import com.dextop.browser.mcp.DextopMcpBridge
 import com.dextop.browser.mcp.DextopMcpServer
 import com.dextop.browser.mcp.DextopMcpService
+import com.dextop.browser.profiles.LocalProxyBridge
+import com.dextop.browser.profiles.ProfileManager
+import com.dextop.browser.tabs.FaviconLoader
 import com.dextop.browser.tabs.TabManager
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -31,6 +34,12 @@ class DextopApp : Application() {
         private set
 
     lateinit var adblockManager: AdblockManager
+        private set
+
+    lateinit var profileManager: ProfileManager
+        private set
+
+    lateinit var localProxyBridge: LocalProxyBridge
         private set
 
     lateinit var repository: BrowserRepository
@@ -70,9 +79,21 @@ class DextopApp : Application() {
             return
         }
 
-        repository = BrowserRepository(this)
-        downloader = MultiConnectionDownloader(this, repository)
+        localProxyBridge = LocalProxyBridge()
         adblockManager = AdblockManager(this)
+        profileManager = ProfileManager(this, adblockManager.status.value)
+        val activeProfile = profileManager.activeProfile.value
+        adblockManager.attachProxyBridge(localProxyBridge)
+        adblockManager.applyProfile(activeProfile, runtime = null)
+        adblockManager.onProfileFingerprintMutated = { st ->
+            profileManager.syncFromAdblockStatus(st)
+        }
+        FaviconLoader.localProxyProvider = {
+            localProxyBridge.currentProxy() to localProxyBridge.boundPort
+        }
+
+        repository = BrowserRepository(this, activeProfile.id)
+        downloader = MultiConnectionDownloader(this, repository)
         extensionManager = ExtensionManager(this)
 
         val status = adblockManager.status.value
@@ -86,10 +107,17 @@ class DextopApp : Application() {
         val initialShieldConfig = status.toShieldConfig(initialDexState.effectiveDesktopUserAgent)
         val effectiveTz = status.timezoneOverride.ifBlank { startupEnv.timezoneOverride }
         val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(initialShieldConfig)
+        profileManager.recordRuntimeBootFingerprint(effectiveTz, status.screenPreset)
         val colorScheme = when (status.colorSchemeOverride) {
             ColorSchemeOverride.DARK -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
             ColorSchemeOverride.LIGHT -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
             ColorSchemeOverride.SYSTEM -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+        }
+
+        val initialTrrMode = if (activeProfile.proxy.isEnabled) {
+            GeckoRuntimeSettings.TRR_MODE_OFF
+        } else {
+            status.secureDnsMode.trrMode
         }
 
         val runtimeSettings = GeckoRuntimeSettings.Builder()
@@ -98,10 +126,10 @@ class DextopApp : Application() {
             .extensionsWebAPIEnabled(true)
             .globalPrivacyControlEnabled(status.fingerprintingMode != FingerprintingMode.OFF)
             .useMaxScreenDepth(false)
-            .trustedRecursiveResolverMode(status.secureDnsMode.trrMode)
+            .trustedRecursiveResolverMode(initialTrrMode)
             .apply {
                 val fallbackTrrUri = status.effectiveTrrFallbackUri
-                if (fallbackTrrUri.isNotBlank()) {
+                if (!activeProfile.proxy.isEnabled && fallbackTrrUri.isNotBlank()) {
                     defaultRecursiveResolverUri(fallbackTrrUri)
                     trustedRecursiveResolverUri(fallbackTrrUri)
                 }

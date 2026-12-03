@@ -138,6 +138,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var app: DextopApp
     private lateinit var tabManager: TabManager
     private lateinit var promptHelper: GeckoPromptHelper
+    private lateinit var profileUiController: ProfileUiController
     private lateinit var tabStripAdapter: TabStripAdapter
     private lateinit var bookmarksBarAdapter: BookmarksBarAdapter
 
@@ -241,7 +242,15 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             callbacks = this
         ).apply {
             persistSessionEnabled = isPrimaryTaskWindow
+            activeContextId = app.profileManager.activeProfile.value.geckoContextId
         }
+        profileUiController = ProfileUiController(
+            activity = this,
+            app = app,
+            tabManager = tabManager,
+            lifecycleScope = lifecycleScope,
+            defaultDesktopModeProvider = { defaultDesktopMode() }
+        )
 
         setupRecyclerViews()
         setupToolbarControls()
@@ -447,6 +456,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         if (!isInCaptionBarMode || isFullscreen) {
             ViewCompat.setSystemGestureExclusionRects(binding.tabStripRecycler, emptyList())
             listOf(
+                binding.btnProfileSwitcher,
                 binding.btnTabScrollLeft,
                 binding.btnTabScrollRight,
                 binding.btnSearchTabs,
@@ -473,6 +483,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         ViewCompat.setSystemGestureExclusionRects(recycler, tabRects)
 
         listOf(
+            binding.btnProfileSwitcher,
             binding.btnTabScrollLeft,
             binding.btnTabScrollRight,
             binding.btnSearchTabs,
@@ -646,6 +657,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     private fun setupToolbarControls() {
+        binding.btnProfileSwitcher.setOnClickListener {
+            profileUiController.showProfilesManagerDialog()
+        }
         binding.btnTabScrollLeft.setOnClickListener {
             binding.tabStripRecycler.smoothScrollBy(-dpToPx(220), 0)
         }
@@ -703,6 +717,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         binding.btnCrashDiagnostics.setOnClickListener { openDiagnosticsViewer() }
 
+        binding.btnBlankProfiles.setOnClickListener { profileUiController.showProfilesManagerDialog() }
         binding.btnBlankShieldSettings.setOnClickListener { showAdShieldDialog() }
         binding.btnBlankFullStats.setOnClickListener { showPrivacyStatsDialog() }
 
@@ -829,6 +844,19 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private fun observeState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    app.profileManager.activeProfile.collect { activeProfile ->
+                        binding.viewProfileColorDot.backgroundTintList =
+                            android.content.res.ColorStateList.valueOf(activeProfile.colorTag.colorHex)
+                        val proxyBadge = activeProfile.proxy.compactBadgeLabel()
+                        binding.tvActiveProfilePill.text = if (proxyBadge.isNotEmpty()) {
+                            "${activeProfile.name} · $proxyBadge"
+                        } else {
+                            activeProfile.name
+                        }
+                        binding.btnProfileSwitcher.post { updateCaptionExclusionRects() }
+                    }
+                }
                 launch {
                     app.repository.bookmarks.collect { bookmarks ->
                         bookmarksBarAdapter.submitList(bookmarks)
@@ -1533,6 +1561,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_profiles_manager -> {
+                    profileUiController.showProfilesManagerDialog()
+                    true
+                }
                 R.id.action_new_tab -> handleShortcut(BrowserShortcut.NEW_TAB)
                 R.id.action_new_private_tab -> handleShortcut(BrowserShortcut.NEW_PRIVATE_TAB)
                 R.id.action_new_window -> handleShortcut(BrowserShortcut.NEW_WINDOW)
@@ -1999,13 +2031,15 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     activeDesktop -> "Native GeckoView Desktop"
                     else -> "Native Android Mobile"
                 }
+                val activeGpu = s.webglRendererOverride.ifBlank { resolved?.webglRenderer.orEmpty() }
+                val activeCores = if (s.fingerprintingMode == FingerprintingMode.STRICT) 2 else (s.hardwareConcurrencyOverride.takeIf { it in 2..32 } ?: resolved?.hardwareConcurrency ?: 8)
                 append("01 Identity: $identityLabel\n")
                 append("02 Display: ${s.screenPreset.label} · 24-bit · ${s.colorSchemeOverride.label}\n")
-                append("03 WebGL/GPU: ${if (s.spoofWebGlEnabled && resolved?.webglVendor != null) "${resolved.webglVendor} · ${resolved.webglRenderer}" else "Native Hardware"}\n")
+                append("03 WebGL/GPU: ${if (s.spoofWebGlEnabled && resolved?.webglVendor != null && activeGpu.isNotBlank()) "${resolved.webglVendor} · $activeGpu" else "Native Hardware"}\n")
                 append("04 Canvas: $noiseModeLabel\n")
                 append("05 Audio DSP: $noiseModeLabel\n")
-                append("06 Specs/Quota: ${if (s.spoofDeviceSpecsEnabled) "${resolved?.hardwareConcurrency ?: 8} cores · 10 GiB quota (C++)" else "Device native"}\n")
-                append("07 Net/Media: NetInfo=${if (activeDesktop || s.blockSensorsAndBattery) "Off" else "On"} · WebRTC=${s.webRtcPolicy.name}\n")
+                append("06 Specs/Quota: ${if (s.spoofDeviceSpecsEnabled) "$activeCores cores · 10 GiB quota (C++)" else "Device native"}\n")
+                append("07 Net/Media: Proxy=${s.activeProxy.displaySummary()} · WebRTC=${if (s.activeProxy.isEnabled) "PROXY_LOCKED" else s.webRtcPolicy.name}\n")
                 append("08 Locale/TZ: $effectiveLocale · $effectiveTz\n")
                 append("09 Headers/CH: Firefox UA · No Sec-CH-UA · Referer=origin\n")
                 append("10 Text Metrics: ${if (s.deterministicNoiseEnabled) "Deterministic Seeded" else if (s.fingerprintingMode != FingerprintingMode.STANDARD && s.fingerprintingMode != FingerprintingMode.OFF) "C++ Font Visibility" else "Zero-Tamper Native"}\n")

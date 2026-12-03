@@ -8,6 +8,10 @@ import android.os.Looper
 import com.dextop.browser.BuildConfig
 import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.crash.WebDebugLogger
+import com.dextop.browser.profiles.BrowserProfile
+import com.dextop.browser.profiles.GeolocationSpoof
+import com.dextop.browser.profiles.LocalProxyBridge
+import com.dextop.browser.profiles.ProxyConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,8 +121,12 @@ data class AdblockStatus(
     val timezoneOverride: String = "",
     val localeOverride: String = "",
     val spoofWebGlEnabled: Boolean = true,
+    val webglRendererOverride: String = "",
     val spoofDeviceSpecsEnabled: Boolean = true,
+    val hardwareConcurrencyOverride: Int = 0,
     val blockSensorsAndBattery: Boolean = true,
+    val geolocation: GeolocationSpoof = GeolocationSpoof(),
+    val activeProxy: ProxyConfig = ProxyConfig(),
     val secureDnsMode: SecureDnsMode = SecureDnsMode.AUTOMATIC,
     val secureDnsProvider: SecureDnsProvider = SecureDnsProvider.CLOUDFLARE,
     val customDohUri: String = "",
@@ -199,8 +207,15 @@ data class AdblockStatus(
         localeOverride = localeOverride,
         preventLanguageFingerprinting = preventLanguageFingerprinting,
         spoofWebGlEnabled = spoofWebGlEnabled,
+        webglRendererOverride = webglRendererOverride,
         spoofDeviceSpecsEnabled = spoofDeviceSpecsEnabled,
-        blockSensorsAndBattery = blockSensorsAndBattery
+        hardwareConcurrencyOverride = hardwareConcurrencyOverride,
+        blockSensorsAndBattery = blockSensorsAndBattery,
+        geolocationEnabled = geolocation.isValid(),
+        geolocationLat = geolocation.latitude,
+        geolocationLon = geolocation.longitude,
+        geolocationAccuracyMeters = geolocation.accuracyMeters,
+        proxyActive = activeProxy.isEnabled
     )
 }
 
@@ -429,11 +444,13 @@ class AdblockManager(context: Context) {
     private val topDomainCounts = ConcurrentHashMap<String, Int>(_status.value.topBlockedDomains)
     private val hostFaviconHints = ConcurrentHashMap<String, String>()
     private val pendingMcpEvals = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val pendingCookieOps = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val faviconListeners = mutableListOf<java.lang.ref.WeakReference<(String, String) -> Unit>>()
     private val openTabListeners = mutableListOf<java.lang.ref.WeakReference<(String, Boolean) -> Unit>>()
     @Volatile
     private var activePort: WebExtension.Port? = null
     private var attachedRuntime: GeckoRuntime? = null
+    private var proxyBridge: LocalProxyBridge? = null
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ohttpRelayBridge = ObliviousHttpRelayBridge(
         firefoxVersion = BuildConfig.FIREFOX_VERSION,
@@ -443,6 +460,118 @@ class AdblockManager(context: Context) {
     private var lastSyncedNativePrefSpecs: List<GeckoPrefSpec>? = null
 
     var geminiMcpHandler: (suspend (JSONObject) -> JSONObject)? = null
+    var onProfileFingerprintMutated: ((AdblockStatus) -> Unit)? = null
+
+    fun attachProxyBridge(bridge: LocalProxyBridge) {
+        proxyBridge = bridge
+    }
+
+    /**
+     * Applies a complete [BrowserProfile] (fingerprint, GPU, CPU, screen, locale, TZ, geolocation,
+     * WebRTC, and upstream Proxy) into AdblockManager, LocalProxyBridge, GeckoRuntime, and WebExtension.
+     */
+    fun applyProfile(profile: BrowserProfile, runtime: GeckoRuntime? = attachedRuntime) {
+        val nextProxy = profile.proxy
+        if (nextProxy.isEnabled) {
+            proxyBridge?.configure(nextProxy)
+        } else {
+            proxyBridge?.configure(ProxyConfig())
+        }
+        prefs.edit()
+            .putString(KEY_IDENTITY_PRESET, profile.identityPreset.name)
+            .putString(KEY_FINGERPRINTING_MODE, profile.fingerprintingMode.name)
+            .putBoolean(KEY_STEALTH_MODE, profile.stealthModeEnabled)
+            .putBoolean(KEY_DETERMINISTIC_NOISE, profile.deterministicNoiseEnabled)
+            .putString(KEY_PROFILE_SEED, profile.profileSeed)
+            .putString(KEY_SCREEN_PRESET, profile.screenPreset.name)
+            .putString(KEY_COLOR_SCHEME_OVERRIDE, profile.colorSchemeOverride.name)
+            .putString(KEY_WEBRTC_POLICY, profile.webRtcPolicy.name)
+            .putString(KEY_TIMEZONE_OVERRIDE, profile.timezoneOverride)
+            .putString(KEY_LOCALE_OVERRIDE, profile.localeOverride)
+            .putBoolean(KEY_PREVENT_LANG_FP, profile.preventLanguageFingerprinting)
+            .putBoolean(KEY_SPOOF_WEBGL, profile.spoofWebGlEnabled)
+            .putBoolean(KEY_SPOOF_DEVICE_SPECS, profile.spoofDeviceSpecsEnabled)
+            .putBoolean(KEY_BLOCK_SENSORS_BATTERY, profile.blockSensorsAndBattery)
+            .apply()
+
+        _status.value = _status.value.copy(
+            identityPreset = profile.identityPreset,
+            fingerprintingMode = profile.fingerprintingMode,
+            stealthModeEnabled = profile.stealthModeEnabled,
+            deterministicNoiseEnabled = profile.deterministicNoiseEnabled,
+            profileSeed = profile.profileSeed,
+            screenPreset = profile.screenPreset,
+            colorSchemeOverride = profile.colorSchemeOverride,
+            webRtcPolicy = profile.webRtcPolicy,
+            timezoneOverride = profile.timezoneOverride,
+            localeOverride = profile.localeOverride,
+            preventLanguageFingerprinting = profile.preventLanguageFingerprinting,
+            spoofWebGlEnabled = profile.spoofWebGlEnabled,
+            webglRendererOverride = profile.webglRendererOverride,
+            spoofDeviceSpecsEnabled = profile.spoofDeviceSpecsEnabled,
+            hardwareConcurrencyOverride = profile.hardwareConcurrencyOverride,
+            blockSensorsAndBattery = profile.blockSensorsAndBattery,
+            geolocation = profile.geolocation,
+            activeProxy = nextProxy
+        )
+        persistStartupEnv(profile.timezoneOverride, profile.localeOverride, profile.screenPreset.name)
+        lastSyncedNativePrefSpecs = null
+        if (runtime != null) {
+            applyRuntimePrivacySettings(runtime)
+        } else {
+            syncNativeFingerprintPrefs(lastDesktopModeForSync)
+        }
+        pushConfigToExtension()
+    }
+
+    fun exportProfileCookiesJson(timeoutMs: Long = 8_000L): JSONObject {
+        val port = activePort ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "WebExtension bridge not connected yet")
+        val requestId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<JSONObject>()
+        pendingCookieOps[requestId] = deferred
+        return try {
+            port.postMessage(
+                JSONObject()
+                    .put("type", "exportCookies")
+                    .put("requestId", requestId)
+            )
+            runBlocking {
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+                    ?: JSONObject().put("ok", false).put("error", "Cookie export timed out")
+            }
+        } catch (err: Throwable) {
+            JSONObject().put("ok", false).put("error", err.message ?: "Cookie export failed")
+        } finally {
+            pendingCookieOps.remove(requestId)
+        }
+    }
+
+    fun importProfileCookiesJson(cookiesJson: String, timeoutMs: Long = 10_000L): JSONObject {
+        val port = activePort ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "WebExtension bridge not connected yet")
+        val requestId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<JSONObject>()
+        pendingCookieOps[requestId] = deferred
+        return try {
+            port.postMessage(
+                JSONObject()
+                    .put("type", "importCookies")
+                    .put("requestId", requestId)
+                    .put("cookiesJson", cookiesJson)
+            )
+            runBlocking {
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+                    ?: JSONObject().put("ok", false).put("error", "Cookie import timed out")
+            }
+        } catch (err: Throwable) {
+            JSONObject().put("ok", false).put("error", err.message ?: "Cookie import failed")
+        } finally {
+            pendingCookieOps.remove(requestId)
+        }
+    }
     @Volatile
     private var lastStatsFlushAt = 0L
 
@@ -651,7 +780,8 @@ class AdblockManager(context: Context) {
         syncNativeFingerprintPrefs(lastDesktopModeForSync)
 
         val uri = snap.effectiveTrrFallbackUri
-        if (snap.secureDnsMode == SecureDnsMode.OFF || uri.isBlank()) {
+        // When a profile proxy is active, disable TRR/DoH so DNS resolves strictly via the proxy (zero DNS leak).
+        if (snap.activeProxy.isEnabled || snap.secureDnsMode == SecureDnsMode.OFF || uri.isBlank()) {
             settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
         } else {
             settings.setDefaultRecursiveResolverUri(uri)
@@ -666,7 +796,15 @@ class AdblockManager(context: Context) {
         lastDesktopModeForSync = desktopMode
         val snap = _status.value
         val config = snap.toShieldConfig(desktopMode)
+        val proxyActive = snap.activeProxy.isEnabled
+        val localProxyPort = if (proxyActive) {
+            runCatching { proxyBridge?.configure(snap.activeProxy) ?: 0 }.getOrDefault(0)
+        } else {
+            proxyBridge?.configure(ProxyConfig())
+            0
+        }
         val effectiveRelayUri = if (
+            !proxyActive &&
             snap.isOhttpDnsActive &&
             snap.activeOhttpRelayUri.startsWith("https://", ignoreCase = true)
         ) {
@@ -679,8 +817,14 @@ class AdblockManager(context: Context) {
             ohttpRelayBridge.stop()
             snap.activeOhttpRelayUri
         }
-        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config) +
+        val ohttpSpecs = if (proxyActive) {
+            listOf(GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(false)))
+        } else {
             buildObliviousDnsGeckoPrefs(snap, relayUriOverride = effectiveRelayUri)
+        }
+        val specs = FingerprintProfileEngine.buildNativeGeckoPrefs(config) +
+            ohttpSpecs +
+            LocalProxyBridge.buildProxyGeckoPrefs(snap.activeProxy, localProxyPort)
         val prefsUnchanged = specs == lastSyncedNativePrefSpecs
         if (desktopChanged) {
             pushConfigToExtension()
@@ -735,13 +879,20 @@ class AdblockManager(context: Context) {
         }
     }
 
-    private fun persistStartupEnv(timezone: String, locale: String) {
+    private fun persistStartupEnv(
+        timezone: String,
+        locale: String,
+        screenPresetName: String = _status.value.screenPreset.name
+    ) {
         runCatching {
             val file = File(appContext.filesDir, STARTUP_PROPS_FILE)
-            val props = Properties().apply {
-                setProperty("timezoneOverride", timezone)
-                setProperty("localeOverride", locale)
+            val props = Properties()
+            if (file.exists()) {
+                runCatching { file.inputStream().use { props.load(it) } }
             }
+            props.setProperty("timezoneOverride", timezone)
+            props.setProperty("localeOverride", locale)
+            props.setProperty("screenPreset", screenPresetName)
             file.outputStream().use { props.store(it, "Dextop startup fingerprint env") }
         }
     }
@@ -838,6 +989,11 @@ class AdblockManager(context: Context) {
                     }
                     targetListener?.invoke(url, active)
                 }
+            }
+            "cookieOpResult" -> {
+                val requestId = json.optString("requestId")
+                val deferred = pendingCookieOps.remove(requestId) ?: return
+                deferred.complete(json)
             }
             "mcpExecResult" -> {
                 val requestId = json.optString("requestId")
@@ -1101,6 +1257,7 @@ class AdblockManager(context: Context) {
     fun setFingerprintingMode(mode: FingerprintingMode) {
         prefs.edit().putString(KEY_FINGERPRINTING_MODE, mode.name).apply()
         _status.value = _status.value.copy(fingerprintingMode = mode)
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
@@ -1108,6 +1265,7 @@ class AdblockManager(context: Context) {
     fun setStealthModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STEALTH_MODE, enabled).apply()
         _status.value = _status.value.copy(stealthModeEnabled = enabled)
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
@@ -1115,13 +1273,15 @@ class AdblockManager(context: Context) {
     fun setPreventLanguageFingerprinting(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PREVENT_LANG_FP, enabled).apply()
         _status.value = _status.value.copy(preventLanguageFingerprinting = enabled)
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
 
     fun setIdentityPreset(preset: IdentityProfilePreset) {
         prefs.edit().putString(KEY_IDENTITY_PRESET, preset.name).apply()
-        _status.value = _status.value.copy(identityPreset = preset)
+        _status.value = _status.value.copy(identityPreset = preset, webglRendererOverride = "")
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
@@ -1129,6 +1289,7 @@ class AdblockManager(context: Context) {
     fun setDeterministicNoiseEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DETERMINISTIC_NOISE, enabled).apply()
         _status.value = _status.value.copy(deterministicNoiseEnabled = enabled)
+        onProfileFingerprintMutated?.invoke(_status.value)
         pushConfigToExtension()
     }
 
@@ -1136,6 +1297,7 @@ class AdblockManager(context: Context) {
         val nextSeed = FingerprintProfileEngine.generateProfileSeed()
         prefs.edit().putString(KEY_PROFILE_SEED, nextSeed).apply()
         _status.value = _status.value.copy(profileSeed = nextSeed)
+        onProfileFingerprintMutated?.invoke(_status.value)
         pushConfigToExtension()
         return nextSeed
     }
@@ -1143,6 +1305,8 @@ class AdblockManager(context: Context) {
     fun setScreenPreset(preset: ScreenProfilePreset) {
         prefs.edit().putString(KEY_SCREEN_PRESET, preset.name).apply()
         _status.value = _status.value.copy(screenPreset = preset)
+        persistStartupEnv(_status.value.timezoneOverride, _status.value.localeOverride, preset.name)
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
@@ -1150,6 +1314,7 @@ class AdblockManager(context: Context) {
     fun setColorSchemeOverride(override: ColorSchemeOverride) {
         prefs.edit().putString(KEY_COLOR_SCHEME_OVERRIDE, override.name).apply()
         _status.value = _status.value.copy(colorSchemeOverride = override)
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
     }
@@ -1157,6 +1322,7 @@ class AdblockManager(context: Context) {
     fun setWebRtcPolicy(policy: WebRtcPolicy) {
         prefs.edit().putString(KEY_WEBRTC_POLICY, policy.name).apply()
         _status.value = _status.value.copy(webRtcPolicy = policy)
+        onProfileFingerprintMutated?.invoke(_status.value)
         syncNativeFingerprintPrefs()
     }
 
@@ -1168,6 +1334,7 @@ class AdblockManager(context: Context) {
         prefs.edit().putString(KEY_TIMEZONE_OVERRIDE, normalized).apply()
         _status.value = _status.value.copy(timezoneOverride = normalized)
         persistStartupEnv(normalized, _status.value.localeOverride)
+        onProfileFingerprintMutated?.invoke(_status.value)
         pushConfigToExtension()
         return true
     }
@@ -1180,6 +1347,7 @@ class AdblockManager(context: Context) {
         prefs.edit().putString(KEY_LOCALE_OVERRIDE, normalized).apply()
         _status.value = _status.value.copy(localeOverride = normalized)
         persistStartupEnv(_status.value.timezoneOverride, normalized)
+        onProfileFingerprintMutated?.invoke(_status.value)
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
         return true
@@ -1188,6 +1356,7 @@ class AdblockManager(context: Context) {
     fun setSpoofWebGlEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SPOOF_WEBGL, enabled).apply()
         _status.value = _status.value.copy(spoofWebGlEnabled = enabled)
+        onProfileFingerprintMutated?.invoke(_status.value)
         syncNativeFingerprintPrefs()
         pushConfigToExtension()
     }
@@ -1195,6 +1364,7 @@ class AdblockManager(context: Context) {
     fun setSpoofDeviceSpecsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SPOOF_DEVICE_SPECS, enabled).apply()
         _status.value = _status.value.copy(spoofDeviceSpecsEnabled = enabled)
+        onProfileFingerprintMutated?.invoke(_status.value)
         syncNativeFingerprintPrefs()
         pushConfigToExtension()
     }
@@ -1202,6 +1372,7 @@ class AdblockManager(context: Context) {
     fun setBlockSensorsAndBattery(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BLOCK_SENSORS_BATTERY, enabled).apply()
         _status.value = _status.value.copy(blockSensorsAndBattery = enabled)
+        onProfileFingerprintMutated?.invoke(_status.value)
         syncNativeFingerprintPrefs()
     }
 

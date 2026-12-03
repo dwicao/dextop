@@ -8,9 +8,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URI
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import com.dextop.browser.profiles.ProxyConfig
 import kotlin.math.roundToInt
 
 /**
@@ -36,6 +39,13 @@ object FaviconLoader {
     private val bitmapCache = object : LruCache<String, Bitmap>(MAX_CACHED_ICONS) {}
     private val failedUrlTimestamps = ConcurrentHashMap<String, Long>()
     private val inFlightFetches = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+
+    /**
+     * Provides the active profile's proxy config and local loopback bridge port so favicon fetches
+     * never leak the real IP address when a profile proxy is active.
+     */
+    @Volatile
+    var localProxyProvider: (() -> Pair<ProxyConfig, Int>)? = null
 
     fun normalizeOriginKey(rawUrl: String?): String? {
         if (rawUrl.isNullOrBlank()) return null
@@ -104,7 +114,9 @@ object FaviconLoader {
             return@withContext directIco
         }
 
-        if (!isPrivate && allowThirdPartyFallback && !host.isNullOrBlank()) {
+        val proxyPair = localProxyProvider?.invoke()
+        val isProxied = proxyPair?.first?.isEnabled == true
+        if (!isPrivate && !isProxied && allowThirdPartyFallback && !host.isNullOrBlank()) {
             val fallbackCandidates = listOf(
                 "https://icons.duckduckgo.com/ip3/$host.ico",
                 "https://www.google.com/s2/favicons?domain=$host&sz=64"
@@ -173,7 +185,19 @@ object FaviconLoader {
 
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+            val proxyPair = localProxyProvider?.invoke()
+            val activeProxy = proxyPair?.first
+            val localPort = proxyPair?.second ?: 0
+            val urlObj = URL(rawUrl)
+            val rawConn = if (activeProxy?.isEnabled == true) {
+                if (localPort !in 1..65535) return null // Fail-closed: never leak real IP
+                val jProxyType = if (activeProxy.type.isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP
+                val jProxy = Proxy(jProxyType, InetSocketAddress("127.0.0.1", localPort))
+                urlObj.openConnection(jProxy)
+            } else {
+                urlObj.openConnection()
+            }
+            conn = (rawConn as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS

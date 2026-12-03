@@ -37,6 +37,8 @@ enum class ScreenProfilePreset(
     FHD_1080P("1920 × 1080 (1x)", 1920, 1080, 1.0f),
     QHD_1440P("2560 × 1440 (1x)", 2560, 1440, 1.0f),
     UHD_4K("3840 × 2160 (2x)", 3840, 2160, 2.0f),
+    LAPTOP_1536("1536 × 864 (1x)", 1536, 864, 1.0f),
+    LAPTOP_1440("1440 × 900 (1x)", 1440, 900, 1.0f),
     LAPTOP_1366("1366 × 768 (1x)", 1366, 768, 1.0f);
 
     companion object {
@@ -110,8 +112,15 @@ data class FingerprintShieldConfig(
     val localeOverride: String = "",
     val preventLanguageFingerprinting: Boolean = true,
     val spoofWebGlEnabled: Boolean = true,
+    val webglRendererOverride: String = "",
     val spoofDeviceSpecsEnabled: Boolean = true,
-    val blockSensorsAndBattery: Boolean = true
+    val hardwareConcurrencyOverride: Int = 0,
+    val blockSensorsAndBattery: Boolean = true,
+    val geolocationEnabled: Boolean = false,
+    val geolocationLat: Double = 0.0,
+    val geolocationLon: Double = 0.0,
+    val geolocationAccuracyMeters: Double = 100.0,
+    val proxyActive: Boolean = false
 )
 
 /**
@@ -376,14 +385,15 @@ object FingerprintProfileEngine {
             prefs += GeckoPrefSpec("layout.css.devPixelsPerPx", null)
         }
 
-        // 03. WebGL & WebGPU (Native C++ vendor/renderer strings matching OS preset)
+        // 03. WebGL & WebGPU (Native C++ vendor/renderer strings matching OS preset or profile GPU override)
+        val effectiveWebGlRenderer = config.webglRendererOverride.trim().ifBlank { identity?.webglRenderer.orEmpty() }
         val applyWebGlOverride = config.spoofWebGlEnabled &&
             identity?.webglVendor != null &&
-            identity.webglRenderer != null &&
+            effectiveWebGlRenderer.isNotEmpty() &&
             config.fingerprintingMode != FingerprintingMode.STRICT
         if (applyWebGlOverride) {
             prefs += GeckoPrefSpec("webgl.override-unmasked-vendor", GeckoPrefValue.Str(identity!!.webglVendor!!))
-            prefs += GeckoPrefSpec("webgl.override-unmasked-renderer", GeckoPrefValue.Str(identity.webglRenderer!!))
+            prefs += GeckoPrefSpec("webgl.override-unmasked-renderer", GeckoPrefValue.Str(effectiveWebGlRenderer))
         } else {
             prefs += GeckoPrefSpec("webgl.override-unmasked-vendor", null)
             prefs += GeckoPrefSpec("webgl.override-unmasked-renderer", null)
@@ -417,8 +427,10 @@ object FingerprintProfileEngine {
                 config.fingerprintingMode == FingerprintingMode.NATIVE_HARDENED ||
                 config.fingerprintingMode == FingerprintingMode.STRICT)
         if (applyDeviceSpecSpoof) {
-            val cores = if (config.fingerprintingMode == FingerprintingMode.STRICT) 2
-            else (identity?.hardwareConcurrency ?: 8)
+            val defaultCores = config.hardwareConcurrencyOverride.takeIf { it in 2..32 }
+                ?: identity?.hardwareConcurrency
+                ?: 8
+            val cores = if (config.fingerprintingMode == FingerprintingMode.STRICT) 2 else defaultCores
             prefs += GeckoPrefSpec("dom.maxHardwareConcurrency", GeckoPrefValue.IntVal(cores))
             prefs += GeckoPrefSpec(
                 "dom.quotaManager.temporaryStorage.fixedLimit",
@@ -484,7 +496,7 @@ object FingerprintProfileEngine {
             prefs += GeckoPrefSpec("dom.gamepad.enabled", null)
         }
 
-        if (isOff) {
+        if (isOff && !config.proxyActive) {
             prefs += GeckoPrefSpec("media.peerconnection.enabled", null)
             prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", null)
             prefs += GeckoPrefSpec("media.peerconnection.ice.no_host", null)
@@ -492,7 +504,15 @@ object FingerprintProfileEngine {
             prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only", null)
             prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", null)
         } else {
-            when (config.webRtcPolicy) {
+            // Whenever a profile proxy is active, enforce at least proxy-only WebRTC ICE so UDP STUN cannot leak real IP.
+            val effectiveWebRtcPolicy = if (config.proxyActive &&
+                config.webRtcPolicy != WebRtcPolicy.DISABLED
+            ) {
+                WebRtcPolicy.DISABLE_NON_PROXIED_UDP
+            } else {
+                config.webRtcPolicy
+            }
+            when (effectiveWebRtcPolicy) {
                 WebRtcPolicy.DISABLED -> {
                     prefs += GeckoPrefSpec("media.peerconnection.enabled", GeckoPrefValue.Bool(false))
                     prefs += GeckoPrefSpec("media.peerconnection.ice.default_address_only", GeckoPrefValue.Bool(true))
@@ -523,6 +543,29 @@ object FingerprintProfileEngine {
                     prefs += GeckoPrefSpec("media.peerconnection.ice.proxy_only_if_behind_proxy", GeckoPrefValue.Bool(false))
                 }
             }
+        }
+
+        // 07b. Native C++ Geolocation Provider Override (matches proxy city coordinates with zero JS hooks)
+        if (config.geolocationEnabled &&
+            !config.geolocationLat.isNaN() &&
+            !config.geolocationLon.isNaN() &&
+            config.geolocationLat in -90.0..90.0 &&
+            config.geolocationLon in -180.0..180.0
+        ) {
+            val acc = config.geolocationAccuracyMeters.coerceIn(10.0, 50_000.0)
+            val dataUri = String.format(
+                Locale.US,
+                """data:application/json,{"location":{"lat":%.6f,"lng":%.6f},"accuracy":%.1f}""",
+                config.geolocationLat,
+                config.geolocationLon,
+                acc
+            )
+            prefs += GeckoPrefSpec("geo.enabled", GeckoPrefValue.Bool(true))
+            prefs += GeckoPrefSpec("geo.provider.testing", GeckoPrefValue.Bool(true))
+            prefs += GeckoPrefSpec("geo.provider.network.url", GeckoPrefValue.Str(dataUri))
+        } else {
+            prefs += GeckoPrefSpec("geo.provider.testing", null)
+            prefs += GeckoPrefSpec("geo.provider.network.url", null)
         }
 
         // 08. Locale & Language Consistency (Accept-Language & Intl)

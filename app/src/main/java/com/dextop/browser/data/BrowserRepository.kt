@@ -14,7 +14,10 @@ import java.util.concurrent.Executors
 /**
  * Lightweight local persistence for bookmarks, browsing history, downloads, and DeX preferences.
  */
-class BrowserRepository(context: Context) {
+class BrowserRepository(
+    context: Context,
+    initialProfileId: String = com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID
+) {
 
     companion object {
         private const val PREFS_NAME = "dextop_browser_data"
@@ -31,12 +34,30 @@ class BrowserRepository(context: Context) {
         private const val MAX_DOWNLOAD_ITEMS = 100
         private const val MAX_SAVED_TABS = 40
         private const val MAX_SESSION_STATE_CHARS = 131_072
+
+        internal fun scopedKey(profileId: String, baseKey: String): String =
+            if (profileId.isBlank() || profileId == com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID) {
+                baseKey
+            } else {
+                "p_${profileId}_$baseKey"
+            }
     }
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val downloadsLock = Any()
     private val persistExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    var activeProfileId: String = initialProfileId.ifBlank {
+        com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID
+    }
+        private set
+
+    private fun bookmarksKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_BOOKMARKS)
+    private fun historyKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_HISTORY)
+    private fun savedTabsKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_SAVED_TABS)
+    private fun sitePermissionsKey(profileId: String = activeProfileId) = scopedKey(profileId, KEY_SITE_PERMISSIONS)
 
     private val _bookmarks = MutableStateFlow(loadBookmarks())
     val bookmarks: StateFlow<List<BookmarkItem>> = _bookmarks.asStateFlow()
@@ -78,9 +99,40 @@ class BrowserRepository(context: Context) {
         }
 
     init {
-        if (!prefs.contains(KEY_BOOKMARKS)) {
+        if (!prefs.contains(bookmarksKey())) {
             seedDefaultBookmarks()
         }
+    }
+
+    /**
+     * Switches repository isolation namespace to [profileId] (bookmarks, history, saved tabs, site permissions).
+     * Default profile preserves legacy SharedPreferences keys for zero-loss migration.
+     */
+    fun switchProfile(profileId: String) {
+        val nextId = profileId.ifBlank { com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID }
+        if (nextId == activeProfileId) return
+        activeProfileId = nextId
+        lastSavedTabsPayload = null
+        if (!prefs.contains(bookmarksKey(nextId))) {
+            seedDefaultBookmarks()
+        } else {
+            _bookmarks.value = loadBookmarks(nextId)
+        }
+        _history.value = loadHistory(nextId)
+        synchronized(sitePermissionsLock) {
+            sitePermissionsCache.clear()
+            sitePermissionsCache.putAll(loadSitePermissions(nextId))
+        }
+    }
+
+    fun clearProfileData(profileId: String) {
+        if (profileId.isBlank() || profileId == com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID) return
+        prefs.edit()
+            .remove(bookmarksKey(profileId))
+            .remove(historyKey(profileId))
+            .remove(savedTabsKey(profileId))
+            .remove(sitePermissionsKey(profileId))
+            .apply()
     }
 
     private fun seedDefaultBookmarks() {
@@ -126,6 +178,7 @@ class BrowserRepository(context: Context) {
     }
 
     private fun saveBookmarks(items: List<BookmarkItem>) {
+        val targetKey = bookmarksKey()
         _bookmarks.value = items
         persistExecutor.execute {
             val arr = JSONArray()
@@ -137,12 +190,12 @@ class BrowserRepository(context: Context) {
                     put("createdAt", item.createdAt)
                 })
             }
-            prefs.edit().putString(KEY_BOOKMARKS, arr.toString()).apply()
+            prefs.edit().putString(targetKey, arr.toString()).apply()
         }
     }
 
-    private fun loadBookmarks(): List<BookmarkItem> {
-        val raw = prefs.getString(KEY_BOOKMARKS, null) ?: return emptyList()
+    private fun loadBookmarks(profileId: String = activeProfileId): List<BookmarkItem> {
+        val raw = prefs.getString(bookmarksKey(profileId), null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -176,6 +229,7 @@ class BrowserRepository(context: Context) {
     }
 
     private fun saveHistory(items: List<HistoryEntry>) {
+        val targetKey = historyKey()
         _history.value = items
         persistExecutor.execute {
             val arr = JSONArray()
@@ -186,12 +240,12 @@ class BrowserRepository(context: Context) {
                     put("visitedAt", item.visitedAt)
                 })
             }
-            prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+            prefs.edit().putString(targetKey, arr.toString()).apply()
         }
     }
 
-    private fun loadHistory(): List<HistoryEntry> {
-        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+    private fun loadHistory(profileId: String = activeProfileId): List<HistoryEntry> {
+        val raw = prefs.getString(historyKey(profileId), null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -239,36 +293,49 @@ class BrowserRepository(context: Context) {
     @Volatile
     private var lastSavedTabsPayload: String? = null
 
+    private fun serializeOpenTabsSnapshot(snapshot: SavedSessionSnapshot): String {
+        val trimmed = snapshot.tabs.take(MAX_SAVED_TABS)
+        val arr = JSONArray()
+        trimmed.forEach { tab ->
+            arr.put(JSONObject().apply {
+                put("url", tab.url)
+                put("title", tab.title)
+                put("isDesktopMode", tab.isDesktopMode)
+                put("isPinned", tab.isPinned)
+                val safeState = tab.sessionStateJson?.takeIf { it.length <= MAX_SESSION_STATE_CHARS }
+                if (!safeState.isNullOrBlank()) {
+                    put("sessionStateJson", safeState)
+                }
+            })
+        }
+        val root = JSONObject().apply {
+            put("activeIndex", snapshot.activeIndex.coerceIn(0, (trimmed.size - 1).coerceAtLeast(0)))
+            put("tabs", arr)
+        }
+        return root.toString()
+    }
+
     fun saveOpenTabsSession(snapshot: SavedSessionSnapshot) {
+        val targetKey = savedTabsKey()
         persistExecutor.execute {
-            val trimmed = snapshot.tabs.take(MAX_SAVED_TABS)
-            val arr = JSONArray()
-            trimmed.forEach { tab ->
-                arr.put(JSONObject().apply {
-                    put("url", tab.url)
-                    put("title", tab.title)
-                    put("isDesktopMode", tab.isDesktopMode)
-                    put("isPinned", tab.isPinned)
-                    val safeState = tab.sessionStateJson?.takeIf { it.length <= MAX_SESSION_STATE_CHARS }
-                    if (!safeState.isNullOrBlank()) {
-                        put("sessionStateJson", safeState)
-                    }
-                })
-            }
-            val root = JSONObject().apply {
-                put("activeIndex", snapshot.activeIndex.coerceIn(0, (trimmed.size - 1).coerceAtLeast(0)))
-                put("tabs", arr)
-            }
-            val json = root.toString()
-            if (json != lastSavedTabsPayload) {
-                lastSavedTabsPayload = json
-                prefs.edit().putString(KEY_SAVED_TABS, json).apply()
+            val json = serializeOpenTabsSnapshot(snapshot)
+            val cacheKey = "$targetKey|$json"
+            if (cacheKey != lastSavedTabsPayload) {
+                lastSavedTabsPayload = cacheKey
+                prefs.edit().putString(targetKey, json).apply()
             }
         }
     }
 
-    fun loadOpenTabsSession(): SavedSessionSnapshot? {
-        val raw = prefs.getString(KEY_SAVED_TABS, null) ?: return null
+    fun saveOpenTabsSessionSync(snapshot: SavedSessionSnapshot) {
+        val targetKey = savedTabsKey()
+        val json = serializeOpenTabsSnapshot(snapshot)
+        lastSavedTabsPayload = "$targetKey|$json"
+        prefs.edit().putString(targetKey, json).commit()
+    }
+
+    fun loadOpenTabsSession(profileId: String = activeProfileId): SavedSessionSnapshot? {
+        val raw = prefs.getString(savedTabsKey(profileId), null) ?: return null
         return runCatching {
             val root = JSONObject(raw)
             val arr = root.optJSONArray("tabs") ?: return null
@@ -382,9 +449,10 @@ class BrowserRepository(context: Context) {
     }
 
     fun clearAllSitePermissions() {
+        val targetKey = sitePermissionsKey()
         synchronized(sitePermissionsLock) {
             sitePermissionsCache.clear()
-            prefs.edit().remove(KEY_SITE_PERMISSIONS).apply()
+            prefs.edit().remove(targetKey).apply()
         }
     }
 
@@ -428,8 +496,8 @@ class BrowserRepository(context: Context) {
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
-    private fun loadSitePermissions(): MutableMap<String, Boolean> {
-        val raw = prefs.getString(KEY_SITE_PERMISSIONS, null) ?: return mutableMapOf()
+    private fun loadSitePermissions(profileId: String = activeProfileId): MutableMap<String, Boolean> {
+        val raw = prefs.getString(sitePermissionsKey(profileId), null) ?: return mutableMapOf()
         return runCatching {
             val obj = JSONObject(raw)
             mutableMapOf<String, Boolean>().apply {
@@ -439,10 +507,11 @@ class BrowserRepository(context: Context) {
     }
 
     private fun persistSitePermissionsLocked() {
+        val targetKey = sitePermissionsKey()
         val snapshot = JSONObject()
         sitePermissionsCache.forEach { (k, v) -> snapshot.put(k, v) }
         persistExecutor.execute {
-            prefs.edit().putString(KEY_SITE_PERMISSIONS, snapshot.toString()).apply()
+            prefs.edit().putString(targetKey, snapshot.toString()).apply()
         }
     }
 
