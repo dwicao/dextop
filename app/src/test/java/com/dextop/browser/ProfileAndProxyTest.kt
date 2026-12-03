@@ -467,12 +467,12 @@ class ProfileAndProxyTest {
 
         val savedItem = SavedProxyItem(
             id = "px-1",
-            label = "US Residential",
+            label = "Primary Residential",
             proxy = parsed[0].copy(lastCheckedCountryCode = "US")
         )
         val restoredProxyItem = SavedProxyItem.fromJson(savedItem.toJson())
         assertNotNull(restoredProxyItem)
-        assertEquals("US Residential [US]", restoredProxyItem!!.displayTitle())
+        assertEquals("Primary Residential [US]", restoredProxyItem!!.displayTitle())
         assertEquals(parsed[0].host, restoredProxyItem.proxy.host)
 
         val profile = BrowserProfileGenerator.generateStealthProfile(
