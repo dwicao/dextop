@@ -356,17 +356,6 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="@color/dextop_divider" />
-
-        <ProgressBar
-            android:id="@+id/progressBar"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="2.5dp"
-            android:indeterminate="false"
-            android:max="100"
-            android:progressDrawable="@android:drawable/progress_horizontal"
-            android:progressTint="@color/dextop_accent"
-            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Web Content Viewport + Floating Find Bar -->
@@ -379,6 +368,20 @@
             android:id="@+id/geckoView"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
+
+        <!-- Floating page-load progress: overlays web content so show/hide never re-lays out the viewport -->
+        <ProgressBar
+            android:id="@+id/progressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2.5dp"
+            android:layout_gravity="top"
+            android:elevation="4dp"
+            android:indeterminate="false"
+            android:max="100"
+            android:progressDrawable="@android:drawable/progress_horizontal"
+            android:progressTint="@color/dextop_accent"
+            android:visibility="gone" />
 
         <!-- Blank / New Tab Lifetime Brave-Style Shield Impact Dashboard -->
         <ScrollView
