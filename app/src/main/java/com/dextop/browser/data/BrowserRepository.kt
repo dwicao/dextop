@@ -28,6 +28,7 @@ class BrowserRepository(
         private const val KEY_HOME_URL = "home_url"
         private const val KEY_DESKTOP_MODE_PREF = "desktop_mode_pref"
         private const val KEY_DESKTOP_DEFAULT_MIGRATED_V45 = "desktop_default_migrated_v45"
+        private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
         private const val KEY_SHOW_BOOKMARKS_BAR = "show_bookmarks_bar"
         private const val KEY_SAVED_TABS = "saved_open_tabs_json"
         private const val KEY_SITE_PERMISSIONS = "site_permissions_json"
@@ -53,6 +54,14 @@ class BrowserRepository(
                 else -> DesktopModePreference.ALWAYS_DESKTOP
             }
         }
+
+        /**
+         * True when the app version changed since the last cold start, meaning restored tabs
+         * may have first-loaded before the AdShield extension re-attached after the APK update.
+         * Fresh installs (null) never need the one-time desktop heal reload.
+         */
+        fun resolveUpdateHealNeeded(lastSeenVersionCode: Int?, currentVersionCode: Int): Boolean =
+            lastSeenVersionCode != null && lastSeenVersionCode != currentVersionCode
 
         internal fun scopedKey(profileId: String, baseKey: String): String =
             if (profileId.isBlank() || profileId == com.dextop.browser.profiles.BrowserProfile.DEFAULT_PROFILE_ID) {
@@ -121,6 +130,22 @@ class BrowserRepository(
         set(value) {
             prefs.edit().putBoolean(KEY_SHOW_BOOKMARKS_BAR, value).apply()
         }
+
+    /**
+     * Records the running version code and reports whether it changed since the last start.
+     * Used once per cold start to trigger the one-time desktop heal reload after APK updates.
+     */
+    fun consumeVersionChange(currentVersionCode: Int): Boolean {
+        val lastSeen = if (prefs.contains(KEY_LAST_SEEN_VERSION_CODE)) {
+            prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, currentVersionCode)
+        } else {
+            null
+        }
+        if (lastSeen == null || lastSeen != currentVersionCode) {
+            prefs.edit().putInt(KEY_LAST_SEEN_VERSION_CODE, currentVersionCode).apply()
+        }
+        return resolveUpdateHealNeeded(lastSeen, currentVersionCode)
+    }
 
     init {
         if (!prefs.getBoolean(KEY_DESKTOP_DEFAULT_MIGRATED_V45, false)) {

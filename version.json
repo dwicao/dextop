@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.47",
-  "versionCode": 48,
-  "tag": "v1.0.47",
+  "versionName": "1.0.48",
+  "versionCode": 49,
+  "tag": "v1.0.48",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.47/Dextop-v1.0.47-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.47/Dextop-v1.0.47-release.apk.sha256",
-  "releaseNotes": "Audit & Stealth Hardening Update: fixed pre-GeckoRuntime pref-sync race so all proxy/WebGL/WebRTC/geo prefs apply reliably on cold start, routed download fallback and filter updates through active profile proxy (fail-closed), isolated Clear Browsing Data & extension popups per profile contextId, synchronized multi-window DeX profile switching, added OS-specific desktop font subsets, Saved Proxy Pool, Bulk Proxy Import, Profile Bundle Export/Import, profile search, custom UA override, modular UI controllers, and CI lint enforcement.",
-  "publishedAt": "2026-12-04"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.48/Dextop-v1.0.48-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.48/Dextop-v1.0.48-release.apk.sha256",
+  "releaseNotes": "Desktop persistence fix: restored tabs no longer fall back to mobile view after APK updates (re-assert desktop settings on restore + one-time heal reload once AdShield re-attaches).",
+  "publishedAt": "2026-12-05"
 }

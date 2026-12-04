@@ -463,6 +463,13 @@ class AdblockManager(context: Context) {
     private val openTabListeners = mutableListOf<java.lang.ref.WeakReference<(String, Boolean) -> Unit>>()
     @Volatile
     private var activePort: WebExtension.Port? = null
+
+    /** True once the AdShield extension port is connected and received the desktop config. */
+    val isExtensionReady: Boolean get() = activePort != null
+
+    /** One-shot hook fired on the next extension connect, after the desktop config is pushed. */
+    var onExtensionReady: (() -> Unit)? = null
+
     private var attachedRuntime: GeckoRuntime? = null
     private var proxyBridge: LocalProxyBridge? = null
     private val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -955,6 +962,10 @@ class AdblockManager(context: Context) {
                         })
                         pushConfigToExtension()
                         pushFilterSyncMetaToExtension(filterListRepository.currentSnapshot)
+                        onExtensionReady?.let { ready ->
+                            onExtensionReady = null
+                            runCatching { ready() }
+                        }
                     }
                 }, NATIVE_APP_ID)
             },

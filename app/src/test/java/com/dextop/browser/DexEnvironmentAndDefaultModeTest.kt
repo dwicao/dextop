@@ -109,4 +109,23 @@ class DexEnvironmentAndDefaultModeTest {
         assertFalse(forcedMobile.effectiveDesktopLayout)
         assertFalse(forcedMobile.effectiveDesktopUserAgent)
     }
+
+    @Test
+    fun updateHeal_onlyWhenVersionChanged() {
+        // Fresh install: no recorded version -> no heal reload needed (tabs open fresh).
+        assertFalse(
+            BrowserRepository.resolveUpdateHealNeeded(lastSeenVersionCode = null, currentVersionCode = 49)
+        )
+        // Same version cold start -> no heal.
+        assertFalse(
+            BrowserRepository.resolveUpdateHealNeeded(lastSeenVersionCode = 49, currentVersionCode = 49)
+        )
+        // APK updated (or downgraded) -> one-time desktop heal reload on next start.
+        assertTrue(
+            BrowserRepository.resolveUpdateHealNeeded(lastSeenVersionCode = 48, currentVersionCode = 49)
+        )
+        assertTrue(
+            BrowserRepository.resolveUpdateHealNeeded(lastSeenVersionCode = 50, currentVersionCode = 49)
+        )
+    }
 }

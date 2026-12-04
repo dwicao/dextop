@@ -306,6 +306,25 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 select = true
             )
         }
+        if (!skipRestore && restored &&
+            dexState.effectiveDesktopUserAgent &&
+            app.repository.consumeVersionChange(BuildConfig.VERSION_CODE)
+        ) {
+            // First start after an APK update: restored tabs may have first-loaded before the
+            // AdShield extension re-attached, so re-assert desktop settings and reload the
+            // active tab once the desktop UA/Client-Hints config is live again.
+            tabManager.refreshDesktopSettingsForAllTabs()
+            val healReload = {
+                if (!isFinishing && !isDestroyed) {
+                    tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                }
+            }
+            if (app.adblockManager.isExtensionReady) {
+                healReload()
+            } else {
+                app.adblockManager.onExtensionReady = { runOnUiThread { healReload() } }
+            }
+        }
         applyDexChromeLayout()
         updateUiController.maybeRunStartupUpdateCheck()
     }
