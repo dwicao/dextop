@@ -85,7 +85,7 @@ class GeminiMcpBridge(context: Context) {
     private val _status = MutableStateFlow(GeminiAgentStatus(config = loadConfig()))
     val status: StateFlow<GeminiAgentStatus> = _status.asStateFlow()
 
-    var localBrowserToolFallback: ((name: String, args: JSONObject) -> McpCallResponse)? = null
+    var localBrowserToolFallback: (suspend (name: String, args: JSONObject) -> McpCallResponse)? = null
     var localBrowserToolsProvider: (() -> List<McpToolInfo>)? = null
 
     private val localTools = LocalWorkspaceTools {

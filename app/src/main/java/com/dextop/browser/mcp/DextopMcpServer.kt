@@ -3,9 +3,13 @@ package com.dextop.browser.mcp
 import android.content.Context
 import android.content.SharedPreferences
 import com.dextop.browser.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -19,6 +23,7 @@ import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -39,8 +44,11 @@ data class McpServerState(
  */
 class DextopMcpServer(
     context: Context,
-    private val toolExecutor: (name: String, args: JSONObject) -> ToolExecutionResult
+    private val toolExecutor: suspend (name: String, args: JSONObject) -> ToolExecutionResult
 ) {
+
+    private val serverScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     data class ToolExecutionResult(
         val content: JSONArray,
@@ -501,6 +509,112 @@ class DextopMcpServer(
             }
         }
 
+        /**
+         * Suspending JSON-RPC 2.0 MCP request dispatcher for suspend tool executors.
+         * The sync [dispatchJsonRpc] above is kept for unit tests and sync callers.
+         */
+        suspend fun dispatchJsonRpcSuspend(
+            req: JSONObject,
+            serverVersion: String = BuildConfig.VERSION_NAME,
+            toolExecutor: suspend (name: String, args: JSONObject) -> ToolExecutionResult
+        ): JSONObject? {
+            val id = req.opt("id")
+            val hasId = req.has("id") && id != null && id !== JSONObject.NULL
+            val method = req.optString("method", "")
+            val params = req.optJSONObject("params") ?: JSONObject()
+
+            if (!hasId) {
+                return null
+            }
+
+            return when (method) {
+                "initialize" -> {
+                    val reqProto = params.optString("protocolVersion", "2025-03-26")
+                    val proto = if (reqProto.startsWith("202")) reqProto else "2025-03-26"
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("id", id)
+                        .put(
+                            "result",
+                            JSONObject()
+                                .put("protocolVersion", proto)
+                                .put(
+                                    "capabilities",
+                                    JSONObject().put(
+                                        "tools",
+                                        JSONObject().put("listChanged", false)
+                                    )
+                                )
+                                .put(
+                                    "serverInfo",
+                                    JSONObject()
+                                        .put("name", "dextop-browser")
+                                        .put("version", serverVersion)
+                                )
+                        )
+                }
+
+                "ping" -> JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", id)
+                    .put("result", JSONObject())
+
+                "resources/list" -> JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", id)
+                    .put("result", JSONObject().put("resources", JSONArray()))
+
+                "prompts/list" -> JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", id)
+                    .put("result", JSONObject().put("prompts", JSONArray()))
+
+                "tools/list" -> JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", id)
+                    .put("result", JSONObject().put("tools", toolDefinitions()))
+
+                "tools/call" -> {
+                    val toolName = params.optString("name", "")
+                    val args = params.optJSONObject("arguments") ?: JSONObject()
+                    if (toolName.isBlank()) {
+                        JSONObject()
+                            .put("jsonrpc", "2.0")
+                            .put("id", id)
+                            .put(
+                                "error",
+                                JSONObject()
+                                    .put("code", -32602)
+                                    .put("message", "Missing tool name")
+                            )
+                    } else {
+                        val exec = runCatching { toolExecutor(toolName, args) }.getOrElse { err ->
+                            ToolExecutionResult.text(err.message ?: err.toString(), isError = true)
+                        }
+                        JSONObject()
+                            .put("jsonrpc", "2.0")
+                            .put("id", id)
+                            .put(
+                                "result",
+                                JSONObject()
+                                    .put("content", exec.content)
+                                    .put("isError", exec.isError)
+                            )
+                    }
+                }
+
+                else -> JSONObject()
+                    .put("jsonrpc", "2.0")
+                    .put("id", id)
+                    .put(
+                        "error",
+                        JSONObject()
+                            .put("code", -32601)
+                            .put("message", "Method not found: $method")
+                    )
+            }
+        }
+
         fun buildAntigravityConfigSnippet(state: McpServerState): String {
             val serverObj = JSONObject()
                 .put("disabled", false)
@@ -783,12 +897,43 @@ class DextopMcpServer(
             }
 
             val sidHeaders = mapOf("Mcp-Session-Id" to mcpSessionId)
-            val rpcResp = dispatchJsonRpc(reqJson, BuildConfig.VERSION_NAME, toolExecutor)
+            val rpcResp = dispatchBlocking(reqJson)
             if (rpcResp == null) {
                 writeHttpResponse(sock, "202 Accepted", null, sidHeaders)
             } else {
                 writeJsonResponse(sock, "200 OK", rpcResp, sidHeaders)
             }
+        }
+    }
+
+    /**
+     * Runs the suspending dispatcher from this server's blocking socket threads
+     * without blocking the main thread: the coroutine runs on [serverScope] while
+     * the calling executor thread waits on a [CompletableFuture]. Never called on
+     * the main thread ([handleClient] always runs on [executor]).
+     */
+    private fun dispatchBlocking(reqJson: JSONObject): JSONObject? {
+        val future = CompletableFuture<JSONObject?>()
+        serverScope.launch {
+            try {
+                future.complete(dispatchJsonRpcSuspend(reqJson, BuildConfig.VERSION_NAME, toolExecutor))
+            } catch (err: Throwable) {
+                future.completeExceptionally(err)
+            }
+        }
+        return try {
+            future.get(150_000L, TimeUnit.MILLISECONDS)
+        } catch (err: Throwable) {
+            future.cancel(true)
+            JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", reqJson.opt("id"))
+                .put(
+                    "error",
+                    JSONObject()
+                        .put("code", -32603)
+                        .put("message", "Tool execution failed: ${err.message ?: err.javaClass.simpleName}")
+                )
         }
     }
 

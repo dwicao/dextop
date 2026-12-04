@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -551,7 +550,7 @@ class AdblockManager(context: Context) {
         pushConfigToExtension()
     }
 
-    fun exportProfileCookiesJson(timeoutMs: Long = 8_000L): JSONObject {
+    suspend fun exportProfileCookiesJson(timeoutMs: Long = 8_000L): JSONObject {
         val port = activePort ?: return JSONObject()
             .put("ok", false)
             .put("error", "WebExtension bridge not connected yet")
@@ -564,10 +563,8 @@ class AdblockManager(context: Context) {
                     .put("type", "exportCookies")
                     .put("requestId", requestId)
             )
-            runBlocking {
-                withTimeoutOrNull(timeoutMs) { deferred.await() }
-                    ?: JSONObject().put("ok", false).put("error", "Cookie export timed out")
-            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: JSONObject().put("ok", false).put("error", "Cookie export timed out")
         } catch (err: Throwable) {
             JSONObject().put("ok", false).put("error", err.message ?: "Cookie export failed")
         } finally {
@@ -575,7 +572,7 @@ class AdblockManager(context: Context) {
         }
     }
 
-    fun importProfileCookiesJson(cookiesJson: String, timeoutMs: Long = 10_000L): JSONObject {
+    suspend fun importProfileCookiesJson(cookiesJson: String, timeoutMs: Long = 10_000L): JSONObject {
         val port = activePort ?: return JSONObject()
             .put("ok", false)
             .put("error", "WebExtension bridge not connected yet")
@@ -589,10 +586,8 @@ class AdblockManager(context: Context) {
                     .put("requestId", requestId)
                     .put("cookiesJson", cookiesJson)
             )
-            runBlocking {
-                withTimeoutOrNull(timeoutMs) { deferred.await() }
-                    ?: JSONObject().put("ok", false).put("error", "Cookie import timed out")
-            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: JSONObject().put("ok", false).put("error", "Cookie import timed out")
         } catch (err: Throwable) {
             JSONObject().put("ok", false).put("error", err.message ?: "Cookie import failed")
         } finally {
@@ -630,7 +625,7 @@ class AdblockManager(context: Context) {
         }
     }
 
-    fun executeScriptInTab(targetUrl: String?, code: String, timeoutMs: Long = 10_000L): JSONObject {
+    suspend fun executeScriptInTab(targetUrl: String?, code: String, timeoutMs: Long = 10_000L): JSONObject {
         val port = activePort ?: return JSONObject()
             .put("ok", false)
             .put("error", "WebExtension bridge not connected yet")
@@ -644,10 +639,8 @@ class AdblockManager(context: Context) {
                 .put("targetUrl", targetUrl.orEmpty())
                 .put("code", code)
             port.postMessage(payload)
-            runBlocking {
-                withTimeoutOrNull(timeoutMs) { deferred.await() }
-                    ?: JSONObject().put("ok", false).put("error", "Script execution timed out")
-            }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: JSONObject().put("ok", false).put("error", "Script execution timed out")
         } catch (err: Throwable) {
             JSONObject().put("ok", false).put("error", err.message ?: "Script execution failed")
         } finally {

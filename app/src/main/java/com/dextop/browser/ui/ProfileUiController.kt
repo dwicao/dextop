@@ -43,9 +43,7 @@ import com.dextop.browser.profiles.ProxyType
 import com.dextop.browser.profiles.SavedProxyItem
 import com.dextop.browser.tabs.TabManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 
 /**
@@ -877,10 +875,8 @@ class ProfileUiController(
     private fun showExportProfileBundleDialog(profile: BrowserProfile, isActive: Boolean) {
         lifecycleScope.launch {
             val cookiesJson = if (isActive) {
-                withContext(Dispatchers.IO) {
-                    val res = app.adblockManager.exportProfileCookiesJson()
-                    if (res.optBoolean("ok", false)) res.optString("cookiesJson", "[]") else "[]"
-                }
+                val res = app.adblockManager.exportProfileCookiesJson()
+                if (res.optBoolean("ok", false)) res.optString("cookiesJson", "[]") else "[]"
             } else {
                 "[]"
             }
@@ -945,9 +941,7 @@ class ProfileUiController(
                             switchToProfile(created)
                             if (!app.profileManager.requiresRestartForNativeCoherence(created)) {
                                 lifecycleScope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        app.adblockManager.importProfileCookiesJson(bundle.cookiesJson)
-                                    }
+                                    app.adblockManager.importProfileCookiesJson(bundle.cookiesJson)
                                     tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
                                 }
                             }
@@ -971,9 +965,7 @@ class ProfileUiController(
     private fun showExportCookiesDialog(profile: BrowserProfile) {
         Toast.makeText(activity, "Exporting cookies for ${profile.name}…", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                app.adblockManager.exportProfileCookiesJson()
-            }
+            val result = app.adblockManager.exportProfileCookiesJson()
             if (!result.optBoolean("ok", false)) {
                 Toast.makeText(
                     activity,
@@ -1017,9 +1009,7 @@ class ProfileUiController(
                 val raw = input.text?.toString().orEmpty().trim()
                 if (raw.isEmpty()) return@setPositiveButton
                 lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        app.adblockManager.importProfileCookiesJson(raw)
-                    }
+                    val result = app.adblockManager.importProfileCookiesJson(raw)
                     if (result.optBoolean("ok", false)) {
                         val imported = result.optInt("imported", 0)
                         val failed = result.optInt("failed", 0)

@@ -75,16 +75,10 @@ import com.dextop.browser.data.DownloadRecord
 import com.dextop.browser.data.DownloadStatus
 import com.dextop.browser.data.SearchEngine
 import com.dextop.browser.data.UrlResolver
-import com.dextop.browser.update.EngineUpdateReport
-import com.dextop.browser.update.GeckoEngineChannel
-import com.dextop.browser.update.GeckoEngineUpdater
-import com.dextop.browser.update.RemoteVersionInfo
-import com.dextop.browser.update.UpdateChecker
 import java.io.File
 import com.dextop.browser.databinding.ActivityBrowserBinding
 import com.dextop.browser.databinding.DialogGeminiAgentBinding
 import com.dextop.browser.databinding.DialogAdshieldBinding
-import com.dextop.browser.databinding.DialogEngineUpdaterBinding
 import com.dextop.browser.databinding.DialogExtensionsBinding
 import com.dextop.browser.databinding.DialogFilterListsBinding
 import com.dextop.browser.databinding.DialogFingerprintSuiteBinding
@@ -113,10 +107,8 @@ import com.dextop.browser.tabs.TabManager
 import com.dextop.browser.tabs.TabSessionCallbacks
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -141,6 +133,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var profileUiController: ProfileUiController
     private lateinit var shieldUiController: ShieldUiController
     private lateinit var libraryUiController: LibraryUiController
+    private lateinit var updateUiController: UpdateUiController
+    private lateinit var dexUiController: DexUiController
     private lateinit var tabStripAdapter: TabStripAdapter
     private lateinit var bookmarksBarAdapter: BookmarksBarAdapter
     private var lastObservedProfileId: String = ""
@@ -269,6 +263,23 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             lifecycleScope = lifecycleScope,
             copyToClipboard = { label, text -> copyToClipboard(label, text) }
         )
+        dexUiController = DexUiController(
+            activity = this,
+            app = app,
+            tabManager = tabManager,
+            effectiveDesktopModeProvider = { dexState.effectiveDesktopUserAgent },
+            refreshDexEnvironment = { refreshDexEnvironment() }
+        )
+        updateUiController = UpdateUiController(
+            activity = this,
+            app = app,
+            tabManager = tabManager,
+            lifecycleScope = lifecycleScope,
+            effectiveDesktopModeProvider = { dexState.effectiveDesktopUserAgent },
+            isAlive = { !isFinishing && !isDestroyed },
+            promptInstallApk = { apkFile -> libraryUiController.promptInstallApk(apkFile) },
+            showDownloadsDialog = { libraryUiController.showDownloadsDialog() }
+        )
         lastObservedProfileId = app.profileManager.activeProfile.value.id
 
         setupRecyclerViews()
@@ -296,7 +307,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             )
         }
         applyDexChromeLayout()
-        maybeRunStartupUpdateCheck()
+        updateUiController.maybeRunStartupUpdateCheck()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -754,7 +765,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.ivSecurityIcon.setOnClickListener { showPageSecurityDialog() }
 
         binding.btnDesktopToggle.setOnClickListener {
-            toggleDesktopModeFromUi()
+            dexUiController.toggleDesktopModeFromUi()
         }
 
         binding.btnAdShield.setOnClickListener { shieldUiController.showAdShieldDialog() }
@@ -1454,36 +1465,38 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     return@accept
                 }
                 val appCtx = applicationContext
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    val savedPath = runCatching {
-                        inputStream.use { src ->
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                val values = ContentValues().apply {
-                                    put(MediaStore.Downloads.DISPLAY_NAME, filename)
-                                    put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
-                                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                                    put(MediaStore.Downloads.IS_PENDING, 1)
+                lifecycleScope.launch {
+                    val savedPath = withContext(Dispatchers.IO) {
+                        runCatching {
+                            inputStream.use { src ->
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    val values = ContentValues().apply {
+                                        put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                                        put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                        put(MediaStore.Downloads.IS_PENDING, 1)
+                                    }
+                                    val resolver = appCtx.contentResolver
+                                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                        ?: throw java.io.IOException("Unable to create Downloads entry")
+                                    resolver.openOutputStream(uri)?.use { out ->
+                                        src.copyTo(out)
+                                    } ?: throw java.io.IOException("Unable to write PDF stream")
+                                    values.clear()
+                                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                                    resolver.update(uri, values, null, null)
+                                    uri.toString()
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                    dir.mkdirs()
+                                    val outFile = File(dir, filename)
+                                    outFile.outputStream().use { out -> src.copyTo(out) }
+                                    outFile.absolutePath
                                 }
-                                val resolver = appCtx.contentResolver
-                                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                                    ?: throw java.io.IOException("Unable to create Downloads entry")
-                                resolver.openOutputStream(uri)?.use { out ->
-                                    src.copyTo(out)
-                                } ?: throw java.io.IOException("Unable to write PDF stream")
-                                values.clear()
-                                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                                resolver.update(uri, values, null, null)
-                                uri.toString()
-                            } else {
-                                @Suppress("DEPRECATION")
-                                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                                dir.mkdirs()
-                                val outFile = File(dir, filename)
-                                outFile.outputStream().use { out -> src.copyTo(out) }
-                                outFile.absolutePath
                             }
-                        }
-                    }.getOrNull()
+                        }.getOrNull()
+                    }
                     withContext(Dispatchers.Main) {
                         if (savedPath != null) {
                             app.repository.recordDownload(
@@ -1572,7 +1585,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 R.id.action_desktop_site -> {
-                    toggleDesktopModeFromUi()
+                    dexUiController.toggleDesktopModeFromUi()
                     true
                 }
                 R.id.action_find_in_page -> handleShortcut(BrowserShortcut.FIND_IN_PAGE)
@@ -1633,7 +1646,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 R.id.action_dex_mode -> {
-                    showDexModeDialog()
+                    dexUiController.showDexModeDialog()
                     true
                 }
                 R.id.action_search_engine -> {
@@ -1654,7 +1667,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     true
                 }
                 R.id.action_check_updates -> {
-                    showEngineUpdaterDialog()
+                    updateUiController.showEngineUpdaterDialog()
                     true
                 }
                 R.id.action_web_debug -> {
@@ -1671,220 +1684,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         popup.show()
     }
 
-    private fun maybeRunStartupUpdateCheck() {
-        if (!UpdateChecker.shouldRunPeriodicCheck(this)) return
-        lifecycleScope.launch {
-            val update = UpdateChecker.checkForUpdate()
-            UpdateChecker.markChecked(this@BrowserActivity)
-            if (update != null && !isFinishing && !isDestroyed) {
-                showUpdateAvailableDialog(update)
-            }
-        }
-    }
-
-    private fun showEngineUpdaterDialog() {
-        val updBinding = DialogEngineUpdaterBinding.inflate(layoutInflater)
-        lateinit var dialog: androidx.appcompat.app.AlertDialog
-        var latestReport: EngineUpdateReport? = null
-
-        updBinding.tvEngineBundledInfo.text = buildString {
-            append("• Dextop App: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\n")
-            append("• GeckoEngine: GeckoView ${BuildConfig.GECKOVIEW_VERSION}\n")
-            append("• Desktop UA: Firefox ${BuildConfig.FIREFOX_VERSION} (True Stealth: ${if (app.adblockManager.status.value.stealthModeEnabled) "On" else "Off"})")
-        }
-
-        val currentChannel = GeckoEngineUpdater.getSelectedChannel(this)
-        when (currentChannel) {
-            GeckoEngineChannel.RELEASE -> updBinding.rbEngineRelease.isChecked = true
-            GeckoEngineChannel.NIGHTLY -> updBinding.rbEngineNightly.isChecked = true
-        }
-
-        fun runCheck() {
-            updBinding.pbEngineCheck.visibility = View.VISIBLE
-            updBinding.btnEngineInstallApk.isEnabled = false
-            updBinding.tvEngineRemoteStatus.text = "Checking Mozilla Maven & GitHub Releases…"
-            lifecycleScope.launch {
-                val report = GeckoEngineUpdater.checkEngineAndAppStatus(this@BrowserActivity)
-                if (isFinishing || isDestroyed) return@launch
-                latestReport = report
-                updBinding.pbEngineCheck.visibility = View.GONE
-                UpdateChecker.markChecked(this@BrowserActivity)
-
-                val remoteApp = report.remoteAppInfo
-                updBinding.tvEngineRemoteStatus.text = buildString {
-                    append("• Upstream (${report.channel.label}): ${report.upstreamGeckoVersion ?: "unavailable"}")
-                    if (report.hasUpstreamEngineUpdate) append(" (Newer!)")
-                    append("\n• Latest GitHub APK: ")
-                    if (remoteApp != null) {
-                        val codePart = if (remoteApp.versionCode > 0) "code ${remoteApp.versionCode}" else "GitHub release"
-                        append("${remoteApp.tag} ($codePart)")
-                        if (remoteApp.geckoviewVersion.isNotBlank()) {
-                            append(" · GeckoView ${remoteApp.geckoviewVersion}")
-                        }
-                        if (report.hasAppApkUpdate) append(" — Ready to install!")
-                    } else {
-                        append("unavailable")
-                    }
-                }
-                updBinding.btnEngineInstallApk.isEnabled = report.hasAppApkUpdate
-                updBinding.btnEngineInstallApk.text = if (report.hasAppApkUpdate && remoteApp != null) {
-                    "Download & Install ${remoteApp.tag}"
-                } else {
-                    "Up to Date"
-                }
-            }
-        }
-
-        updBinding.rgEngineChannel.setOnCheckedChangeListener { _, checkedId ->
-            val next = if (checkedId == R.id.rbEngineNightly) {
-                GeckoEngineChannel.NIGHTLY
-            } else {
-                GeckoEngineChannel.RELEASE
-            }
-            GeckoEngineUpdater.setSelectedChannel(this, next)
-            runCheck()
-        }
-
-        updBinding.btnEngineRecheck.setOnClickListener { runCheck() }
-        updBinding.btnEngineInstallApk.setOnClickListener {
-            val info = latestReport?.remoteAppInfo ?: return@setOnClickListener
-            dialog.dismiss()
-            startUpdateDownload(info)
-        }
-        updBinding.btnEngineBuildWorkflow.setOnClickListener {
-            dialog.dismiss()
-            tabManager.openNewTab(
-                initialUrl = GeckoEngineUpdater.WORKFLOW_DISPATCH_URL,
-                isPrivate = false,
-                desktopMode = dexState.effectiveDesktopUserAgent,
-                select = true
-            )
-        }
-
-        dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("GeckoEngine & Browser Updater")
-            .setView(updBinding.root)
-            .setPositiveButton("Close", null)
-            .show()
-
-        runCheck()
-    }
-
-    private fun showUpdateAvailableDialog(info: RemoteVersionInfo) {
-        val latestLabel = if (info.versionCode > 0) {
-            "v${info.versionName} (${info.versionCode})"
-        } else {
-            "v${info.versionName}"
-        }
-        val message = buildString {
-            append("Current: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
-            append("Latest: $latestLabel\n\n")
-            if (info.releaseNotes.isNotBlank()) {
-                append(info.releaseNotes)
-            } else {
-                append("A new Dextop APK release is available.")
-            }
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Update Available (${info.tag})")
-            .setMessage(message)
-            .setNegativeButton("Later", null)
-            .setPositiveButton("Download & Install") { _, _ ->
-                startUpdateDownload(info)
-            }
-            .show()
-    }
-
-    private fun startUpdateDownload(info: RemoteVersionInfo) {
-        Toast.makeText(this, "Downloading Dextop ${info.tag}…", Toast.LENGTH_SHORT).show()
-        val filename = "Dextop-${info.tag}-release.apk"
-        val appCtx = applicationContext
-        app.downloader.enqueue(
-            url = info.apkUrl,
-            filename = filename,
-            mimeType = "application/vnd.android.package-archive"
-        ) { completed ->
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                val apkFile = File(completed.savedPathOrUri)
-                if (!apkFile.exists()) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            appCtx,
-                            "Update downloaded to Downloads: ${completed.filename}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                    return@launch
-                }
-                val valid = UpdateChecker.verifyDownloadedApk(apkFile, info.sha256Url)
-                if (!valid) {
-                    runCatching { apkFile.delete() }
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            appCtx,
-                            "APK checksum verification failed!",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                    return@launch
-                }
-                withContext(Dispatchers.Main) {
-                    if (!isFinishing && !isDestroyed) {
-                        libraryUiController.promptInstallApk(apkFile)
-                    } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                        appCtx.packageManager.canRequestPackageInstalls()
-                    ) {
-                        runCatching {
-                            appCtx.startActivity(UpdateChecker.buildApkInstallIntent(appCtx, apkFile))
-                        }
-                    } else {
-                        Toast.makeText(
-                            appCtx,
-                            "Verified update ready in Downloads: ${completed.filename}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            }
-        }
-        libraryUiController.showDownloadsDialog()
-    }
-
-    private fun showDexModeDialog() {
-        val options = arrayOf(
-            "Auto (Desktop on Samsung DeX / wide displays)",
-            "Always Desktop (Default)",
-            "Mobile"
-        )
-        val currentIdx = app.repository.desktopModePreference.ordinal
-        MaterialAlertDialogBuilder(this)
-            .setTitle("DeX & Viewport Mode")
-            .setSingleChoiceItems(options, currentIdx) { dialog, which ->
-                app.repository.desktopModePreference = DesktopModePreference.entries[which]
-                refreshDexEnvironment()
-                tabManager.applyPreferenceDesktopModeToAllTabs(dexState.effectiveDesktopUserAgent)
-                tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun toggleDesktopModeFromUi() {
-        val enabled = tabManager.toggleDesktopModeForActiveTab() ?: return
-        if (enabled &&
-            app.repository.desktopModePreference == DesktopModePreference.AUTO_DEX &&
-            !dexState.effectiveDesktopUserAgent
-        ) {
-            app.repository.desktopModePreference = DesktopModePreference.ALWAYS_DESKTOP
-            refreshDexEnvironment()
-        }
-        Toast.makeText(
-            this,
-            if (enabled) "Desktop site enabled" else "Mobile site enabled",
-            Toast.LENGTH_SHORT
-        ).show()
-    }
 
     private fun showSearchEngineDialog() {
         val engines = SearchEngine.entries

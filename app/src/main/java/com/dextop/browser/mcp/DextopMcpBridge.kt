@@ -56,7 +56,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         }
     }
 
-    fun executeTool(name: String, args: JSONObject): DextopMcpServer.ToolExecutionResult {
+    suspend fun executeTool(name: String, args: JSONObject): DextopMcpServer.ToolExecutionResult {
         val host = activeHost
         return when (name) {
             "browser_list_tabs" -> {
@@ -591,7 +591,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         return clean == "https://gemini.google.com/app" || clean == "https://gemini.google.com"
     }
 
-    private fun executeGeminiWebStatus(
+    private suspend fun executeGeminiWebStatus(
         host: Host?,
         args: JSONObject
     ): DextopMcpServer.ToolExecutionResult {
@@ -627,7 +627,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         return DextopMcpServer.ToolExecutionResult.json(payload)
     }
 
-    private fun executeGeminiWebPrompt(
+    private suspend fun executeGeminiWebPrompt(
         host: Host?,
         args: JSONObject
     ): DextopMcpServer.ToolExecutionResult {
@@ -781,7 +781,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         }
     }
 
-    private fun executeGeminiWebPoll(
+    private suspend fun executeGeminiWebPoll(
         host: Host?,
         args: JSONObject
     ): DextopMcpServer.ToolExecutionResult {
@@ -841,7 +841,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         )
     }
 
-    private fun executeGeminiWebStop(
+    private suspend fun executeGeminiWebStop(
         host: Host?,
         args: JSONObject
     ): DextopMcpServer.ToolExecutionResult {
