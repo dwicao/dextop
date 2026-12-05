@@ -125,7 +125,7 @@ class DextopApp : Application() {
         val initialTrrMode = if (activeProfile.proxy.isEnabled) {
             GeckoRuntimeSettings.TRR_MODE_OFF
         } else {
-            status.secureDnsMode.trrMode
+            status.effectiveTrrMode
         }
 
         val runtimeSettings = GeckoRuntimeSettings.Builder()

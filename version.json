@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.49",
-  "versionCode": 50,
-  "tag": "v1.0.49",
+  "versionName": "1.0.50",
+  "versionCode": 51,
+  "tag": "v1.0.50",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.49/Dextop-v1.0.49-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.49/Dextop-v1.0.49-release.apk.sha256",
-  "releaseNotes": "Floating page-load progress bar: the loading indicator now overlays web content instead of resizing the viewport, fixing the flicker/layout shift while pages load.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.50/Dextop-v1.0.50-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.50/Dextop-v1.0.50-release.apk.sha256",
+  "releaseNotes": "OHTTP DNS fail-closed fix: Oblivious HTTP now forces Strict TRR (no system-DNS fallback), fixing DNS leak tests showing 40+ resolvers.",
   "publishedAt": "2026-12-05"
 }

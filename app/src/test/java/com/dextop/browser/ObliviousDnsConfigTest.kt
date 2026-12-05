@@ -16,6 +16,7 @@ import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.URL
+import org.mozilla.geckoview.GeckoRuntimeSettings
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -211,5 +212,35 @@ class ObliviousDnsConfigTest {
             sockets.forEach { runCatching { it.close() } }
             bridge.stop()
         }
+    }
+
+    @Test
+    fun effectiveTrrMode_forcesOnlyWhenOhttpActive() {
+        // OHTTP + Automatic ("DoH First") must NOT fall back to plaintext system DNS:
+        // leak-test floods would otherwise spray queries across dozens of ISP resolvers.
+        val ohttpAuto = AdblockStatus(
+            secureDnsMode = SecureDnsMode.AUTOMATIC,
+            obliviousHttpDnsEnabled = true,
+            obliviousDnsPreset = ObliviousDnsPreset.FASTLY_CLOUDFLARE
+        )
+        assertTrue(ohttpAuto.isOhttpDnsActive)
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_ONLY, ohttpAuto.effectiveTrrMode)
+
+        val ohttpStrict = AdblockStatus(
+            secureDnsMode = SecureDnsMode.STRICT,
+            obliviousHttpDnsEnabled = true,
+            obliviousDnsPreset = ObliviousDnsPreset.FASTLY_CLOUDFLARE
+        )
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_ONLY, ohttpStrict.effectiveTrrMode)
+
+        // Without OHTTP the user's chosen mode is respected unchanged.
+        val plainAuto = AdblockStatus(
+            secureDnsMode = SecureDnsMode.AUTOMATIC,
+            obliviousHttpDnsEnabled = false
+        )
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_FIRST, plainAuto.effectiveTrrMode)
+
+        val off = AdblockStatus(secureDnsMode = SecureDnsMode.OFF)
+        assertEquals(GeckoRuntimeSettings.TRR_MODE_OFF, off.effectiveTrrMode)
     }
 }

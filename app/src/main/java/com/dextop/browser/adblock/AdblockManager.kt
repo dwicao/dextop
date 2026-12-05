@@ -193,6 +193,19 @@ data class AdblockStatus(
             activeDohUri
         }
 
+    /**
+     * Fail-closed TRR mode: Oblivious HTTP is pointless if a single slow query can fall back
+     * to plaintext system DNS (TRR_FIRST), which is exactly what DNS leak tests flood for.
+     * When OHTTP is active, Gecko must never touch the OS resolver — if the relay/target
+     * is unreachable, lookups fail instead of leaking.
+     */
+    val effectiveTrrMode: Int
+        get() = if (isOhttpDnsActive) {
+            GeckoRuntimeSettings.TRR_MODE_ONLY
+        } else {
+            secureDnsMode.trrMode
+        }
+
     fun toShieldConfig(desktopMode: Boolean): FingerprintShieldConfig = FingerprintShieldConfig(
         desktopMode = desktopMode,
         stealthModeEnabled = stealthModeEnabled,
@@ -813,7 +826,7 @@ class AdblockManager(context: Context) {
         } else {
             settings.setDefaultRecursiveResolverUri(uri)
             settings.setTrustedRecursiveResolverUri(uri)
-            settings.setTrustedRecursiveResolverMode(snap.secureDnsMode.trrMode)
+            settings.setTrustedRecursiveResolverMode(snap.effectiveTrrMode)
         }
     }
 
