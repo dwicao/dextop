@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.54",
-  "versionCode": 55,
-  "tag": "v1.0.54",
+  "versionName": "1.0.55",
+  "versionCode": 56,
+  "tag": "v1.0.55",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.53/Dextop-v1.0.53-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.53/Dextop-v1.0.53-release.apk.sha256",
-  "releaseNotes": "Performance pass: curated startup baseline profile (ART AOT), R8 full mode, deferred non-critical init, cached proxy/OHTTP reconfiguration, lazy session-state restore, render guard on progress ticks, favicon disk cache, Gecko HTTP cache tuning, adblock status batching, auto-hibernate background tabs, largeHeap, host cache, and arm64-only APK.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.55/Dextop-v1.0.55-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.55/Dextop-v1.0.55-release.apk.sha256",
+  "releaseNotes": "Hotfix: fix NullPointerException in AdblockRuleMatcher host cache (LruCache.put null value) that crashed on page start.",
   "publishedAt": "2026-12-07"
 }

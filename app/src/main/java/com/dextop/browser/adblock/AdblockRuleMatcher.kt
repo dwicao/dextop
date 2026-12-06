@@ -15,7 +15,7 @@ object AdblockRuleMatcher {
         val key = rawInput.trim()
         hostCache.get(key)?.let { return it }
         val result = normalizeHostUncached(rawInput)
-        hostCache.put(key, result)
+        if (result != null) hostCache.put(key, result)
         return result
     }
 
