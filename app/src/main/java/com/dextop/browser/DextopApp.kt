@@ -279,4 +279,5 @@ class DextopApp : Application() {
                 )
             }
         }
+    }
 }
