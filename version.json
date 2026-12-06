@@ -2,7 +2,7 @@
   "versionName": "1.0.56",
   "versionCode": 57,
   "tag": "v1.0.56",
-  "geckoviewVersion": "161.0.20261118180411",
+  "geckoviewVersion": "161.0.20261130185826",
   "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk",
   "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk.sha256",
   "releaseNotes": "Round 4 perf: font sync cache, extra Gecko prefs (DNS prefetch, prefetch-next, cache2), favicon negative cache TTL 30m, soft tab cap 12 live sessions.",
