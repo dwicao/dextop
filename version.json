@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.50",
-  "versionCode": 51,
-  "tag": "v1.0.50",
+  "versionName": "1.0.51",
+  "versionCode": 52,
+  "tag": "v1.0.51",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.50/Dextop-v1.0.50-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.50/Dextop-v1.0.50-release.apk.sha256",
-  "releaseNotes": "OHTTP DNS fail-closed fix: Oblivious HTTP now forces Strict TRR (no system-DNS fallback), fixing DNS leak tests showing 40+ resolvers.",
-  "publishedAt": "2026-12-05"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.51/Dextop-v1.0.51-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.51/Dextop-v1.0.51-release.apk.sha256",
+  "releaseNotes": "Clear Site Data now truly signs you out: closes the tab's session before clearing (so the open page can't re-accumulate cookies) and clears by base domain (eTLD+1), removing .youtube.com cookies even when on www.youtube.com, then reloads a clean logged-out page.",
+  "publishedAt": "2026-12-06"
 }

@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import com.dextop.browser.BuildConfig
 import com.dextop.browser.adblock.AdblockManager
+import com.dextop.browser.adblock.AdblockRuleMatcher
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
 import com.dextop.browser.adblock.IdentityProfilePreset
@@ -558,6 +559,80 @@ class TabManager(
     fun reloadActiveTab(bypassCache: Boolean = false): Boolean {
         val activeId = _activeTabId.value ?: return false
         return reloadTab(activeId, bypassCache)
+    }
+
+    /**
+     * Clears all locally-stored data for the site of [tabId] (cookies, DOM storage,
+     * caches, permissions, site settings, auth tokens) and reloads the tab from a clean,
+     * logged-out slate.
+     *
+     * GeckoView requires every session for a site to be closed before clearing, otherwise
+     * the still-open page immediately re-accumulates the data we just removed — which is
+     * why calling `clearData*` on the live tab previously appeared to do nothing. We also
+     * clear by *base domain* (eTLD+1) rather than the exact host, so cookies owned by
+     * `.youtube.com` are removed even when the tab is on `www.youtube.com`.
+     *
+     * @return true if clearing was started, false if the tab or its host could not be resolved.
+     */
+    fun clearSiteDataForTab(tabId: String, flags: Long, onComplete: (Boolean) -> Unit = {}): Boolean {
+        val tab = findTab(tabId) ?: return false
+        val host = AdblockRuleMatcher.normalizeHost(tab.url)
+        if (host.isNullOrBlank()) return false
+        val reloadUrl = tab.url.ifBlank { repository.homeUrl }
+        val isPrivate = tab.isPrivate
+        val desktopMode = tab.isDesktopMode
+
+        // Tear the current session down first so the open page cannot re-persist cleared data.
+        val oldSession = tab.session
+        activeMediaSessions.remove(tabId)
+        callbacks.onSessionClosed(oldSession)
+        if (oldSession.isOpen) {
+            runCatching { oldSession.close() }
+        }
+
+        // Swap the tab onto a fresh session that has never seen the site's data.
+        val freshSession = createConfiguredSession(isPrivate = isPrivate, desktopMode = desktopMode)
+        wireSessionDelegates(tab.id, freshSession)
+        freshSession.open(runtime)
+        updateTab(tab.id) {
+            it.copy(
+                session = freshSession,
+                sessionState = null,
+                isLoading = false,
+                progress = 0,
+                hasCrashed = false,
+                crashCount = 0,
+                isHibernated = false,
+                isMediaPlaying = false,
+                canGoBack = false,
+                canGoForward = false
+            )
+        }
+        if (tab.id == _activeTabId.value) {
+            runCatching {
+                freshSession.setActive(true)
+                freshSession.setFocused(true)
+            }
+        }
+
+        // Clear by base domain (Gecko resolves the eTLD+1 from the host, covering subdomains
+        // and third-party storage), then load the URL fresh once clearing has finished.
+        runtime.storageController.clearDataFromBaseDomain(host, flags).accept(
+            {
+                mainLooperHandler.post {
+                    onComplete(true)
+                    runCatching { freshSession.loadUri(reloadUrl) }
+                }
+            },
+            { err ->
+                mainLooperHandler.post {
+                    onComplete(false)
+                    runCatching { freshSession.loadUri(reloadUrl) }
+                }
+            }
+        )
+        schedulePersistOpenTabs()
+        return true
     }
 
     fun toggleMuteTab(tabId: String): Boolean? {

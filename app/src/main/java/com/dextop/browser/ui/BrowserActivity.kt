@@ -1398,10 +1398,23 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                         StorageController.ClearFlags.DOM_STORAGES or
                         StorageController.ClearFlags.SITE_DATA or
                         StorageController.ClearFlags.NETWORK_CACHE or
-                        StorageController.ClearFlags.IMAGE_CACHE
-                    app.geckoRuntime.storageController.clearDataFromHost(normalizedHost, flags)
+                        StorageController.ClearFlags.IMAGE_CACHE or
+                        StorageController.ClearFlags.AUTH_SESSIONS or
+                        StorageController.ClearFlags.PERMISSIONS or
+                        StorageController.ClearFlags.SITE_SETTINGS
                     app.repository.clearSitePermissionsForHost(normalizedHost)
-                    Toast.makeText(this, "Cleared cookies, cache & permissions for $normalizedHost", Toast.LENGTH_SHORT).show()
+                    val tabId = tab.id
+                    val started = tabManager.clearSiteDataForTab(tabId, flags) { ok ->
+                        Toast.makeText(
+                            this,
+                            if (ok) "Cleared site data & signed out of $normalizedHost"
+                            else "Could not clear data for $normalizedHost",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    if (!started) {
+                        Toast.makeText(this, "No active web host to clear", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     Toast.makeText(this, "No active web host to clear", Toast.LENGTH_SHORT).show()
                 }
