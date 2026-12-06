@@ -25,4 +25,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "Dextop"
 include(":app")
-include(":benchmark")
