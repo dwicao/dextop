@@ -183,9 +183,18 @@ class DextopApp : Application() {
         // Install desktop compatibility TTFs into existing Gecko profiles BEFORE GeckoRuntime initializes gfxFT2FontList.
         val desktopFontsEnabled = initialDexState.effectiveDesktopUserAgent &&
             status.fingerprintingMode != FingerprintingMode.OFF
-        val syncedProfileFontDirs = runCatching {
-            DesktopFontInstaller.syncProfileFonts(this, desktopFontsEnabled, activeProfile.identityPreset)
-        }.getOrDefault(0)
+        val fontSyncKey = "${desktopFontsEnabled}|${activeProfile.identityPreset}"
+        val prefs = getSharedPreferences("dextop_font_sync", MODE_PRIVATE)
+        val alreadySynced = prefs.getString("key", null) == fontSyncKey
+        val syncedProfileFontDirs = if (alreadySynced) {
+            1
+        } else {
+            val r = runCatching {
+                DesktopFontInstaller.syncProfileFonts(this, desktopFontsEnabled, activeProfile.identityPreset)
+            }.getOrDefault(0)
+            if (r > 0) prefs.edit().putString("key", fontSyncKey).apply()
+            r
+        }
 
         geckoRuntime = GeckoRuntime.create(this, runtimeSettings)
         if (desktopFontsEnabled && syncedProfileFontDirs == 0) {
@@ -290,6 +299,15 @@ class DextopApp : Application() {
                     ),
                     org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
                         "browser.cache.check_doc_frequency", 0, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                        "network.dns.disablePrefetch", false, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                        "network.prefetch-next", true, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                        "browser.cache.use_new_backend", true, branch
                     )
                 )
             )

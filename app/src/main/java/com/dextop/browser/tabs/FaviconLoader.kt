@@ -28,7 +28,7 @@ object FaviconLoader {
     private const val TARGET_ICON_PX = 64
     private const val MAX_ICON_BYTES = 512 * 1024
     private const val TIMEOUT_MS = 5_000
-    private const val FAILED_TTL_MS = 5 * 60 * 1000L
+    private const val FAILED_TTL_MS = 30 * 60 * 1000L
     private const val DISK_CACHE_DIR = "favicons"
     private val PNG_MAGIC = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A

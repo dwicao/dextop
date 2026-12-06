@@ -372,6 +372,10 @@ class TabManager(
         session.open(runtime)
 
         val current = _tabs.value
+        // Soft cap: keep at most 12 live sessions; hibernate excess background tabs.
+        if (current.size >= 12) {
+            runCatching { hibernateBackgroundTabs(includeMediaTabs = false) }
+        }
         val activeIdx = current.indexOfFirst { it.id == _activeTabId.value }
         val firstUnpinnedIdx = current.indexOfFirst { !it.isPinned }.let { if (it < 0) current.size else it }
         _tabs.value = if (openAdjacent && activeIdx >= 0) {
