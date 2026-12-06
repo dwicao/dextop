@@ -178,6 +178,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var currentZoomFactor = 1.0f
     private var activeExtensionPopupDialog: androidx.appcompat.app.AlertDialog? = null
     private var lastScrolledActiveTabId: String? = null
+    private var scrollUpdatePending = false
     private var lastObservedActiveTabId: String? = null
     private var isSyncingOmniboxText = false
     private var omniboxSuggestionsPopup: PopupWindow? = null
@@ -592,6 +593,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     override fun onPause() {
+        tabManager.hibernateBackgroundTabs(includeMediaTabs = false)
         tabManager.persistOpenTabsNow()
         super.onPause()
     }
@@ -693,8 +695,15 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                    updateCaptionExclusionRects()
-                    updateTabStripScrollButtons()
+                    // Throttle: caption exclusion rects / scroll buttons don't need per-pixel updates.
+                    if (!scrollUpdatePending) {
+                        scrollUpdatePending = true
+                        binding.root.postDelayed({
+                            scrollUpdatePending = false
+                            updateCaptionExclusionRects()
+                            updateTabStripScrollButtons()
+                        }, 16L)
+                    }
                 }
             })
             // Enable desktop mouse-wheel horizontal scrolling over the tab strip

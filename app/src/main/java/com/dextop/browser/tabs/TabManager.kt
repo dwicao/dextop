@@ -1196,11 +1196,12 @@ class TabManager(
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
-        _tabs.update { current ->
-            val idx = current.indexOfFirst { it.id == tabId }
-            if (idx < 0) current
-            else current.toMutableList().apply { this[idx] = transform(this[idx]) }
-        }
+        val current = _tabs.value
+        val idx = current.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val updated = current.toMutableList()
+        updated[idx] = transform(updated[idx])
+        _tabs.value = updated
     }
 
     private fun findTab(tabId: String): BrowserTab? = _tabs.value.firstOrNull { it.id == tabId }

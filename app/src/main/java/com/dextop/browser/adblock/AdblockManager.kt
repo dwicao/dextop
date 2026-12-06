@@ -579,6 +579,7 @@ class AdblockManager(context: Context) {
         lastAppliedProxy = null
         lastOhttpUpstream = null
         lastOhttpLocalUri = ""
+        accInitialized = false
         if (runtime != null) {
             applyRuntimePrivacySettings(runtime)
         } else if (!deferNativeSync) {
@@ -633,6 +634,16 @@ class AdblockManager(context: Context) {
     }
     @Volatile
     private var lastStatsFlushAt = 0L
+    private var lastStatusPushAt = 0L
+    private var accInitialized = false
+    private var totalBlockedSessionAcc = 0L
+    private var sessionBytesSavedAcc = 0L
+    private var sessionTimeSavedMsAcc = 0L
+    private var lifetimeAdsBlockedAcc = 0L
+    private var lifetimeTrackersBlockedAcc = 0L
+    private var lifetimeFingerprintingBlockedAcc = 0L
+    private var lifetimeBytesSavedAcc = 0L
+    private var lifetimeTimeSavedMsAcc = 0L
 
     fun setFaviconListener(listener: ((pageUrl: String, iconUrl: String) -> Unit)?) {
         if (listener == null) return
@@ -1201,44 +1212,62 @@ class AdblockManager(context: Context) {
         val deltaBytes = AdblockRuleMatcher.estimateBytesSaved(resourceType)
         val deltaTimeMs = AdblockRuleMatcher.estimateTimeSavedMs(resourceType)
 
-        val sortedTop = topDomainCounts.entries
-            .sortedByDescending { it.value }
-            .take(MAX_TOP_DOMAINS)
-            .associate { it.key to it.value }
-        val pageMapSnapshot = pageStatsMap.toMap()
-
-        var updatedSnap = _status.value
-        _status.update { snap ->
-            val nextAds = snap.lifetimeAdsBlocked + if (!isTracker) 1L else 0L
-            val nextTrackers = snap.lifetimeTrackersBlocked + if (isTracker) 1L else 0L
-            val nextFp = snap.lifetimeFingerprintingBlocked + if (isFingerprinting) 1L else 0L
-            val nextBytes = snap.lifetimeBytesSaved + deltaBytes
-            val nextTimeMs = snap.lifetimeTimeSavedMs + deltaTimeMs
-            snap.copy(
-                totalBlockedSession = snap.totalBlockedSession + 1L,
-                sessionBytesSaved = snap.sessionBytesSaved + deltaBytes,
-                sessionTimeSavedMs = snap.sessionTimeSavedMs + deltaTimeMs,
-                lifetimeAdsBlocked = nextAds,
-                lifetimeTrackersBlocked = nextTrackers,
-                lifetimeFingerprintingBlocked = nextFp,
-                lifetimeBytesSaved = nextBytes,
-                lifetimeTimeSavedMs = nextTimeMs,
-                topBlockedDomains = sortedTop,
-                blockedByPageHost = pageMapSnapshot
-            ).also { updatedSnap = it }
+        // Keep lifetime counters in a mutable accumulator; only push to the StateFlow (which
+        // triggers UI recomposition) at most ~4 times per second to avoid jank on busy pages.
+        if (!accInitialized) {
+            val snap = _status.value
+            totalBlockedSessionAcc = snap.totalBlockedSession
+            sessionBytesSavedAcc = snap.sessionBytesSaved
+            sessionTimeSavedMsAcc = snap.sessionTimeSavedMs
+            lifetimeAdsBlockedAcc = snap.lifetimeAdsBlocked
+            lifetimeTrackersBlockedAcc = snap.lifetimeTrackersBlocked
+            lifetimeFingerprintingBlockedAcc = snap.lifetimeFingerprintingBlocked
+            lifetimeBytesSavedAcc = snap.lifetimeBytesSaved
+            lifetimeTimeSavedMsAcc = snap.lifetimeTimeSavedMs
+            accInitialized = true
         }
+        lifetimeAdsBlockedAcc += if (!isTracker) 1L else 0L
+        lifetimeTrackersBlockedAcc += if (isTracker) 1L else 0L
+        lifetimeFingerprintingBlockedAcc += if (isFingerprinting) 1L else 0L
+        lifetimeBytesSavedAcc += deltaBytes
+        lifetimeTimeSavedMsAcc += deltaTimeMs
+        totalBlockedSessionAcc += 1L
+        sessionBytesSavedAcc += deltaBytes
+        sessionTimeSavedMsAcc += deltaTimeMs
 
         val now = System.currentTimeMillis()
-        if (now - lastStatsFlushAt > 1500L) {
-            lastStatsFlushAt = now
-            persistLifetimeStats(
-                updatedSnap.lifetimeAdsBlocked,
-                updatedSnap.lifetimeTrackersBlocked,
-                updatedSnap.lifetimeFingerprintingBlocked,
-                updatedSnap.lifetimeBytesSaved,
-                updatedSnap.lifetimeTimeSavedMs,
-                sortedTop
-            )
+        if (now - lastStatusPushAt >= 250L) {
+            lastStatusPushAt = now
+            val sortedTop = topDomainCounts.entries
+                .sortedByDescending { it.value }
+                .take(MAX_TOP_DOMAINS)
+                .associate { it.key to it.value }
+            val pageMapSnapshot = pageStatsMap.toMap()
+            _status.update { snap ->
+                snap.copy(
+                    totalBlockedSession = totalBlockedSessionAcc,
+                    sessionBytesSaved = sessionBytesSavedAcc,
+                    sessionTimeSavedMs = sessionTimeSavedMsAcc,
+                    lifetimeAdsBlocked = lifetimeAdsBlockedAcc,
+                    lifetimeTrackersBlocked = lifetimeTrackersBlockedAcc,
+                    lifetimeFingerprintingBlocked = lifetimeFingerprintingBlockedAcc,
+                    lifetimeBytesSaved = lifetimeBytesSavedAcc,
+                    lifetimeTimeSavedMs = lifetimeTimeSavedMsAcc,
+                    topBlockedDomains = sortedTop,
+                    blockedByPageHost = pageMapSnapshot
+                )
+            }
+            if (now - lastStatsFlushAt > 1500L) {
+                lastStatsFlushAt = now
+                persistLifetimeStats(
+                    lifetimeAdsBlockedAcc,
+                    lifetimeTrackersBlockedAcc,
+                    lifetimeFingerprintingBlockedAcc,
+                    lifetimeBytesSavedAcc,
+                    lifetimeTimeSavedMsAcc,
+                    sortedTop
+                )
+            }
         }
     }
 
@@ -1265,6 +1294,7 @@ class AdblockManager(context: Context) {
     fun resetPrivacyStats() {
         pageStatsMap.clear()
         topDomainCounts.clear()
+        accInitialized = false
         prefs.edit()
             .putLong(KEY_LIFETIME_ADS, 0L)
             .putLong(KEY_LIFETIME_TRACKERS, 0L)
@@ -1295,7 +1325,7 @@ class AdblockManager(context: Context) {
 
     fun statsForUrl(url: String?): PageBlockStats {
         val host = AdblockRuleMatcher.normalizeHost(url) ?: return PageBlockStats()
-        return _status.value.blockedByPageHost[host] ?: PageBlockStats()
+        return pageStatsMap[host] ?: PageBlockStats()
     }
 
     fun isProtectedForUrl(url: String?): Boolean {

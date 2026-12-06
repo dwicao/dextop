@@ -100,6 +100,7 @@ class DextopApp : Application() {
         FaviconLoader.localProxyProvider = {
             localProxyBridge.currentProxy() to localProxyBridge.boundPort
         }
+        FaviconLoader.cacheDirProvider = { this@DextopApp.cacheDir }
 
         repository = BrowserRepository(this, activeProfile.id)
         downloader = MultiConnectionDownloader(this, repository).apply {
@@ -263,6 +264,19 @@ class DextopApp : Application() {
             )
             mcpServer.startIfEnabled()
             DextopMcpService.syncServiceState(this, mcpServer.state.value)
+
+            runCatching {
+                val branch = org.mozilla.geckoview.GeckoPreferenceController.PREF_BRANCH_USER
+                org.mozilla.geckoview.GeckoPreferenceController.setGeckoPrefs(
+                    listOf(
+                        org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                            "browser.cache.disk.capacity", 262144, branch
+                        ),
+                        org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                            "browser.cache.memory.capacity", 65536, branch
+                        )
+                    )
+                )
+            }
         }
-    }
 }

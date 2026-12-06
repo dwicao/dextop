@@ -1,5 +1,6 @@
 package com.dextop.browser.adblock
 
+import android.util.LruCache
 import java.net.URI
 import java.util.Locale
 
@@ -7,8 +8,18 @@ import java.util.Locale
  * Pure domain/host normalization and rule-matching helpers for Dextop AdShield.
  */
 object AdblockRuleMatcher {
+    private val hostCache = object : LruCache<String, String?>(256) {}
 
     fun normalizeHost(rawInput: String?): String? {
+        if (rawInput.isNullOrBlank()) return null
+        val key = rawInput.trim()
+        hostCache.get(key)?.let { return it }
+        val result = normalizeHostUncached(rawInput)
+        hostCache.put(key, result)
+        return result
+    }
+
+    private fun normalizeHostUncached(rawInput: String?): String? {
         if (rawInput.isNullOrBlank()) return null
         val trimmed = rawInput.trim().lowercase(Locale.ROOT)
         val candidate = if (trimmed.contains("://")) {

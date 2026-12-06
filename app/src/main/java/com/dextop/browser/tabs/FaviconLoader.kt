@@ -1,5 +1,6 @@
 package com.dextop.browser.tabs
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -7,6 +8,8 @@ import android.util.LruCache
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -26,6 +29,7 @@ object FaviconLoader {
     private const val MAX_ICON_BYTES = 512 * 1024
     private const val TIMEOUT_MS = 5_000
     private const val FAILED_TTL_MS = 5 * 60 * 1000L
+    private const val DISK_CACHE_DIR = "favicons"
     private val PNG_MAGIC = byteArrayOf(
         0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
     )
@@ -39,6 +43,9 @@ object FaviconLoader {
     private val bitmapCache = object : LruCache<String, Bitmap>(MAX_CACHED_ICONS) {}
     private val failedUrlTimestamps = ConcurrentHashMap<String, Long>()
     private val inFlightFetches = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+
+    @Volatile
+    var cacheDirProvider: (() -> java.io.File?)? = null
 
     /**
      * Provides the active profile's proxy config and local loopback bridge port so favicon fetches
@@ -75,6 +82,25 @@ object FaviconLoader {
         failedUrlTimestamps.clear()
     }
 
+    private fun readDiskCache(originKey: String): Bitmap? {
+        val f = diskCacheFile(originKey) ?: return null
+        if (!f.exists()) return null
+        return runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+    }
+
+    private fun writeDiskCache(originKey: String, bmp: Bitmap, isPrivate: Boolean) {
+        if (isPrivate) return
+        val f = diskCacheFile(originKey) ?: return
+        runCatching { FileOutputStream(f).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) } }
+    }
+
+    private fun diskCacheFile(originKey: String): java.io.File? {
+        val dir = cacheDirProvider?.invoke() ?: return null
+        val cacheDir = java.io.File(dir, DISK_CACHE_DIR)
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        return java.io.File(cacheDir, "${originKey.hashCode()}.png")
+    }
+
     suspend fun loadFavicon(
         pageUrl: String?,
         iconHintUrl: String?,
@@ -96,6 +122,7 @@ object FaviconLoader {
                 if (!isPrivate) {
                     bitmapCache.put(iconHintUrl, fromHint)
                     bitmapCache.put(originKey, fromHint)
+                    writeDiskCache(originKey, fromHint, false)
                 }
                 return@withContext fromHint
             }
@@ -103,6 +130,10 @@ object FaviconLoader {
 
         if (!isPrivate) {
             bitmapCache.get(originKey)?.let { return@withContext it }
+            readDiskCache(originKey)?.let { cached ->
+                bitmapCache.put(originKey, cached)
+                return@withContext cached
+            }
         }
 
         val defaultIcoUrl = "$originKey/favicon.ico"
@@ -110,6 +141,7 @@ object FaviconLoader {
         if (directIco != null) {
             if (!isPrivate) {
                 bitmapCache.put(originKey, directIco)
+                writeDiskCache(originKey, directIco, false)
             }
             return@withContext directIco
         }
@@ -125,6 +157,7 @@ object FaviconLoader {
                 val bmp = decodeIconFromUrlDedup(candidate, isPrivate = false)
                 if (bmp != null) {
                     bitmapCache.put(originKey, bmp)
+                    writeDiskCache(originKey, bmp, false)
                     return@withContext bmp
                 }
             }
