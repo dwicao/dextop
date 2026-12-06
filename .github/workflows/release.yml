@@ -36,11 +36,8 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
-
-      - name: Build release APK signed with AOSP testkey
-        run: ./gradlew assembleRelease
+      - name: Run unit tests and build release APK (single Gradle invocation)
+        run: ./gradlew testDebugUnitTest assembleRelease --parallel --build-cache
 
       - name: Verify AOSP testkey signature and checksum
         id: pkg

@@ -27,11 +27,8 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run unit tests
-        run: ./gradlew testDebugUnitTest
-
-      - name: Run Android Lint
-        run: ./gradlew lintDebug
+      - name: Run tests, lint and assemble (single Gradle invocation)
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --parallel --build-cache
 
       - name: Print Lint Errors on Failure
         if: failure()
@@ -40,9 +37,6 @@ jobs:
           if [ -f "$REPORT" ]; then
             cat "$REPORT"
           fi
-
-      - name: Assemble signed release APK (AOSP testkey)
-        run: ./gradlew assembleRelease
 
       - name: Verify AOSP testkey signature
         run: |
