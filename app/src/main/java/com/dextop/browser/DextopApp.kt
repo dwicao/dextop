@@ -265,19 +265,25 @@ class DextopApp : Application() {
             mcpServer.startIfEnabled()
             DextopMcpService.syncServiceState(this, mcpServer.state.value)
 
-            runCatching {
-                val branch = org.mozilla.geckoview.GeckoPreferenceController.PREF_BRANCH_USER
-                org.mozilla.geckoview.GeckoPreferenceController.setGeckoPrefs(
-                    listOf(
-                        org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
-                            "browser.cache.disk.capacity", 262144, branch
-                        ),
-                        org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
-                            "browser.cache.memory.capacity", 65536, branch
-                        )
+            tuneGeckoHttpCache()
+        }
+    }
+
+    @androidx.annotation.OptIn(markerClass = [org.mozilla.geckoview.ExperimentalGeckoViewApi::class])
+    @OptIn(org.mozilla.geckoview.ExperimentalGeckoViewApi::class)
+    private fun tuneGeckoHttpCache() {
+        runCatching {
+            val branch = org.mozilla.geckoview.GeckoPreferenceController.PREF_BRANCH_USER
+            org.mozilla.geckoview.GeckoPreferenceController.setGeckoPrefs(
+                listOf(
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                        "browser.cache.disk.capacity", 262144, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                        "browser.cache.memory.capacity", 65536, branch
                     )
                 )
-            }
+            )
         }
     }
 }
