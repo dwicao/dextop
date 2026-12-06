@@ -281,6 +281,15 @@ class DextopApp : Application() {
                     ),
                     org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
                         "browser.cache.memory.capacity", 65536, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                        "network.http.http2.enabled", true, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                        "network.http.spdy.enabled", true, branch
+                    ),
+                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                        "browser.cache.check_doc_frequency", 0, branch
                     )
                 )
             )

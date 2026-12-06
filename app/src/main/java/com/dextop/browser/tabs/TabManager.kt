@@ -442,6 +442,11 @@ class TabManager(
 
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
+            // Modern-browser behavior: keep at most a handful of live sessions;
+            // hibernate excess background tabs on every switch.
+            if (_tabs.value.size > 6) {
+                runCatching { hibernateBackgroundTabs(includeMediaTabs = false) }
+            }
             setActiveTabInternal(tabId)
         }
     }
