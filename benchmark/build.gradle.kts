@@ -1,5 +1,7 @@
 plugins {
-    alias(libs.plugins.android.test)
+    // AGP is already on the buildscript classpath via the root project; requesting a
+    // version here fails with "already on the classpath with an unknown version".
+    id("com.android.test")
 }
 
 androidTest {
