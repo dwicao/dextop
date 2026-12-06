@@ -1396,12 +1396,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 if (normalizedHost != null) {
                     val flags = StorageController.ClearFlags.COOKIES or
                         StorageController.ClearFlags.DOM_STORAGES or
-                        StorageController.ClearFlags.SITE_DATA or
-                        StorageController.ClearFlags.NETWORK_CACHE or
-                        StorageController.ClearFlags.IMAGE_CACHE or
                         StorageController.ClearFlags.AUTH_SESSIONS or
-                        StorageController.ClearFlags.PERMISSIONS or
-                        StorageController.ClearFlags.SITE_SETTINGS
+                        StorageController.ClearFlags.NETWORK_CACHE or
+                        StorageController.ClearFlags.IMAGE_CACHE
                     app.repository.clearSitePermissionsForHost(normalizedHost)
                     val tabId = tab.id
                     val started = tabManager.clearSiteDataForTab(tabId, flags) { ok ->

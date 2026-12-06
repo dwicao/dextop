@@ -563,14 +563,14 @@ class TabManager(
 
     /**
      * Clears all locally-stored data for the site of [tabId] (cookies, DOM storage,
-     * caches, permissions, site settings, auth tokens) and reloads the tab from a clean,
-     * logged-out slate.
+     * caches, auth tokens) and reloads the tab from a clean, logged-out slate — fast.
      *
-     * GeckoView requires every session for a site to be closed before clearing, otherwise
-     * the still-open page immediately re-accumulates the data we just removed — which is
-     * why calling `clearData*` on the live tab previously appeared to do nothing. We also
-     * clear by *base domain* (eTLD+1) rather than the exact host, so cookies owned by
-     * `.youtube.com` are removed even when the tab is on `www.youtube.com`.
+     * Speed comes from *not* tearing down and recreating the [GeckoSession] (which used to
+     * cost a full session close + open cycle). Instead we instantly unload the page to
+     * `about:blank` (no network) so the site's scripts/service workers can't re-write the
+     * data we're about to clear, clear by *base domain* (eTLD+1, covering subdomains and
+     * third-party storage so `.youtube.com` cookies die even on `www.youtube.com`), and
+     * reload the URL the instant the clear completes.
      *
      * @return true if clearing was started, false if the tab or its host could not be resolved.
      */
@@ -579,55 +579,28 @@ class TabManager(
         val host = AdblockRuleMatcher.normalizeHost(tab.url)
         if (host.isNullOrBlank()) return false
         val reloadUrl = tab.url.ifBlank { repository.homeUrl }
-        val isPrivate = tab.isPrivate
-        val desktopMode = tab.isDesktopMode
+        val session = tab.session
 
-        // Tear the current session down first so the open page cannot re-persist cleared data.
-        val oldSession = tab.session
+        // Unload the page immediately (about:blank is free — no network) so nothing can
+        // re-accumulate the data mid-clear. Gives instant visual feedback too.
         activeMediaSessions.remove(tabId)
-        callbacks.onSessionClosed(oldSession)
-        if (oldSession.isOpen) {
-            runCatching { oldSession.close() }
+        runCatching { session.loadUri("about:blank") }
+        updateTab(tabId) {
+            it.copy(isLoading = true, progress = 0, canGoBack = false, canGoForward = false)
         }
 
-        // Swap the tab onto a fresh session that has never seen the site's data.
-        val freshSession = createConfiguredSession(isPrivate = isPrivate, desktopMode = desktopMode)
-        wireSessionDelegates(tab.id, freshSession)
-        freshSession.open(runtime)
-        updateTab(tab.id) {
-            it.copy(
-                session = freshSession,
-                sessionState = null,
-                isLoading = false,
-                progress = 0,
-                hasCrashed = false,
-                crashCount = 0,
-                isHibernated = false,
-                isMediaPlaying = false,
-                canGoBack = false,
-                canGoForward = false
-            )
-        }
-        if (tab.id == _activeTabId.value) {
-            runCatching {
-                freshSession.setActive(true)
-                freshSession.setFocused(true)
-            }
-        }
-
-        // Clear by base domain (Gecko resolves the eTLD+1 from the host, covering subdomains
-        // and third-party storage), then load the URL fresh once clearing has finished.
+        // Clear by base domain, then reload the moment it finishes.
         runtime.storageController.clearDataFromBaseDomain(host, flags).accept(
             {
                 mainLooperHandler.post {
                     onComplete(true)
-                    runCatching { freshSession.loadUri(reloadUrl) }
+                    runCatching { session.loadUri(reloadUrl) }
                 }
             },
-            { err ->
+            {
                 mainLooperHandler.post {
                     onComplete(false)
-                    runCatching { freshSession.loadUri(reloadUrl) }
+                    runCatching { session.loadUri(reloadUrl) }
                 }
             }
         )

@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.51",
-  "versionCode": 52,
-  "tag": "v1.0.51",
+  "versionName": "1.0.52",
+  "versionCode": 53,
+  "tag": "v1.0.52",
   "geckoviewVersion": "161.0.20261118180411",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.51/Dextop-v1.0.51-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.51/Dextop-v1.0.51-release.apk.sha256",
-  "releaseNotes": "Clear Site Data now truly signs you out: closes the tab's session before clearing (so the open page can't re-accumulate cookies) and clears by base domain (eTLD+1), removing .youtube.com cookies even when on www.youtube.com, then reloads a clean logged-out page.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.52/Dextop-v1.0.52-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.52/Dextop-v1.0.52-release.apk.sha256",
+  "releaseNotes": "Clear Site Data is now blazingly fast: reuses the existing tab session instead of tearing it down and recreating it, instantly unloads to about:blank, clears only the essential sign-out data (cookies, DOM storage, auth tokens, caches) by base domain, and reloads the moment the clear finishes.",
   "publishedAt": "2026-12-06"
 }
