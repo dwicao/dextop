@@ -35,7 +35,7 @@ class BrowserRepository(
         private const val MAX_HISTORY_ITEMS = 300
         private const val MAX_DOWNLOAD_ITEMS = 100
         private const val MAX_SAVED_TABS = 40
-        private const val MAX_SESSION_STATE_CHARS = 131_072
+        private const val MAX_SESSION_STATE_CHARS = 32_768
 
         internal fun resolveDesktopModeMigration(
             storedRaw: String?,

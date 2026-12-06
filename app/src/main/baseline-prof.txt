@@ -1,0 +1,34 @@
+# Dextop curated startup baseline profile.
+# AGP compiles this into baseline.prof; profileinstaller hands it to ART on install/update
+# so the cold-start path is AOT-compiled instead of interpreted/JIT'd.
+HSPLcom/dextop/browser/DextopApp;->onCreate()V
+HSPLcom/dextop/browser/ui/BrowserActivity;->onCreate(Landroid/os/Bundle;)V
+
+# Application bootstrap / configuration
+Lcom/dextop/browser/DextopApp;
+Lcom/dextop/browser/adblock/AdblockManager;
+Lcom/dextop/browser/adblock/AdblockRuleMatcher;
+Lcom/dextop/browser/adblock/FingerprintProfileEngine;
+Lcom/dextop/browser/adblock/FilterListRepository;
+Lcom/dextop/browser/adblock/AbpFilterEngine;
+Lcom/dextop/browser/adblock/DesktopFontInstaller;
+Lcom/dextop/browser/adblock/ObliviousHttpRelayBridge;
+Lcom/dextop/browser/dex/DexEnvironment;
+Lcom/dextop/browser/data/BrowserRepository;
+Lcom/dextop/browser/data/BrowserModels;
+Lcom/dextop/browser/profiles/ProfileManager;
+Lcom/dextop/browser/profiles/BrowserProfileModels;
+Lcom/dextop/browser/profiles/LocalProxyBridge;
+Lcom/dextop/browser/extensions/ExtensionManager;
+
+# Tab lifecycle + first restore / first render
+Lcom/dextop/browser/tabs/TabManager;
+Lcom/dextop/browser/tabs/BrowserTab;
+Lcom/dextop/browser/tabs/FaviconLoader;
+Lcom/dextop/browser/ui/BrowserActivity;
+Lcom/dextop/browser/ui/TabStripAdapter;
+Lcom/dextop/browser/ui/TabStripAdapter$TabUiItem;
+Lcom/dextop/browser/ui/BookmarksBarAdapter;
+Lcom/dextop/browser/ui/ShieldUiController;
+Lcom/dextop/browser/ui/ProfileUiController;
+Lcom/dextop/browser/ui/OmniboxSuggestionAdapter;

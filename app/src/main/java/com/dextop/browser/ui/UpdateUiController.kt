@@ -17,6 +17,7 @@ import com.dextop.browser.update.UpdateChecker
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,6 +43,8 @@ class UpdateUiController(
     fun maybeRunStartupUpdateCheck() {
         if (!UpdateChecker.shouldRunPeriodicCheck(activity)) return
         lifecycleScope.launch {
+            // Don't compete with the first page load / Gecko startup for network + threads.
+            delay(4_000L)
             val update = UpdateChecker.checkForUpdate()
             UpdateChecker.markChecked(activity)
             if (update != null && isAlive()) {

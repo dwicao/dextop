@@ -56,7 +56,9 @@ import com.dextop.browser.DextopApp
 import com.dextop.browser.R
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.AdblockRuleMatcher
+import com.dextop.browser.adblock.AdblockStatus
 import com.dextop.browser.adblock.BuiltinFilterList
+import com.dextop.browser.adblock.FilterListSummaryState
 import com.dextop.browser.adblock.ColorSchemeOverride
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
@@ -138,6 +140,31 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var tabStripAdapter: TabStripAdapter
     private lateinit var bookmarksBarAdapter: BookmarksBarAdapter
     private var lastObservedProfileId: String = ""
+
+    /**
+     * Everything renderActiveTab() touches except progress. Progress ticks are frequent; when
+     * this key is unchanged we only update the progress bar and skip all other View mutations.
+     */
+    private data class ChromeBindKey(
+        val sessionIdentity: Int,
+        val tabId: String,
+        val url: String,
+        val canGoBack: Boolean,
+        val canGoForward: Boolean,
+        val hasCrashed: Boolean,
+        val isBlankNewTab: Boolean,
+        val isLoading: Boolean,
+        val isSecure: Boolean,
+        val isPrivate: Boolean,
+        val isDesktopMode: Boolean,
+        val isProtected: Boolean,
+        val totalOnPage: Int,
+        val isBookmarked: Boolean,
+        val adStatus: AdblockStatus,
+        val filterListState: FilterListSummaryState
+    )
+
+    private var lastChromeBind: ChromeBindKey? = null
 
     private lateinit var dexState: DexState
     private var isFullscreen = false
@@ -225,12 +252,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         app.adblockManager.setFaviconListener(attachedFaviconListener)
         app.adblockManager.setOpenTabListener(attachedOpenTabListener)
         promptHelper = GeckoPromptHelper(this, app.repository)
-        dexState = DexEnvironment.inspect(
-            context = this,
-            config = resources.configuration,
-            preference = app.repository.desktopModePreference,
-            inDesktopWindow = isInCaptionBarMode
-        )
+        // DexState is precomputed in DextopApp.onCreate(); avoid a second environment scan.
+        dexState = app.initialDexState
 
         tabManager = TabManager(
             context = this,
@@ -994,6 +1017,38 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         tabManager.ensureActiveSessionNotified(tab.session)
 
+        val showBlankShieldDashboard = !tab.hasCrashed && UrlResolver.isBlankNewTabUrl(tab.url)
+        val isProtected = AdblockRuleMatcher.isSiteProtected(
+            tab.url, globalAdblockEnabled, allowlistedHosts
+        )
+        val stats = app.adblockManager.statsForUrl(tab.url)
+        val totalOnPage = maxOf(stats.count, tab.nativeBlockedCount)
+        val isBookmarked = app.repository.isBookmarked(tab.url)
+        val bindKey = ChromeBindKey(
+            sessionIdentity = System.identityHashCode(tab.session),
+            tabId = tab.id,
+            url = tab.url,
+            canGoBack = tab.canGoBack,
+            canGoForward = tab.canGoForward,
+            hasCrashed = tab.hasCrashed,
+            isBlankNewTab = showBlankShieldDashboard,
+            isLoading = tab.isLoading,
+            isSecure = tab.isSecure,
+            isPrivate = tab.isPrivate,
+            isDesktopMode = tab.isDesktopMode,
+            isProtected = isProtected,
+            totalOnPage = totalOnPage,
+            isBookmarked = isBookmarked,
+            adStatus = adStatus,
+            filterListState = filterListState
+        )
+        if (lastChromeBind == bindKey) {
+            // Progress is the only thing that changes on most emissions — skip all other work.
+            binding.progressBar.progress = tab.progress
+            return
+        }
+        lastChromeBind = bindKey
+
         if (!binding.etOmnibox.hasFocus() && binding.etOmnibox.text?.toString() != tab.url) {
             isSyncingOmniboxText = true
             binding.etOmnibox.setText(tab.url)
@@ -1011,7 +1066,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         binding.tabCrashOverlay.visibility = if (tab.hasCrashed) View.VISIBLE else View.GONE
 
-        val showBlankShieldDashboard = !tab.hasCrashed && UrlResolver.isBlankNewTabUrl(tab.url)
         binding.blankTabShieldOverlay.visibility = if (showBlankShieldDashboard) View.VISIBLE else View.GONE
         if (showBlankShieldDashboard) {
             shieldUiController.bindShieldImpactSection(binding.blankShieldImpactSection, adStatus)
@@ -1061,13 +1115,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             if (tab.isDesktopMode) R.drawable.ic_desktop else R.drawable.ic_phone
         )
 
-        val isProtected = AdblockRuleMatcher.isSiteProtected(
-            tab.url,
-            globalAdblockEnabled,
-            allowlistedHosts
-        )
-        val stats = app.adblockManager.statsForUrl(tab.url)
-        val totalOnPage = maxOf(stats.count, tab.nativeBlockedCount)
         binding.tvAdShieldCount.text = totalOnPage.toString()
 
         val shieldColor = ContextCompat.getColor(
@@ -1086,7 +1133,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             )
         )
 
-        val isBookmarked = app.repository.isBookmarked(tab.url)
         binding.btnBookmarkStar.setImageResource(
             if (isBookmarked) R.drawable.ic_star_filled else R.drawable.ic_star
         )

@@ -38,6 +38,7 @@ import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 interface TabSessionCallbacks {
     fun onExternalDownload(response: WebResponse, pageUrl: String? = null, isPrivate: Boolean = false)
@@ -91,6 +92,9 @@ class TabManager(
     private var lastNotifiedWasOpen = false
     private val persistHandler = Handler(Looper.getMainLooper())
     private val persistRunnable = Runnable { persistOpenTabsNow() }
+    private val persistExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "dextop-tab-persist").apply { isDaemon = true }
+    }
     var persistSessionEnabled: Boolean = true
     @Volatile
     var activeContextId: String? = null
@@ -189,21 +193,25 @@ class TabManager(
         }
         val activeId = _activeTabId.value
         val activeIndex = nonPrivateTabs.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
-        val savedRecords = nonPrivateTabs.map { tab ->
-            SavedTabRecord(
-                url = tab.url.ifBlank { repository.homeUrl },
-                title = tab.title,
-                isDesktopMode = tab.isDesktopMode,
-                isPinned = tab.isPinned,
-                sessionStateJson = tab.sessionState?.toString()
+        // Marshalling SessionState to JSON can be large; do it off the main thread. Only the
+        // active tab keeps its state — background tabs are restored from their URL instead.
+        persistExecutor.execute {
+            val savedRecords = nonPrivateTabs.map { tab ->
+                SavedTabRecord(
+                    url = tab.url.ifBlank { repository.homeUrl },
+                    title = tab.title,
+                    isDesktopMode = tab.isDesktopMode,
+                    isPinned = tab.isPinned,
+                    sessionStateJson = if (tab.id == activeId) tab.sessionState?.toString() else null
+                )
+            }
+            repository.saveOpenTabsSession(
+                SavedSessionSnapshot(
+                    tabs = savedRecords,
+                    activeIndex = activeIndex
+                )
             )
         }
-        repository.saveOpenTabsSession(
-            SavedSessionSnapshot(
-                tabs = savedRecords,
-                activeIndex = activeIndex
-            )
-        )
     }
 
     fun persistOpenTabsSync() {
@@ -224,7 +232,7 @@ class TabManager(
                 title = tab.title,
                 isDesktopMode = tab.isDesktopMode,
                 isPinned = tab.isPinned,
-                sessionStateJson = tab.sessionState?.toString()
+                sessionStateJson = if (tab.id == activeId) tab.sessionState?.toString() else null
             )
         }
         repository.saveOpenTabsSessionSync(
@@ -274,8 +282,15 @@ class TabManager(
         val pref = repository.desktopModePreference
         val rawActiveIdx = snapshot.activeIndex.coerceIn(snapshot.tabs.indices)
         val restored = snapshot.tabs.mapIndexed { index, record ->
-            val parsedState = record.sessionStateJson?.let { raw ->
-                runCatching { GeckoSession.SessionState.fromString(raw) }.getOrNull()
+            // Only the foreground tab needs its serialized session state at cold start.
+            // Parsing it for every background tab is expensive (up to ~131 KB each) and those
+            // tabs are hibernated anyway — they simply reload their URL when first selected.
+            val parsedState = if (index == rawActiveIdx) {
+                record.sessionStateJson?.let { raw ->
+                    runCatching { GeckoSession.SessionState.fromString(raw) }.getOrNull()
+                }
+            } else {
+                null
             }
             val effectiveDesktop = when (pref) {
                 com.dextop.browser.dex.DesktopModePreference.ALWAYS_DESKTOP -> true

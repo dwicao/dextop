@@ -493,6 +493,16 @@ class AdblockManager(context: Context) {
     @Volatile
     private var lastSyncedNativePrefSpecs: List<GeckoPrefSpec>? = null
 
+    /** Set during cold start so pref/bridge work is deferred until after the first frame. */
+    @Volatile
+    var deferNativeSync: Boolean = false
+
+    // Cached bridge state: avoids reopening the local proxy / OHTTP relay (socket + threads +
+    // warm-up request) on every tab switch when nothing relevant actually changed.
+    private var lastAppliedProxy: com.dextop.browser.profiles.ProxyConfig? = null
+    private var lastOhttpUpstream: String? = null
+    private var lastOhttpLocalUri: String = ""
+
     var geminiMcpHandler: (suspend (JSONObject) -> JSONObject)? = null
     var onProfileFingerprintMutated: ((AdblockStatus) -> Unit)? = null
 
@@ -507,7 +517,11 @@ class AdblockManager(context: Context) {
      * Applies a complete [BrowserProfile] (fingerprint, GPU, CPU, screen, locale, TZ, geolocation,
      * WebRTC, and upstream Proxy) into AdblockManager, LocalProxyBridge, GeckoRuntime, and WebExtension.
      */
-    fun applyProfile(profile: BrowserProfile, runtime: GeckoRuntime? = attachedRuntime) {
+    fun applyProfile(
+        profile: BrowserProfile,
+        runtime: GeckoRuntime? = attachedRuntime,
+        deferNativeSync: Boolean = false
+    ) {
         activeProfileId = profile.id.ifBlank { BrowserProfile.DEFAULT_PROFILE_ID }
         val allowlistKey = scopedPrefKey(activeProfileId, KEY_ALLOWLIST)
         val customRulesKey = scopedPrefKey(activeProfileId, KEY_CUSTOM_RULES)
@@ -562,9 +576,12 @@ class AdblockManager(context: Context) {
         )
         persistStartupEnv(profile.timezoneOverride, profile.localeOverride, profile.screenPreset.name)
         lastSyncedNativePrefSpecs = null
+        lastAppliedProxy = null
+        lastOhttpUpstream = null
+        lastOhttpLocalUri = ""
         if (runtime != null) {
             applyRuntimePrivacySettings(runtime)
-        } else {
+        } else if (!deferNativeSync) {
             syncNativeFingerprintPrefs(lastDesktopModeForSync)
         }
         pushConfigToExtension()
@@ -831,29 +848,48 @@ class AdblockManager(context: Context) {
     }
 
     fun syncNativeFingerprintPrefs(desktopMode: Boolean = lastDesktopModeForSync) {
+        if (deferNativeSync) return
         val desktopChanged = lastDesktopModeForSync != desktopMode
         lastDesktopModeForSync = desktopMode
         val snap = _status.value
         val config = snap.toShieldConfig(desktopMode)
         val proxyActive = snap.activeProxy.isEnabled
-        val localProxyPort = if (proxyActive) {
+        // Re-configuring the local proxy opens/rebinds sockets; only do it when the config changed.
+        val localProxyPort = if (lastAppliedProxy == snap.activeProxy) {
+            proxyBridge?.boundPort ?: 0
+        } else if (proxyActive) {
+            lastAppliedProxy = snap.activeProxy
             runCatching { proxyBridge?.configure(snap.activeProxy) ?: 0 }.getOrDefault(0)
         } else {
-            proxyBridge?.configure(ProxyConfig())
+            lastAppliedProxy = snap.activeProxy
+            runCatching { proxyBridge?.configure(ProxyConfig()) }
             0
         }
+        // ensureStarted() opens a ServerSocket, a thread pool and a warm-up request. Cache the
+        // resolved local URI so repeated calls (e.g. tab switches) are cheap no-ops.
         val effectiveRelayUri = if (
             !proxyActive &&
             snap.isOhttpDnsActive &&
             snap.activeOhttpRelayUri.startsWith("https://", ignoreCase = true)
         ) {
-            runCatching { ohttpRelayBridge.ensureStarted(snap.activeOhttpRelayUri) }
-                .getOrElse { err ->
-                    WebDebugLogger.log("OHTTP_DNS", "Bridge start failed: ${err.message}")
-                    snap.activeOhttpRelayUri
-                }
+            if (lastOhttpUpstream == snap.activeOhttpRelayUri && lastOhttpLocalUri.isNotBlank()) {
+                lastOhttpLocalUri
+            } else {
+                val started = runCatching { ohttpRelayBridge.ensureStarted(snap.activeOhttpRelayUri) }
+                    .getOrElse { err ->
+                        WebDebugLogger.log("OHTTP_DNS", "Bridge start failed: ${err.message}")
+                        snap.activeOhttpRelayUri
+                    }
+                lastOhttpUpstream = snap.activeOhttpRelayUri
+                lastOhttpLocalUri = started
+                started
+            }
         } else {
-            ohttpRelayBridge.stop()
+            if (lastOhttpUpstream != null || lastOhttpLocalUri.isNotBlank()) {
+                ohttpRelayBridge.stop()
+                lastOhttpUpstream = null
+                lastOhttpLocalUri = ""
+            }
             snap.activeOhttpRelayUri
         }
         val ohttpSpecs = if (proxyActive) {

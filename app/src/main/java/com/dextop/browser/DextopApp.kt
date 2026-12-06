@@ -2,6 +2,8 @@ package com.dextop.browser
 
 import android.app.Application
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.system.Os
 import com.dextop.browser.adblock.AdblockManager
 import com.dextop.browser.adblock.ColorSchemeOverride
@@ -16,6 +18,7 @@ import com.dextop.browser.crash.CrashLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.MultiConnectionDownloader
 import com.dextop.browser.dex.DexEnvironment
+import com.dextop.browser.dex.DexState
 import com.dextop.browser.extensions.ExtensionManager
 import com.dextop.browser.mcp.DextopMcpBridge
 import com.dextop.browser.mcp.DextopMcpServer
@@ -60,6 +63,12 @@ class DextopApp : Application() {
     lateinit var geminiMcpBridge: GeminiMcpBridge
         private set
 
+    /** Precomputed in Application so BrowserActivity doesn't re-inspect the environment. */
+    lateinit var initialDexState: DexState
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
@@ -80,11 +89,11 @@ class DextopApp : Application() {
         }
 
         localProxyBridge = LocalProxyBridge()
-        adblockManager = AdblockManager(this)
+        adblockManager = AdblockManager(this).apply { deferNativeSync = true }
         profileManager = ProfileManager(this, adblockManager.status.value)
         val activeProfile = profileManager.activeProfile.value
         adblockManager.attachProxyBridge(localProxyBridge)
-        adblockManager.applyProfile(activeProfile, runtime = null)
+        adblockManager.applyProfile(activeProfile, runtime = null, deferNativeSync = true)
         adblockManager.onProfileFingerprintMutated = { st ->
             profileManager.syncFromAdblockStatus(st)
         }
@@ -112,6 +121,7 @@ class DextopApp : Application() {
             config = resources.configuration,
             preference = repository.desktopModePreference
         )
+        this.initialDexState = initialDexState
         val initialShieldConfig = status.toShieldConfig(initialDexState.effectiveDesktopUserAgent)
         val effectiveTz = status.timezoneOverride.ifBlank { startupEnv.timezoneOverride }
         val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(initialShieldConfig)
@@ -206,16 +216,10 @@ class DextopApp : Application() {
             )
         }
         adblockManager.installAndAttach(geckoRuntime)
-        adblockManager.syncNativeFingerprintPrefs(initialDexState.effectiveDesktopUserAgent)
-        TabManager.syncNativeIdentityPrefs(
-            desktopMode = initialDexState.effectiveDesktopUserAgent,
-            stealthModeEnabled = status.stealthModeEnabled,
-            identityPreset = status.identityPreset,
-            fingerprintingMode = status.fingerprintingMode,
-            customUserAgent = activeProfile.customUserAgent
-        )
         extensionManager.attach(geckoRuntime)
 
+        // MCP objects must exist before BrowserActivity.onCreate() reads them, but starting the
+        // loopback server and applying the full native pref set are not needed for the first frame.
         mcpBridge = DextopMcpBridge(this)
         mcpServer = DextopMcpServer(this) { toolName, args ->
             mcpBridge.executeTool(toolName, args)
@@ -246,7 +250,19 @@ class DextopApp : Application() {
         adblockManager.geminiMcpHandler = { req ->
             geminiMcpBridge.handleExtensionAction(req)
         }
-        mcpServer.startIfEnabled()
-        DextopMcpService.syncServiceState(this, mcpServer.state.value)
+
+        mainHandler.post {
+            adblockManager.deferNativeSync = false
+            adblockManager.syncNativeFingerprintPrefs(initialDexState.effectiveDesktopUserAgent)
+            TabManager.syncNativeIdentityPrefs(
+                desktopMode = initialDexState.effectiveDesktopUserAgent,
+                stealthModeEnabled = status.stealthModeEnabled,
+                identityPreset = status.identityPreset,
+                fingerprintingMode = status.fingerprintingMode,
+                customUserAgent = activeProfile.customUserAgent
+            )
+            mcpServer.startIfEnabled()
+            DextopMcpService.syncServiceState(this, mcpServer.state.value)
+        }
     }
 }
