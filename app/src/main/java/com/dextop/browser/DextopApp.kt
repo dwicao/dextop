@@ -308,9 +308,6 @@ class DextopApp : Application() {
                     ),
                     org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setBoolPref(
                         "browser.cache.use_new_backend", true, branch
-                    ),
-                    org.mozilla.geckoview.GeckoPreferenceController.SetGeckoPreference.setStringPref(
-                        "network.trr.excluded-domains", "youtube.com,youtube-nocookie.com,google.com,googlevideo.com,ytimg.com,gstatic.com,googleapis.com", branch
                     )
                 )
             )

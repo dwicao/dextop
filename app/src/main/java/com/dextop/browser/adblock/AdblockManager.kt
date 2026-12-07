@@ -288,12 +288,6 @@ class AdblockManager(context: Context) {
         private const val KEY_LIFETIME_TIME_MS = "lifetime_time_saved_ms"
         private const val KEY_TOP_BLOCKED_DOMAINS = "top_blocked_domains_json"
         private const val KEY_ALLOWLIST = "allowlisted_hosts"
-        // Domains that require compatibility mode (no OHTTP, no fingerprinting interference)
-        // to avoid 403 errors on their internal APIs (e.g. YouTube's youtubei/v1/next).
-        private val COMPATIBILITY_DOMAINS = setOf(
-            "youtube.com", "youtube-nocookie.com", "google.com", "googlevideo.com",
-            "ytimg.com", "gstatic.com", "googleapis.com", "googleusercontent.com"
-        )
         private const val KEY_CUSTOM_RULES = "custom_blocked_domains"
         private const val MAX_RECENT_DOMAINS = 25
         private const val MAX_TOP_DOMAINS = 40
@@ -531,7 +525,7 @@ class AdblockManager(context: Context) {
         activeProfileId = profile.id.ifBlank { BrowserProfile.DEFAULT_PROFILE_ID }
         val allowlistKey = scopedPrefKey(activeProfileId, KEY_ALLOWLIST)
         val customRulesKey = scopedPrefKey(activeProfileId, KEY_CUSTOM_RULES)
-        val profileAllowlist = (prefs.getStringSet(allowlistKey, emptySet())?.toSet() ?: emptySet()) + COMPATIBILITY_DOMAINS
+        val profileAllowlist = prefs.getStringSet(allowlistKey, emptySet())?.toSet() ?: emptySet()
         val profileCustomRules = prefs.getStringSet(customRulesKey, emptySet())?.toSet() ?: emptySet()
 
         val nextProxy = profile.proxy
@@ -770,7 +764,7 @@ class AdblockManager(context: Context) {
             lifetimeBytesSaved = prefs.getLong(KEY_LIFETIME_BYTES, 0L),
             lifetimeTimeSavedMs = prefs.getLong(KEY_LIFETIME_TIME_MS, 0L),
             topBlockedDomains = topDomainsMap,
-            allowlistedHosts = (prefs.getStringSet(KEY_ALLOWLIST, emptySet())?.toSet() ?: emptySet()) + COMPATIBILITY_DOMAINS,
+            allowlistedHosts = prefs.getStringSet(KEY_ALLOWLIST, emptySet())?.toSet() ?: emptySet(),
             customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_RULES, emptySet())?.toSet() ?: emptySet()
         )
     }

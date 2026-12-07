@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.59",
-  "versionCode": 60,
-  "tag": "v1.0.59",
+  "versionName": "1.0.60",
+  "versionCode": 61,
+  "tag": "v1.0.60",
   "geckoviewVersion": "161.0.20261130185826",
   "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk",
   "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk.sha256",
-  "releaseNotes": "Hotfix: YouTube comments/recommendations 403 - exclude Google/YouTube domains from OHTTP DNS + disable ad blocking for compatibility.",
+  "releaseNotes": "Revert YouTube 403 workaround: restore OHTTP DNS and ad blocking for Google/YouTube domains.",
   "publishedAt": "2026-12-07"
 }
