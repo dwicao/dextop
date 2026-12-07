@@ -1564,7 +1564,7 @@ class AdblockManager(context: Context) {
         return nowProtected
     }
 
-    private const val KEY_OHTTP_BYPASS = "ohttp_bypass_domains"
+    private val KEY_OHTTP_BYPASS = "ohttp_bypass_domains"
 
     fun addOhttpBypassDomain(url: String?): Boolean {
         val host = AdblockRuleMatcher.normalizeHost(url) ?: return false
