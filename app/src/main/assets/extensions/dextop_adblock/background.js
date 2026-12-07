@@ -1149,6 +1149,20 @@ browser.webRequest.onCompleted.addListener(
         false
       );
     }
+    // Smart OHTTP bypass: if a 403 is detected on a non-ad request while OHTTP is active,
+    // notify native to add the domain to the per-domain OHTTP bypass list.
+    if (status === 403 && nativePort) {
+      try {
+        const host = extractHost(url);
+        if (host) {
+          nativePort.postMessage({
+            type: "ohttpBypass",
+            isPrivate: false,
+            host: host
+          });
+        }
+      } catch (e) {}
+    }
   },
   { urls: ["<all_urls>"] }
 );

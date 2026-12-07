@@ -145,6 +145,7 @@ data class AdblockStatus(
     val lifetimeTimeSavedMs: Long = 0L,
     val topBlockedDomains: Map<String, Int> = emptyMap(),
     val allowlistedHosts: Set<String> = emptySet(),
+    val ohttpBypassDomains: Set<String> = emptySet(),
     val customBlockedDomains: Set<String> = emptySet(),
     val blockedByPageHost: Map<String, PageBlockStats> = emptyMap()
 ) {
@@ -332,12 +333,14 @@ class AdblockManager(context: Context) {
             val effectiveRelay = relayUriOverride?.trim()?.takeIf { it.isNotEmpty() }
                 ?: status.activeOhttpRelayUri
             return if (status.isOhttpDnsActive && effectiveRelay.isNotBlank()) {
+                val excludedDomains = status.ohttpBypassDomains.joinToString(",")
                 listOf(
                     GeckoPrefSpec("network.trr.useGET", GeckoPrefValue.Bool(false)),
                     GeckoPrefSpec("network.trr.ohttp.relay_uri", GeckoPrefValue.Str(effectiveRelay)),
                     GeckoPrefSpec("network.trr.ohttp.config_uri", GeckoPrefValue.Str(status.activeOhttpConfigUri)),
                     GeckoPrefSpec("network.trr.ohttp.uri", GeckoPrefValue.Str(status.activeOhttpTargetUri)),
-                    GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(true))
+                    GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(true)),
+                    GeckoPrefSpec("network.trr.excluded-domains", GeckoPrefValue.Str(excludedDomains))
                 )
             } else {
                 listOf(
@@ -345,7 +348,8 @@ class AdblockManager(context: Context) {
                     GeckoPrefSpec("network.trr.useGET", null),
                     GeckoPrefSpec("network.trr.ohttp.relay_uri", null),
                     GeckoPrefSpec("network.trr.ohttp.config_uri", null),
-                    GeckoPrefSpec("network.trr.ohttp.uri", null)
+                    GeckoPrefSpec("network.trr.ohttp.uri", null),
+                    GeckoPrefSpec("network.trr.excluded-domains", null)
                 )
             }
         }
@@ -527,6 +531,7 @@ class AdblockManager(context: Context) {
         val customRulesKey = scopedPrefKey(activeProfileId, KEY_CUSTOM_RULES)
         val profileAllowlist = prefs.getStringSet(allowlistKey, emptySet())?.toSet() ?: emptySet()
         val profileCustomRules = prefs.getStringSet(customRulesKey, emptySet())?.toSet() ?: emptySet()
+        val profileOhttpBypass = prefs.getStringSet(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS), emptySet())?.toSet() ?: emptySet()
 
         val nextProxy = profile.proxy
         if (nextProxy.isEnabled) {
@@ -572,6 +577,7 @@ class AdblockManager(context: Context) {
             geolocation = profile.geolocation,
             activeProxy = nextProxy,
             allowlistedHosts = profileAllowlist,
+            ohttpBypassDomains = profileOhttpBypass,
             customBlockedDomains = profileCustomRules
         )
         persistStartupEnv(profile.timezoneOverride, profile.localeOverride, profile.screenPreset.name)
@@ -765,6 +771,7 @@ class AdblockManager(context: Context) {
             lifetimeTimeSavedMs = prefs.getLong(KEY_LIFETIME_TIME_MS, 0L),
             topBlockedDomains = topDomainsMap,
             allowlistedHosts = prefs.getStringSet(KEY_ALLOWLIST, emptySet())?.toSet() ?: emptySet(),
+            ohttpBypassDomains = prefs.getStringSet(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS), emptySet())?.toSet() ?: emptySet(),
             customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_RULES, emptySet())?.toSet() ?: emptySet()
         )
     }
@@ -1056,6 +1063,13 @@ class AdblockManager(context: Context) {
                 val msg = json.optString("message", "")
                 if (msg.isNotBlank()) {
                     WebDebugLogger.log(cat, msg)
+                }
+            }
+            "ohttpBypass" -> {
+                if (json.optBoolean("isPrivate", false)) return
+                val host = json.optString("host", "")
+                if (host.isNotBlank()) {
+                    addOhttpBypassDomain(host)
                 }
             }
             "fingerprintingBlocked" -> {
@@ -1548,6 +1562,49 @@ class AdblockManager(context: Context) {
         _status.value = _status.value.copy(allowlistedHosts = current.toSet())
         pushConfigToExtension()
         return nowProtected
+    }
+
+    private const val KEY_OHTTP_BYPASS = "ohttp_bypass_domains"
+
+    fun addOhttpBypassDomain(url: String?): Boolean {
+        val host = AdblockRuleMatcher.normalizeHost(url) ?: return false
+        val current = _status.value.ohttpBypassDomains.toMutableSet()
+        val added = current.add(host)
+        if (added) {
+            prefs.edit().putStringSet(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS), current).apply()
+            _status.value = _status.value.copy(ohttpBypassDomains = current.toSet())
+            attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        }
+        return added
+    }
+
+    fun removeOhttpBypassDomain(url: String?): Boolean {
+        val host = AdblockRuleMatcher.normalizeHost(url) ?: return false
+        val current = _status.value.ohttpBypassDomains.toMutableSet()
+        val removed = current.remove(host)
+        if (removed) {
+            prefs.edit().putStringSet(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS), current).apply()
+            _status.value = _status.value.copy(ohttpBypassDomains = current.toSet())
+            attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        }
+        return removed
+    }
+
+    fun clearOhttpBypassDomains() {
+        prefs.edit().remove(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS)).apply()
+        _status.value = _status.value.copy(ohttpBypassDomains = emptySet())
+    }
+
+    fun cycleOhttpProvider(): ObliviousDnsPreset {
+        val current = _status.value.obliviousDnsPreset
+        val presets = ObliviousDnsPreset.entries.filter { it != ObliviousDnsPreset.CUSTOM }
+        val nextIndex = (presets.indexOf(current) + 1) % presets.size
+        val next = presets[nextIndex]
+        prefs.edit().putString(KEY_OHTTP_DNS_PRESET, next.name).apply()
+        _status.value = _status.value.copy(obliviousDnsPreset = next)
+        attachedRuntime?.let { applyRuntimePrivacySettings(it) }
+        pushConfigToExtension()
+        return next
     }
 
     fun addCustomBlockedDomain(rawDomain: String): Boolean {
