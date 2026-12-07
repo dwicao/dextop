@@ -145,6 +145,10 @@ class TabManager(
             }
         }
         _activeTabId.value = tabId
+        if (tabId != null) {
+            val now = System.currentTimeMillis()
+            updateTab(tabId) { it.copy(lastActiveAtMs = now) }
+        }
         val nextTab = _tabs.value.firstOrNull { it.id == tabId }
         if (nextTab != null) {
             ensureSessionOpened(nextTab, restoreContent = true)
@@ -157,6 +161,8 @@ class TabManager(
             adblockManager.syncNativeFingerprintPrefs(nextTab.isDesktopMode)
         }
         syncActiveTabForExtensions()
+        // Gentle cap: only LRU sessions beyond MAX_LIVE_SESSIONS are hibernated.
+        runCatching { enforceLiveSessionCap() }
         schedulePersistOpenTabs()
     }
 
@@ -375,16 +381,13 @@ class TabManager(
             session = session,
             isPrivate = isPrivate,
             isDesktopMode = desktopMode,
-            url = resolvedUrl.orEmpty()
+            url = resolvedUrl.orEmpty(),
+            lastActiveAtMs = System.currentTimeMillis()
         )
         wireSessionDelegates(tab.id, session)
         session.open(runtime)
 
         val current = _tabs.value
-        // Soft cap: keep at most 12 live sessions; hibernate excess background tabs.
-        if (current.size >= 12) {
-            runCatching { hibernateBackgroundTabs(includeMediaTabs = false) }
-        }
         val activeIdx = current.indexOfFirst { it.id == _activeTabId.value }
         val firstUnpinnedIdx = current.indexOfFirst { !it.isPinned }.let { if (it < 0) current.size else it }
         _tabs.value = if (openAdjacent && activeIdx >= 0) {
@@ -396,6 +399,7 @@ class TabManager(
         if (select || _activeTabId.value == null) {
             setActiveTabInternal(tab.id)
         }
+        runCatching { enforceLiveSessionCap() }
         if (!resolvedUrl.isNullOrBlank()) {
             session.loadUri(resolvedUrl)
         }
@@ -455,11 +459,7 @@ class TabManager(
 
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
-            // Modern-browser behavior: keep at most a handful of live sessions;
-            // hibernate excess background tabs on every switch.
-            if (_tabs.value.size > 6) {
-                runCatching { hibernateBackgroundTabs(includeMediaTabs = false) }
-            }
+            // Cap enforced centrally in setActiveTabInternal (LRU excess only).
             setActiveTabInternal(tabId)
         }
     }
@@ -659,15 +659,49 @@ class TabManager(
         return true
     }
 
-    fun hibernateBackgroundTabs(includeMediaTabs: Boolean = false): Int {
+    /**
+     * Hibernates background sessions, least-recently-active first.
+     * Always spares: the active tab, pinned tabs, and still-loading tabs
+     * (media-playing tabs too, unless [includeMediaTabs]).
+     * [keepMostRecent] spares that many most-recently-active candidates.
+     */
+    fun hibernateBackgroundTabs(includeMediaTabs: Boolean = false, keepMostRecent: Int = 0): Int {
         val activeId = _activeTabId.value
         val candidates = _tabs.value.filter { tab ->
             tab.id != activeId &&
                 (!tab.isHibernated || tab.session.isOpen) &&
+                !tab.isPinned &&
+                !tab.isLoading &&
                 (includeMediaTabs || !tab.isMediaPlaying)
+        }.sortedBy { it.lastActiveAtMs }
+        val toHibernate = if (keepMostRecent > 0) {
+            candidates.dropLast(keepMostRecent.coerceAtMost(candidates.size))
+        } else {
+            candidates
         }
-        candidates.forEach { replaceSessionWithHibernatedShell(it) }
-        return candidates.size
+        toHibernate.forEach { replaceSessionWithHibernatedShell(it) }
+        return toHibernate.size
+    }
+
+    /**
+     * Soft cap enforcement: if more than [maxLive] sessions are open, hibernate only the
+     * least-recently-active excess (sparing active, pinned, loading, and media tabs).
+     */
+    fun enforceLiveSessionCap(maxLive: Int = MAX_LIVE_SESSIONS): Int {
+        val liveCount = _tabs.value.count { it.session.isOpen }
+        val excess = liveCount - maxLive
+        if (excess <= 0) return 0
+        val activeId = _activeTabId.value
+        val candidates = _tabs.value.filter { tab ->
+            tab.id != activeId &&
+                tab.session.isOpen &&
+                !tab.isPinned &&
+                !tab.isLoading &&
+                !tab.isMediaPlaying
+        }.sortedBy { it.lastActiveAtMs }
+        val toHibernate = candidates.take(excess)
+        toHibernate.forEach { replaceSessionWithHibernatedShell(it) }
+        return toHibernate.size
     }
 
     private fun replaceSessionWithHibernatedShell(tab: BrowserTab) {
@@ -749,6 +783,13 @@ class TabManager(
 
     companion object {
         const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
+
+        /** Soft cap on simultaneously live (opened) GeckoSessions. Only LRU excess beyond
+         *  this is hibernated — recent background tabs stay live. */
+        const val MAX_LIVE_SESSIONS = 12
+
+        /** On moderate memory pressure, spare this many most-recent background sessions. */
+        const val TRIM_KEEP_LIVE_SESSIONS = 5
 
         private const val MAX_LOAD_RETRY = 2
         private const val LOAD_RETRY_DELAY_MS = 2_000L

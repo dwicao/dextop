@@ -34,6 +34,7 @@ data class BrowserTab(
     val hasCrashed: Boolean = false,
     val crashCount: Int = 0,
     val lastCrashAtMs: Long = 0L,
+    val lastActiveAtMs: Long = 0L,
     val isMediaPlaying: Boolean = false,
     val mediaTitle: String = "",
     val isMuted: Boolean = false,

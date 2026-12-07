@@ -414,7 +414,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                 level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
-                tabManager.hibernateBackgroundTabs(includeMediaTabs = false)
+                // Moderate pressure: shed only LRU excess, keep recent tabs live.
+                tabManager.hibernateBackgroundTabs(
+                    includeMediaTabs = false,
+                    keepMostRecent = TabManager.TRIM_KEEP_LIVE_SESSIONS
+                )
             }
         }
     }
@@ -593,7 +597,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     override fun onPause() {
-        tabManager.hibernateBackgroundTabs(includeMediaTabs = false)
+        // No hibernation on pause: switching away briefly must not kill live tabs.
+        // Real memory pressure is handled in onTrimMemory.
         tabManager.persistOpenTabsNow()
         super.onPause()
     }
