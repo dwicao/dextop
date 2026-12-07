@@ -339,8 +339,8 @@ class AdblockManager(context: Context) {
                     GeckoPrefSpec("network.trr.ohttp.relay_uri", GeckoPrefValue.Str(effectiveRelay)),
                     GeckoPrefSpec("network.trr.ohttp.config_uri", GeckoPrefValue.Str(status.activeOhttpConfigUri)),
                     GeckoPrefSpec("network.trr.ohttp.uri", GeckoPrefValue.Str(status.activeOhttpTargetUri)),
-                    GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(true)),
-                    GeckoPrefSpec("network.trr.excluded-domains", GeckoPrefValue.Str(excludedDomains))
+                    GeckoPrefSpec("network.trr.excluded-domains", GeckoPrefValue.Str(excludedDomains)),
+                    GeckoPrefSpec("network.trr.use_ohttp", GeckoPrefValue.Bool(true))
                 )
             } else {
                 listOf(
