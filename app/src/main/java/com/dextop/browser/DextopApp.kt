@@ -153,17 +153,10 @@ class DextopApp : Application() {
                     defaultRecursiveResolverUri(fallbackTrrUri)
                     trustedRecursiveResolverUri(fallbackTrrUri)
                 }
-                if (effectiveTz.isNotBlank()) {
-                    extras(Bundle().apply {
-                        putString("env0", "TZ=$effectiveTz")
-                    })
-                }
-                if (status.localeOverride.isNotBlank() ||
-                    status.fingerprintingMode == FingerprintingMode.STRICT ||
-                    (status.fingerprintingMode != FingerprintingMode.OFF && status.preventLanguageFingerprinting)
-                ) {
-                    locales(arrayOf(effectiveLocale))
-                }
+                // extras env0 disabled to debug Samsung DeX NPE
+                
+                // locales disabled to debug Samsung DeX NPE
+                
                 if (status.screenPreset != ScreenProfilePreset.DEVICE_DEX &&
                     status.screenPreset.width > 0 &&
                     status.screenPreset.height > 0
