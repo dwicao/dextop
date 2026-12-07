@@ -91,8 +91,6 @@ class TabManager(
     private val activeMediaSessions = ConcurrentHashMap<String, MediaSession>()
     // Automatic reload retry counter for transient network errors (per tab).
     private val loadRetryAttempts = mutableMapOf<String, Int>()
-    private val MAX_LOAD_RETRY = 2
-    private val LOAD_RETRY_DELAY_MS = 2_000L
 
     private fun isTransientLoadError(error: WebRequestError): Boolean =
         error.code == WebRequestError.ERROR_OFFLINE ||
@@ -751,6 +749,9 @@ class TabManager(
 
     companion object {
         const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
+
+        private const val MAX_LOAD_RETRY = 2
+        private const val LOAD_RETRY_DELAY_MS = 2_000L
 
         private const val PREF_UA_OVERRIDE = "general.useragent.override"
         private const val PREF_APPVERSION_OVERRIDE = "general.appversion.override"
