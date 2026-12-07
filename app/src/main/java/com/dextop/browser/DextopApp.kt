@@ -139,8 +139,7 @@ class DextopApp : Application() {
             status.effectiveTrrMode
         }
 
-        val runtimeSettings: GeckoRuntimeSettings = runCatching {
-            GeckoRuntimeSettings.Builder()
+        val runtimeSettings = GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlockingSettings)
             .extensionsProcessEnabled(true)
             .extensionsWebAPIEnabled(true)
@@ -153,10 +152,17 @@ class DextopApp : Application() {
                     defaultRecursiveResolverUri(fallbackTrrUri)
                     trustedRecursiveResolverUri(fallbackTrrUri)
                 }
-                // extras env0 disabled to debug Samsung DeX NPE
-                
-                // locales disabled to debug Samsung DeX NPE
-                
+                if (effectiveTz.isNotBlank()) {
+                    extras(Bundle().apply {
+                        putString("env0", "TZ=$effectiveTz")
+                    })
+                }
+                if (status.localeOverride.isNotBlank() ||
+                    status.fingerprintingMode == FingerprintingMode.STRICT ||
+                    (status.fingerprintingMode != FingerprintingMode.OFF && status.preventLanguageFingerprinting)
+                ) {
+                    locales(arrayOf(effectiveLocale))
+                }
                 if (status.screenPreset != ScreenProfilePreset.DEVICE_DEX &&
                     status.screenPreset.width > 0 &&
                     status.screenPreset.height > 0
@@ -173,7 +179,6 @@ class DextopApp : Application() {
             .fontSizeFactor(1.0f)
             .consoleOutput(BuildConfig.DEBUG)
             .build()
-        }.getOrElse { GeckoRuntimeSettings.Builder().build() }
 
         // Install desktop compatibility TTFs into existing Gecko profiles BEFORE GeckoRuntime initializes gfxFT2FontList.
         val desktopFontsEnabled = initialDexState.effectiveDesktopUserAgent &&

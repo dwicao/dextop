@@ -289,6 +289,7 @@ class AdblockManager(context: Context) {
         private const val KEY_LIFETIME_TIME_MS = "lifetime_time_saved_ms"
         private const val KEY_TOP_BLOCKED_DOMAINS = "top_blocked_domains_json"
         private const val KEY_ALLOWLIST = "allowlisted_hosts"
+        private const val KEY_OHTTP_BYPASS = "ohttp_bypass_domains"
         private const val KEY_CUSTOM_RULES = "custom_blocked_domains"
         private const val MAX_RECENT_DOMAINS = 25
         private const val MAX_TOP_DOMAINS = 40
@@ -771,7 +772,7 @@ class AdblockManager(context: Context) {
             lifetimeTimeSavedMs = prefs.getLong(KEY_LIFETIME_TIME_MS, 0L),
             topBlockedDomains = topDomainsMap,
             allowlistedHosts = prefs.getStringSet(KEY_ALLOWLIST, emptySet())?.toSet() ?: emptySet(),
-            ohttpBypassDomains = prefs.getStringSet(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS), emptySet())?.toSet() ?: emptySet(),
+            ohttpBypassDomains = prefs.getStringSet(KEY_OHTTP_BYPASS, emptySet())?.toSet() ?: emptySet(),
             customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_RULES, emptySet())?.toSet() ?: emptySet()
         )
     }
@@ -1563,8 +1564,6 @@ class AdblockManager(context: Context) {
         pushConfigToExtension()
         return nowProtected
     }
-
-    private val KEY_OHTTP_BYPASS = "ohttp_bypass_domains"
 
     fun addOhttpBypassDomain(url: String?): Boolean {
         val host = AdblockRuleMatcher.normalizeHost(url) ?: return false
