@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.58",
-  "versionCode": 59,
-  "tag": "v1.0.58",
+  "versionName": "1.0.59",
+  "versionCode": 60,
+  "tag": "v1.0.59",
   "geckoviewVersion": "161.0.20261130185826",
   "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk",
   "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk.sha256",
-  "releaseNotes": "Round 5 audit: accessibility (contentDescription TalkBack di semua adapter), hapus izin yang tidak digunakan (CAMERA, RECORD_AUDIO, lokasi, penyimpanan luas), automatic retry navigasi jaringan transient, peningkatan crash recovery, empty states.",
+  "releaseNotes": "Hotfix: YouTube comments/recommendations 403 - exclude Google/YouTube domains from OHTTP DNS + disable ad blocking for compatibility.",
   "publishedAt": "2026-12-07"
 }
