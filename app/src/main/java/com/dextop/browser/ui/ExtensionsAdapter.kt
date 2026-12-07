@@ -105,38 +105,38 @@ class ExtensionsAdapter(
                 append("$desc. Status: $enabledLabel. $privateLabel.")
             }
             binding.root.contentDescription = extLabel
-            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.root.screenReaderFocusable = true
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.ivExtIcon.contentDescription = "Ikon ekstensi $title"
-            binding.ivExtIcon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.ivExtIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.switchExtEnabled.contentDescription = if (meta?.enabled != false) {
                 "Matikan ekstensi $title"
             } else {
                 "Nyalakan ekstensi $title"
             }
-            binding.switchExtEnabled.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.switchExtEnabled.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnExtPrivate.contentDescription = if (allowedPrivate) {
                 "Batalkan izin ekstensi $title di mode pribadi"
             } else {
                 "Izinkan ekstensi $title di mode pribadi"
             }
-            binding.btnExtPrivate.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnExtPrivate.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnExtOpen.contentDescription = "Buka aksi ekstensi $title"
-            binding.btnExtOpen.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnExtOpen.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnExtOptions.contentDescription = if (hasOptions) {
                 "Buka dashboard ekstensi $title"
             } else {
                 "Buka pengaturan ekstensi $title"
             }
-            binding.btnExtOptions.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnExtOptions.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnExtRemove.contentDescription = "Uninstall ekstensi $title"
-            binding.btnExtRemove.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnExtRemove.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 }

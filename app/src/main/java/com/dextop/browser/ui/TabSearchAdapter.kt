@@ -97,21 +97,21 @@ class TabSearchAdapter(
                 if (tab.isHibernated) append(", ditidurkan")
             }
             binding.tabSearchRowRoot.contentDescription = tabLabel
-            binding.tabSearchRowRoot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.tabSearchRowRoot.screenReaderFocusable = true
+            binding.tabSearchRowRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.tabSearchRowRoot.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.ivSearchTabFavicon.contentDescription = "Ikon situs ${tab.title.ifBlank { "tab" }}"
-            binding.ivSearchTabFavicon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.ivSearchTabFavicon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnSearchTabPin.contentDescription = if (tab.isPinned) {
                 "Batalkan semat tab ${tab.title.ifBlank { "ini" }}"
             } else {
                 "Sematkan tab ${tab.title.ifBlank { "ini" }}"
             }
-            binding.btnSearchTabPin.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnSearchTabPin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnSearchTabClose.contentDescription = "Tutup tab ${tab.title.ifBlank { "ini" }}"
-            binding.btnSearchTabClose.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnSearchTabClose.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 }

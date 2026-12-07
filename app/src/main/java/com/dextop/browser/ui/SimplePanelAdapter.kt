@@ -58,11 +58,11 @@ class SimplePanelAdapter(
                 if (row.deletable) append(", dapat dihapus")
             }
             binding.root.contentDescription = rowLabel
-            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.root.screenReaderFocusable = true
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.btnRowDelete.contentDescription = "Hapus ${row.title.ifBlank { row.subtitle }}"
-            binding.btnRowDelete.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnRowDelete.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 }

@@ -116,11 +116,11 @@ class OmniboxSuggestionAdapter(
                 append(". ${item.url}")
             }
             binding.suggestionRowRoot.contentDescription = suggestionLabel
-            binding.suggestionRowRoot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.suggestionRowRoot.screenReaderFocusable = true
+            binding.suggestionRowRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.suggestionRowRoot.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.ivSuggestionIcon.contentDescription = "Ikon $sourceLabel"
-            binding.ivSuggestionIcon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.ivSuggestionIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 

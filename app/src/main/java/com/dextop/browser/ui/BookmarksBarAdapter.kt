@@ -30,8 +30,8 @@ class BookmarksBarAdapter(
             binding.tvBookmarkChipTitle.text = item.title
             binding.root.tooltipText = item.url
             binding.root.contentDescription = "Simpanan ${item.title.ifBlank { item.url }}. Buka ${item.url}"
-            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.root.screenReaderFocusable = true
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
             binding.root.setOnClickListener { onClick(item) }
         }
     }

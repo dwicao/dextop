@@ -125,8 +125,8 @@ class DownloadsAdapter(
                 append(". $sizeText")
             }
             binding.root.contentDescription = downloadLabel
-            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.root.screenReaderFocusable = true
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.btnDownloadPrimary.contentDescription = when (item.status) {
                 DownloadStatus.QUEUED, DownloadStatus.RUNNING -> "Jeda unduhan ${item.filename}"
@@ -134,10 +134,10 @@ class DownloadsAdapter(
                 DownloadStatus.FAILED, DownloadStatus.CANCELED -> "Coba lagi unduhan ${item.filename}"
                 DownloadStatus.COMPLETED -> "Buka unduhan ${item.filename}"
             }
-            binding.btnDownloadPrimary.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnDownloadPrimary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnDownloadRemove.contentDescription = "Hapus unduhan ${item.filename}"
-            binding.btnDownloadRemove.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnDownloadRemove.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 }

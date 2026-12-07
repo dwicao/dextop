@@ -80,24 +80,24 @@ class ProfilesAdapter(
                 append("Klik untuk ${if (isActive) "mengedit" else "meluncurkan"} profil.")
             }
             binding.root.contentDescription = profileLabel
-            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.root.screenReaderFocusable = true
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.viewColorDot.contentDescription = "Warna profil ${profile.name}"
-            binding.viewColorDot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.viewColorDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnLaunchProfile.contentDescription = if (isActive) {
                 "Profil ${profile.name} sudah aktif"
             } else {
                 "Luncurkan profil ${profile.name}"
             }
-            binding.btnLaunchProfile.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnLaunchProfile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnEditProfile.contentDescription = "Edit profil ${profile.name}"
-            binding.btnEditProfile.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnEditProfile.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnProfileMore.contentDescription = "Opsi lebih lanjut untuk profil ${profile.name}"
-            binding.btnProfileMore.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnProfileMore.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 }

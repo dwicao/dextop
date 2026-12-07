@@ -149,25 +149,25 @@ class TabStripAdapter(
                 if (item.hasCrashed) append(", mengalami crash")
             }
             binding.tabItemRoot.contentDescription = tabLabel
-            binding.tabItemRoot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            binding.tabItemRoot.screenReaderFocusable = true
+            binding.tabItemRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.tabItemRoot.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.ivTabIcon.contentDescription = "Ikon situs ${item.title.ifBlank { "tab" }}"
-            binding.ivTabIcon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.ivTabIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnCloseTab.contentDescription = if (item.isPinned) {
                 "Tab disematkan, tidak dapat ditutup"
             } else {
                 "Tutup tab ${item.title.ifBlank { "ini" }}"
             }
-            binding.btnCloseTab.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.btnCloseTab.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.ivTabPin.contentDescription = if (item.isPinned) {
                 "Batalkan semat tab"
             } else {
                 "Sematkan tab"
             }
-            binding.ivTabPin.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.ivTabPin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
         }
     }
 
