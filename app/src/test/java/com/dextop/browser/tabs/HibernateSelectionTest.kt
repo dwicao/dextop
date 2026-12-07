@@ -13,7 +13,7 @@ class HibernateSelectionTest {
         isPinned: Boolean = false,
         isLoading: Boolean = false,
         isMediaPlaying: Boolean = false
-    ) = TabManager.HibernateCandidate(
+    ) = HibernateCandidate(
         id = id,
         isActive = isActive,
         isPinned = isPinned,

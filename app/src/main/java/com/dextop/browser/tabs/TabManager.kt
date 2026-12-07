@@ -68,6 +68,16 @@ enum class BulkCloseDirection {
 /**
  * Manages browser tabs, GeckoSession lifecycles, closed-tab recovery, and per-tab DeX settings.
  */
+/** Pure-data snapshot of the fields hibernation policy needs (unit-testable). */
+data class HibernateCandidate(
+    val id: String,
+    val isActive: Boolean,
+    val isPinned: Boolean,
+    val isLoading: Boolean,
+    val isMediaPlaying: Boolean,
+    val lastActiveAtMs: Long
+)
+
 class TabManager(
     context: Context,
     private val runtime: GeckoRuntime,
@@ -783,16 +793,6 @@ class TabManager(
 
     companion object {
         const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
-
-        /** Pure-data snapshot of the fields hibernation policy needs (unit-testable). */
-        data class HibernateCandidate(
-            val id: String,
-            val isActive: Boolean,
-            val isPinned: Boolean,
-            val isLoading: Boolean,
-            val isMediaPlaying: Boolean,
-            val lastActiveAtMs: Long
-        )
 
         /**
          * LRU-ordered hibernation victims: excludes active/pinned/loading tabs (and
