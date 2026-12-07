@@ -27,6 +27,25 @@ import java.util.Locale
 import java.util.zip.GZIPInputStream
 import com.dextop.browser.profiles.ProxyConfig
 
+/**
+ * How often enabled filter lists are auto-checked for updates at startup.
+ * Checks are conditional (ETag) when a list is already downloaded, so EVERY_STARTUP
+ * costs a lightweight 304 round-trip per list rather than a full re-download.
+ */
+enum class FilterUpdateInterval(val label: String, val intervalMs: Long) {
+    EVERY_STARTUP("Every startup", 0L),
+    DAILY("Daily", 24L * 60L * 60L * 1000L),
+    EVERY_3_DAYS("Every 3 days", 3L * 24L * 60L * 60L * 1000L),
+    WEEKLY("Weekly (7 days)", 7L * 24L * 60L * 60L * 1000L),
+    MONTHLY("Monthly (30 days)", 30L * 24L * 60L * 60L * 1000L),
+    MANUAL_ONLY("Manual only", Long.MAX_VALUE);
+
+    companion object {
+        fun fromStored(raw: String?): FilterUpdateInterval =
+            entries.firstOrNull { it.name == raw } ?: DAILY
+    }
+}
+
 data class FilterListItemStatus(
     val id: String,
     val label: String,
@@ -46,7 +65,8 @@ data class FilterListSummaryState(
     val compiledRevision: String = "empty",
     val networkRuleCount: Int = 0,
     val cosmeticRuleCount: Int = 0,
-    val lastSyncError: String? = null
+    val lastSyncError: String? = null,
+    val autoUpdateInterval: FilterUpdateInterval = FilterUpdateInterval.DAILY
 ) {
     val enabledCount: Int get() = items.count { it.enabled }
     val totalRuleCount: Int get() = networkRuleCount + cosmeticRuleCount
@@ -74,7 +94,9 @@ class FilterListRepository(
     @Volatile
     var localProxyProvider: (() -> Pair<ProxyConfig, Int>)? = null
 
-    private val _state = MutableStateFlow(FilterListSummaryState())
+    private val _state = MutableStateFlow(
+        FilterListSummaryState(autoUpdateInterval = currentInterval())
+    )
     val state: StateFlow<FilterListSummaryState> = _state.asStateFlow()
 
     companion object {
@@ -82,7 +104,7 @@ class FilterListRepository(
         private const val KEY_CUSTOM_URLS = "fl_custom_urls"
         private const val KEY_CUSTOM_DISABLED = "fl_custom_disabled"
         private const val KEY_LIST_META_JSON = "fl_list_meta_json"
-        private const val REFRESH_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        private const val KEY_AUTO_UPDATE_INTERVAL = "fl_auto_update_interval"
         private const val MAX_FILTER_BYTES = 12 * 1024 * 1024
         private const val CONNECT_TIMEOUT_MS = 12_000
         private const val READ_TIMEOUT_MS = 25_000
@@ -305,6 +327,18 @@ class FilterListRepository(
         return true
     }
 
+    fun currentInterval(): FilterUpdateInterval =
+        FilterUpdateInterval.fromStored(prefs.getString(KEY_AUTO_UPDATE_INTERVAL, null))
+
+    fun setAutoUpdateInterval(interval: FilterUpdateInterval) {
+        prefs.edit().putString(KEY_AUTO_UPDATE_INTERVAL, interval.name).apply()
+        _state.value = _state.value.copy(autoUpdateInterval = interval)
+        if (interval != FilterUpdateInterval.MANUAL_ONLY) {
+            // Switching to an active cadence checks immediately against the new interval.
+            scope.launch { refreshStaleOrMissing(force = false) }
+        }
+    }
+
     fun refreshListsNow(force: Boolean = true) {
         scope.launch {
             refreshStaleOrMissing(force = force)
@@ -369,11 +403,18 @@ class FilterListRepository(
             val now = System.currentTimeMillis()
             val meta = readAllMeta()
             val items = buildItemsSnapshot(meta)
+            val intervalMs = currentInterval().intervalMs
+            if (!force && intervalMs == Long.MAX_VALUE) {
+                // Manual-only cadence: never auto-download; the dialog's update button
+                // (force = true) remains available.
+                _state.value = _state.value.copy(items = items, isUpdating = false)
+                return
+            }
             val due = items.filter { item ->
                 item.enabled && (
                     force ||
                         !item.downloaded ||
-                        (now - item.lastUpdatedMs >= REFRESH_INTERVAL_MS)
+                        (now - item.lastUpdatedMs >= intervalMs)
                     )
             }
             if (due.isEmpty()) {

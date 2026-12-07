@@ -1697,6 +1697,10 @@ class AdblockManager(context: Context) {
         filterListRepository.refreshListsNow(force = force)
     }
 
+    fun setFilterUpdateInterval(interval: FilterUpdateInterval) {
+        filterListRepository.setAutoUpdateInterval(interval)
+    }
+
     private fun postToExtensionPort(payload: JSONObject) {
         val emit = Runnable {
             runCatching { activePort?.postMessage(payload) }

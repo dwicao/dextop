@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -21,6 +23,7 @@ import com.dextop.browser.adblock.AdblockStatus
 import com.dextop.browser.adblock.BuiltinFilterList
 import com.dextop.browser.adblock.ColorSchemeOverride
 import com.dextop.browser.adblock.FilterListSummaryState
+import com.dextop.browser.adblock.FilterUpdateInterval
 import com.dextop.browser.adblock.FingerprintProfileEngine
 import com.dextop.browser.adblock.FingerprintingMode
 import com.dextop.browser.adblock.IdentityProfilePreset
@@ -252,6 +255,34 @@ class ShieldUiController(
     fun showFilterListsDialog(onChanged: () -> Unit = {}) {
         val flBinding = DialogFilterListsBinding.inflate(layoutInflater)
         var changed = false
+
+        val updateIntervals = FilterUpdateInterval.entries
+        flBinding.spinnerFilterUpdateInterval.adapter = ArrayAdapter(
+            activity,
+            android.R.layout.simple_spinner_dropdown_item,
+            updateIntervals.map { it.label }
+        )
+        flBinding.spinnerFilterUpdateInterval.setSelection(
+            updateIntervals.indexOf(app.adblockManager.filterListState.value.autoUpdateInterval)
+                .coerceAtLeast(0)
+        )
+        flBinding.spinnerFilterUpdateInterval.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(
+                    parent: AdapterView<*>,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    val selected = updateIntervals[position]
+                    if (selected != app.adblockManager.filterListState.value.autoUpdateInterval) {
+                        app.adblockManager.setFilterUpdateInterval(selected)
+                        changed = true
+                    }
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>) = Unit
+            }
 
         fun renderFilterLists(flState: FilterListSummaryState) {
             flBinding.tvFilterListsSummary.text = if (flState.isUpdating) {
