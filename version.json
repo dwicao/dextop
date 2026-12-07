@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.61",
-  "versionCode": 62,
-  "tag": "v1.0.61",
+  "versionName": "1.0.62",
+  "versionCode": 63,
+  "tag": "v1.0.62",
   "geckoviewVersion": "161.0.20261130185826",
   "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk",
   "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk.sha256",
-  "releaseNotes": "Smart OHTTP: per-domain bypass list + auto-detect 403 + cycle provider. Reverted blanket exclusion.",
+  "releaseNotes": "Hotfix: guard GeckoRuntimeSettings build against NPE crash on Samsung DeX.",
   "publishedAt": "2026-12-07"
 }
