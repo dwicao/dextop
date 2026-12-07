@@ -135,6 +135,39 @@ class TabStripAdapter(
                 else -> 0.78f
             }
             binding.btnCloseTab.alpha = if (item.isActive) 1.0f else 0.7f
+
+            // Accessibility: contentDescription for TalkBack
+            val tabLabel = buildString {
+                if (item.isPrivate) append("Tab pribadi. ")
+                else append("Tab. ")
+                append(item.title.ifBlank { "Tanpa judul" })
+                if (item.isPinned) append(", disematkan")
+                if (item.isActive) append(", aktif")
+                if (item.isHibernated) append(", ditidurkan")
+                if (item.isMediaPlaying) append(", memutar media")
+                if (item.isMuted) insert(0, "Dimatikan suara. ")
+                if (item.hasCrashed) append(", mengalami crash")
+            }
+            binding.tabItemRoot.contentDescription = tabLabel
+            binding.tabItemRoot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.tabItemRoot.screenReaderFocusable = true
+
+            binding.ivTabIcon.contentDescription = "Ikon situs ${item.title.ifBlank { "tab" }}"
+            binding.ivTabIcon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnCloseTab.contentDescription = if (item.isPinned) {
+                "Tab disematkan, tidak dapat ditutup"
+            } else {
+                "Tutup tab ${item.title.ifBlank { "ini" }}"
+            }
+            binding.btnCloseTab.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.ivTabPin.contentDescription = if (item.isPinned) {
+                "Batalkan semat tab"
+            } else {
+                "Sematkan tab"
+            }
+            binding.ivTabPin.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 

@@ -95,6 +95,48 @@ class ExtensionsAdapter(
             binding.btnExtRemove.setOnClickListener {
                 onUninstall(ext)
             }
+
+            // Accessibility: contentDescription for TalkBack
+            val enabledLabel = if (meta?.enabled != false) "diaktifkan" else "dimatikan"
+            val privateLabel = if (allowedPrivate) "diizinkan di mode pribadi" else "tidak diizinkan di mode pribadi"
+            val extLabel = buildString {
+                append("Ekstensi $title. ")
+                if (version.isNotEmpty()) append("$version. ")
+                append("$desc. Status: $enabledLabel. $privateLabel.")
+            }
+            binding.root.contentDescription = extLabel
+            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.root.screenReaderFocusable = true
+
+            binding.ivExtIcon.contentDescription = "Ikon ekstensi $title"
+            binding.ivExtIcon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.switchExtEnabled.contentDescription = if (meta?.enabled != false) {
+                "Matikan ekstensi $title"
+            } else {
+                "Nyalakan ekstensi $title"
+            }
+            binding.switchExtEnabled.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnExtPrivate.contentDescription = if (allowedPrivate) {
+                "Batalkan izin ekstensi $title di mode pribadi"
+            } else {
+                "Izinkan ekstensi $title di mode pribadi"
+            }
+            binding.btnExtPrivate.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnExtOpen.contentDescription = "Buka aksi ekstensi $title"
+            binding.btnExtOpen.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnExtOptions.contentDescription = if (hasOptions) {
+                "Buka dashboard ekstensi $title"
+            } else {
+                "Buka pengaturan ekstensi $title"
+            }
+            binding.btnExtOptions.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnExtRemove.contentDescription = "Uninstall ekstensi $title"
+            binding.btnExtRemove.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 }

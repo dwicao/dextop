@@ -88,6 +88,16 @@ class TabManager(
     private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
     private val recentPopupTimestamps = mutableMapOf<String, ArrayDeque<Long>>()
     private val activeMediaSessions = ConcurrentHashMap<String, MediaSession>()
+    // Automatic reload retry counter for transient network errors (per tab).
+    private val loadRetryAttempts = mutableMapOf<String, Int>()
+    private const val MAX_LOAD_RETRY = 2
+    private const val LOAD_RETRY_DELAY_MS = 2_000L
+
+    private fun isTransientLoadError(error: WebRequestError): Boolean =
+        error == WebRequestError.ERROR_OFFLINE ||
+            error == WebRequestError.ERROR_NET_TIMEOUT ||
+            error == WebRequestError.ERROR_CONNECTION_REFUSED ||
+            error == WebRequestError.ERROR_UNKNOWN_HOST
     private var lastNotifiedActiveSession: GeckoSession? = null
     private var lastNotifiedWasOpen = false
     private val persistHandler = Handler(Looper.getMainLooper())
@@ -926,7 +936,13 @@ class TabManager(
             maxPopupsInWindow: Int = 2
         ): Boolean = recentTimestampsMs.count { (nowMs - it) in 0..windowMs } >= maxPopupsInWindow
 
-        fun buildLoadErrorHtml(uri: String?, errorCode: Int, errorCategory: Int): String {
+        fun buildLoadErrorHtml(
+            uri: String?,
+            errorCode: Int,
+            errorCategory: Int,
+            retrying: Boolean = false,
+            attempt: Int = 0
+        ): String {
             val (heading, subtitle) = when (errorCode) {
                 WebRequestError.ERROR_HTTPS_ONLY ->
                     "HTTPS-Only Protection Blocked This Page" to
@@ -960,7 +976,12 @@ class TabManager(
                 (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true))
             val retryHref = if (canRetryDirectly) escapeHtml(uri!!) else ""
             val retryButton = if (retryHref.isNotEmpty()) {
-                """<a class="btn" href="$retryHref">Try Again</a>"""
+                """<a class="btn" href="$retryHref">Coba Lagi</a>"""
+            } else {
+                ""
+            }
+            val autoRetryNotice = if (retrying && attempt <= MAX_LOAD_RETRY) {
+                "<p style=\"font-size:12px;color:#2563eb;margin-top:12px;\">Mencoba otomatis dalam ${LOAD_RETRY_DELAY_MS / 1000} detik (percobaan $attempt/${MAX_LOAD_RETRY})…</p>"
             } else {
                 ""
             }
@@ -1002,6 +1023,7 @@ class TabManager(
                         <h1>$heading</h1>
                         <p>$subtitle</p>
                         <div class="url">$safeUriText</div>
+                        $autoRetryNotice
                         $retryButton
                     </div>
                 </body>
@@ -1040,6 +1062,7 @@ class TabManager(
         val currentSession = findTab(tab.id)?.session ?: tab.session
         adblockManager.clearPageStats(resolved)
         updateTab(tab.id) { it.copy(nativeBlockedCount = 0, hasCrashed = false, isHibernated = false) }
+        loadRetryAttempts.remove(tab.id)
         currentSession.loadUri(resolved)
     }
 
@@ -1563,6 +1586,28 @@ class TabManager(
                         "code=${error.code} cat=${error.category} uri=${uri.orEmpty()}"
                     )
                 }
+
+                // Automatic retry for transient network errors (max MAX_LOAD_RETRY attempts).
+                val canRetry = uri != null &&
+                    (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true)) &&
+                    isTransientLoadError(error) &&
+                    loadRetryAttempts.getOrDefault(tabId, 0) < MAX_LOAD_RETRY
+                if (canRetry) {
+                    val nextAttempt = loadRetryAttempts.getOrDefault(tabId, 0) + 1
+                    loadRetryAttempts[tabId] = nextAttempt
+                    updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                    tabScope.launch {
+                        delay(LOAD_RETRY_DELAY_MS)
+                        if (session.isOpen) {
+                            loadRetryAttempts.remove(tabId)
+                            session.loadUri(uri)
+                        }
+                    }
+                    val html = buildLoadErrorHtml(uri, error.code, error.category, retrying = true, attempt = nextAttempt)
+                    return GeckoResult.fromValue("data:text/html;charset=utf-8," + Uri.encode(html))
+                }
+
+                loadRetryAttempts.remove(tabId)
                 updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
                 val html = buildLoadErrorHtml(uri, error.code, error.category)
                 return GeckoResult.fromValue("data:text/html;charset=utf-8," + Uri.encode(html))

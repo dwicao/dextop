@@ -85,6 +85,33 @@ class TabSearchAdapter(
                     false
                 }
             }
+
+            // Accessibility: contentDescription for TalkBack
+            val tabLabel = buildString {
+                if (tab.isPrivate) append("Tab pribadi. ")
+                else append("Tab. ")
+                append(tab.title.ifBlank { "Tanpa judul" })
+                append(". ${tab.url.ifBlank { "about:blank" }}")
+                if (tab.isPinned) append(", disematkan")
+                if (isActive) append(", aktif")
+                if (tab.isHibernated) append(", ditidurkan")
+            }
+            binding.tabSearchRowRoot.contentDescription = tabLabel
+            binding.tabSearchRowRoot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.tabSearchRowRoot.screenReaderFocusable = true
+
+            binding.ivSearchTabFavicon.contentDescription = "Ikon situs ${tab.title.ifBlank { "tab" }}"
+            binding.ivSearchTabFavicon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnSearchTabPin.contentDescription = if (tab.isPinned) {
+                "Batalkan semat tab ${tab.title.ifBlank { "ini" }}"
+            } else {
+                "Sematkan tab ${tab.title.ifBlank { "ini" }}"
+            }
+            binding.btnSearchTabPin.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnSearchTabClose.contentDescription = "Tutup tab ${tab.title.ifBlank { "ini" }}"
+            binding.btnSearchTabClose.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 }

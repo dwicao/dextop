@@ -65,6 +65,39 @@ class ProfilesAdapter(
             binding.root.setOnClickListener {
                 if (!isActive) onLaunch(profile) else onEdit(profile)
             }
+
+            // Accessibility: contentDescription for TalkBack
+            val regionParts = buildList {
+                add(profile.proxy.displaySummary())
+                if (profile.timezoneOverride.isNotBlank()) add(profile.timezoneOverride)
+                if (profile.localeOverride.isNotBlank()) add(profile.localeOverride)
+            }
+            val profileLabel = buildString {
+                append("Profil ${profile.name}. ")
+                if (regionParts.isNotEmpty()) append(regionParts.joinToString(" · "))
+                append(". ")
+                if (isActive) append("Aktif. ") else append("Tidak aktif. ")
+                append("Klik untuk ${if (isActive) "mengedit" else "meluncurkan"} profil.")
+            }
+            binding.root.contentDescription = profileLabel
+            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.root.screenReaderFocusable = true
+
+            binding.viewColorDot.contentDescription = "Warna profil ${profile.name}"
+            binding.viewColorDot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnLaunchProfile.contentDescription = if (isActive) {
+                "Profil ${profile.name} sudah aktif"
+            } else {
+                "Luncurkan profil ${profile.name}"
+            }
+            binding.btnLaunchProfile.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnEditProfile.contentDescription = "Edit profil ${profile.name}"
+            binding.btnEditProfile.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnProfileMore.contentDescription = "Opsi lebih lanjut untuk profil ${profile.name}"
+            binding.btnProfileMore.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 }

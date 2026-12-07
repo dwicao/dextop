@@ -109,6 +109,35 @@ class DownloadsAdapter(
 
             binding.btnDownloadPrimary.setOnClickListener { onPrimaryAction(item) }
             binding.btnDownloadRemove.setOnClickListener { onRemove(item) }
+
+            // Accessibility: contentDescription for TalkBack
+            val statusLabel = when (item.status) {
+                DownloadStatus.QUEUED -> "Antrean"
+                DownloadStatus.RUNNING -> "Sedang diunduh"
+                DownloadStatus.PAUSED -> "Dijeda"
+                DownloadStatus.COMPLETED -> "Selesai"
+                DownloadStatus.FAILED -> "Gagal: ${item.errorMessage.ifBlank { "Kesalahan jaringan" }}"
+                DownloadStatus.CANCELED -> "Dibatalkan"
+            }
+            val downloadLabel = buildString {
+                append("Unduhan ${item.filename}. ")
+                append(statusLabel)
+                append(". $sizeText")
+            }
+            binding.root.contentDescription = downloadLabel
+            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.root.screenReaderFocusable = true
+
+            binding.btnDownloadPrimary.contentDescription = when (item.status) {
+                DownloadStatus.QUEUED, DownloadStatus.RUNNING -> "Jeda unduhan ${item.filename}"
+                DownloadStatus.PAUSED -> "Lanjutkan unduhan ${item.filename}"
+                DownloadStatus.FAILED, DownloadStatus.CANCELED -> "Coba lagi unduhan ${item.filename}"
+                DownloadStatus.COMPLETED -> "Buka unduhan ${item.filename}"
+            }
+            binding.btnDownloadPrimary.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+
+            binding.btnDownloadRemove.contentDescription = "Hapus unduhan ${item.filename}"
+            binding.btnDownloadRemove.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 }

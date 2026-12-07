@@ -2,6 +2,7 @@ package com.dextop.browser.ui
 
 import android.util.TypedValue
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
@@ -102,6 +103,24 @@ class OmniboxSuggestionAdapter(
             } else {
                 binding.suggestionRowRoot.setBackgroundResource(selectableBgResId)
             }
+
+            // Accessibility: contentDescription for TalkBack
+            val sourceLabel = when (item.source) {
+                SuggestionSource.BOOKMARK -> "Simpanan"
+                SuggestionSource.OPEN_TAB -> "Tab terbuka"
+                SuggestionSource.HISTORY -> "Riwayat"
+            }
+            val suggestionLabel = buildString {
+                append("$sourceLabel. ")
+                append(item.title.ifBlank { item.url })
+                append(". ${item.url}")
+            }
+            binding.suggestionRowRoot.contentDescription = suggestionLabel
+            binding.suggestionRowRoot.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.suggestionRowRoot.screenReaderFocusable = true
+
+            binding.ivSuggestionIcon.contentDescription = "Ikon $sourceLabel"
+            binding.ivSuggestionIcon.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 

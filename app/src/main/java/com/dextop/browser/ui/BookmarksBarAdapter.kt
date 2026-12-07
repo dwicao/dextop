@@ -1,6 +1,7 @@
 package com.dextop.browser.ui
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -28,6 +29,9 @@ class BookmarksBarAdapter(
         fun bind(item: BookmarkItem) {
             binding.tvBookmarkChipTitle.text = item.title
             binding.root.tooltipText = item.url
+            binding.root.contentDescription = "Simpanan ${item.title.ifBlank { item.url }}. Buka ${item.url}"
+            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.root.screenReaderFocusable = true
             binding.root.setOnClickListener { onClick(item) }
         }
     }

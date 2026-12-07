@@ -49,6 +49,20 @@ class SimplePanelAdapter(
             } else {
                 binding.btnRowDelete.visibility = View.GONE
             }
+
+            // Accessibility: contentDescription for TalkBack
+            val rowLabel = buildString {
+                append(row.title.ifBlank { row.subtitle })
+                append(". ")
+                append(row.subtitle)
+                if (row.deletable) append(", dapat dihapus")
+            }
+            binding.root.contentDescription = rowLabel
+            binding.root.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            binding.root.screenReaderFocusable = true
+
+            binding.btnRowDelete.contentDescription = "Hapus ${row.title.ifBlank { row.subtitle }}"
+            binding.btnRowDelete.isImportantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
     }
 }
