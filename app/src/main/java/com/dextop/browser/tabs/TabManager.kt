@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,14 +91,14 @@ class TabManager(
     private val activeMediaSessions = ConcurrentHashMap<String, MediaSession>()
     // Automatic reload retry counter for transient network errors (per tab).
     private val loadRetryAttempts = mutableMapOf<String, Int>()
-    private const val MAX_LOAD_RETRY = 2
-    private const val LOAD_RETRY_DELAY_MS = 2_000L
+    private val MAX_LOAD_RETRY = 2
+    private val LOAD_RETRY_DELAY_MS = 2_000L
 
     private fun isTransientLoadError(error: WebRequestError): Boolean =
-        error == WebRequestError.ERROR_OFFLINE ||
-            error == WebRequestError.ERROR_NET_TIMEOUT ||
-            error == WebRequestError.ERROR_CONNECTION_REFUSED ||
-            error == WebRequestError.ERROR_UNKNOWN_HOST
+        error.code == WebRequestError.ERROR_OFFLINE ||
+            error.code == WebRequestError.ERROR_NET_TIMEOUT ||
+            error.code == WebRequestError.ERROR_CONNECTION_REFUSED ||
+            error.code == WebRequestError.ERROR_UNKNOWN_HOST
     private var lastNotifiedActiveSession: GeckoSession? = null
     private var lastNotifiedWasOpen = false
     private val persistHandler = Handler(Looper.getMainLooper())

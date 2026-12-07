@@ -67,11 +67,6 @@ class ProfilesAdapter(
             }
 
             // Accessibility: contentDescription for TalkBack
-            val regionParts = buildList {
-                add(profile.proxy.displaySummary())
-                if (profile.timezoneOverride.isNotBlank()) add(profile.timezoneOverride)
-                if (profile.localeOverride.isNotBlank()) add(profile.localeOverride)
-            }
             val profileLabel = buildString {
                 append("Profil ${profile.name}. ")
                 if (regionParts.isNotEmpty()) append(regionParts.joinToString(" · "))
