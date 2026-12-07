@@ -139,7 +139,7 @@ class DextopApp : Application() {
             status.effectiveTrrMode
         }
 
-        val runtimeSettings = runCatching {
+        val runtimeSettings: GeckoRuntimeSettings? = runCatching {
             GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlockingSettings)
             .extensionsProcessEnabled(true)
@@ -173,9 +173,7 @@ class DextopApp : Application() {
             .fontSizeFactor(1.0f)
             .consoleOutput(BuildConfig.DEBUG)
             .build()
-        }.getOrElse {
-            GeckoRuntimeSettings.Builder().build()
-        }
+        }.getOrNull()
 
         // Install desktop compatibility TTFs into existing Gecko profiles BEFORE GeckoRuntime initializes gfxFT2FontList.
         val desktopFontsEnabled = initialDexState.effectiveDesktopUserAgent &&
