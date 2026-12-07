@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.69",
-  "versionCode": 70,
-  "tag": "v1.0.69",
+  "versionName": "1.0.70",
+  "versionCode": 71,
+  "tag": "v1.0.70",
   "geckoviewVersion": "161.0.20261130185826",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.69/Dextop-v1.0.69-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.69/Dextop-v1.0.69-release.apk.sha256",
-  "releaseNotes": "Configurable filter list auto-update interval: every startup, daily, 3 days, weekly, monthly, or manual only (AdShield -> Filter Lists).",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.70/Dextop-v1.0.70-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.70/Dextop-v1.0.70-release.apk.sha256",
+  "releaseNotes": "Fix Always Desktop reverting to mobile after app update: re-assert preference-derived UA/viewport after session restore and in the update-heal path; desktop-mode startup diagnostics in WebDebug log.",
   "publishedAt": "2026-12-07"
 }

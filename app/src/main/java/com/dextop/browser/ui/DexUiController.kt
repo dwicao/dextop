@@ -24,16 +24,21 @@ class DexUiController(
 ) {
 
     fun showDexModeDialog() {
-        val options = arrayOf(
-            "Auto (Desktop on Samsung DeX / wide displays)",
-            "Always Desktop (Default)",
-            "Mobile"
-        )
-        val currentIdx = app.repository.desktopModePreference.ordinal
+        // Labels derive from the enum entries themselves so the dialog cannot drift
+        // out of sync with DesktopModePreference ordering.
+        val prefEntries = DesktopModePreference.entries
+        val options = prefEntries.map { entry ->
+            when (entry) {
+                DesktopModePreference.AUTO_DEX -> "Auto (Desktop on Samsung DeX / wide displays)"
+                DesktopModePreference.ALWAYS_DESKTOP -> "Always Desktop (Default)"
+                DesktopModePreference.MOBILE -> "Mobile"
+            }
+        }.toTypedArray()
+        val currentIdx = prefEntries.indexOf(app.repository.desktopModePreference)
         MaterialAlertDialogBuilder(activity)
             .setTitle("DeX & Viewport Mode")
             .setSingleChoiceItems(options, currentIdx) { dialog, which ->
-                app.repository.desktopModePreference = DesktopModePreference.entries[which]
+                app.repository.desktopModePreference = prefEntries[which]
                 refreshDexEnvironment()
                 tabManager.applyPreferenceDesktopModeToAllTabs(effectiveDesktopModeProvider())
                 tabManager.activeTab()?.session?.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)

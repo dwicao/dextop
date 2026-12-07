@@ -15,6 +15,7 @@ import com.dextop.browser.agent.GeminiMcpBridge
 import com.dextop.browser.agent.McpCallResponse
 import com.dextop.browser.agent.McpProtocol
 import com.dextop.browser.crash.CrashLogger
+import com.dextop.browser.crash.WebDebugLogger
 import com.dextop.browser.data.BrowserRepository
 import com.dextop.browser.data.MultiConnectionDownloader
 import com.dextop.browser.dex.DexEnvironment
@@ -123,6 +124,10 @@ class DextopApp : Application() {
             preference = repository.desktopModePreference
         )
         this.initialDexState = initialDexState
+        WebDebugLogger.log(
+            "DESKTOP_MODE",
+            "cold-start pref=${repository.desktopModePreference} effectiveUa=${initialDexState.effectiveDesktopUserAgent} effectiveLayout=${initialDexState.effectiveDesktopLayout}"
+        )
         val initialShieldConfig = status.toShieldConfig(initialDexState.effectiveDesktopUserAgent)
         val effectiveTz = status.timezoneOverride.ifBlank { startupEnv.timezoneOverride }
         val effectiveLocale = FingerprintProfileEngine.resolveEffectiveLocaleTag(initialShieldConfig)

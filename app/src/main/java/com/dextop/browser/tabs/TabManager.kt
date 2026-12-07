@@ -189,6 +189,14 @@ class TabManager(
                 } else if (tab.url.isNotBlank()) {
                     session.loadUri(tab.url)
                 }
+                // restoreState() can resurrect UA/viewport settings serialized with the old
+                // state; re-assert this tab's mode so a stale snapshot cannot flip an
+                // Always-Desktop (or Mobile) tab back after an app update.
+                applyDesktopSettings(session, tab.isDesktopMode)
+                WebDebugLogger.log(
+                    "DESKTOP_MODE",
+                    "ensureOpened tab=${tab.id.take(8)} mode=${tab.isDesktopMode} uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}"
+                )
             }
         }
         if (openedNow || tab.isHibernated) {
@@ -302,6 +310,7 @@ class TabManager(
         val snapshot = repository.loadOpenTabsSession() ?: return false
         if (snapshot.tabs.isEmpty()) return false
         val pref = repository.desktopModePreference
+        WebDebugLogger.log("DESKTOP_MODE", "restoreSavedTabs pref=$pref tabs=${snapshot.tabs.size}")
         val rawActiveIdx = snapshot.activeIndex.coerceIn(snapshot.tabs.indices)
         val restored = snapshot.tabs.mapIndexed { index, record ->
             // Only the foreground tab needs its serialized session state at cold start.
@@ -343,6 +352,12 @@ class TabManager(
                 } else if (record.url.isNotBlank()) {
                     session.loadUri(record.url)
                 }
+                // Never trust settings serialized into restored state (see ensureSessionOpened).
+                applyDesktopSettings(session, effectiveDesktop)
+                WebDebugLogger.log(
+                    "DESKTOP_MODE",
+                    "restore active pref=$pref effectiveDesktop=$effectiveDesktop uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}"
+                )
             }
             tab
         }
@@ -1168,11 +1183,28 @@ class TabManager(
     }
 
     fun refreshDesktopSettingsForAllTabs() {
-        val activeDesktop = activeTab()?.isDesktopMode ?: true
-        adblockManager.syncNativeFingerprintPrefs(activeDesktop)
-        _tabs.value.forEach { tab ->
-            applyDesktopSettings(tab.session, tab.isDesktopMode)
+        val pref = repository.desktopModePreference
+        // For the global ALWAYS_DESKTOP / MOBILE preferences the preference wins over any
+        // per-tab snapshot; AUTO_DEX keeps each tab's own mode (manual overrides included).
+        fun targetFor(tab: BrowserTab): Boolean = when {
+            // Explicit per-tab user overrides always win (e.g. toolbar Desktop toggle).
+            tab.hasManualDesktopOverride -> tab.isDesktopMode
+            pref == com.dextop.browser.dex.DesktopModePreference.ALWAYS_DESKTOP -> true
+            pref == com.dextop.browser.dex.DesktopModePreference.MOBILE -> false
+            else -> tab.isDesktopMode // AUTO_DEX: keep per-tab mode
         }
+        val activeTarget = activeTab()?.let { targetFor(it) } ?: true
+        adblockManager.syncNativeFingerprintPrefs(activeTarget)
+        _tabs.value.forEach { tab ->
+            val target = targetFor(tab)
+            applyDesktopSettings(tab.session, target)
+            if (tab.isDesktopMode != target) {
+                updateTab(tab.id) {
+                    it.copy(isDesktopMode = target, hasManualDesktopOverride = false)
+                }
+            }
+        }
+        WebDebugLogger.log("DESKTOP_MODE", "refreshDesktopSettings pref=$pref activeTarget=$activeTarget")
     }
 
     fun refreshViewportMode(screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp) {

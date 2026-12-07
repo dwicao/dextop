@@ -337,6 +337,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             // First start after an APK update: restored tabs may have first-loaded before the
             // AdShield extension re-attached, so re-assert desktop settings and reload the
             // active tab once the desktop UA/Client-Hints config is live again.
+            WebDebugLogger.log(
+                "DESKTOP_MODE",
+                "update-heal pref=${app.repository.desktopModePreference} effectiveUa=${dexState.effectiveDesktopUserAgent} activeTabDesktop=${tabManager.activeTab()?.isDesktopMode}"
+            )
             tabManager.refreshDesktopSettingsForAllTabs()
             val healReload = {
                 if (!isFinishing && !isDestroyed) {
