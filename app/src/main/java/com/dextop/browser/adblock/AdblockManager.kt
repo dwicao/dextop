@@ -290,6 +290,7 @@ class AdblockManager(context: Context) {
         private const val KEY_TOP_BLOCKED_DOMAINS = "top_blocked_domains_json"
         private const val KEY_ALLOWLIST = "allowlisted_hosts"
         private const val KEY_OHTTP_BYPASS = "ohttp_bypass_domains"
+        private const val MAX_OHTTP_BYPASS_DOMAINS = 64
         private const val KEY_CUSTOM_RULES = "custom_blocked_domains"
         private const val MAX_RECENT_DOMAINS = 25
         private const val MAX_TOP_DOMAINS = 40
@@ -461,11 +462,15 @@ class AdblockManager(context: Context) {
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _status = MutableStateFlow(loadInitialStatus())
-    val status: StateFlow<AdblockStatus> = _status.asStateFlow()
-
+    // Declared BEFORE _status: property initializers run in textual order, and any code
+    // reached during _status initialization must not read still-uninitialized properties.
+    // (The v1.0.61 startup crash was exactly this: scopedPrefKey(activeProfileId, ...) in
+    // loadInitialStatus() while both were still null.)
     @Volatile
     private var activeProfileId: String = BrowserProfile.DEFAULT_PROFILE_ID
+
+    private val _status = MutableStateFlow(loadInitialStatus())
+    val status: StateFlow<AdblockStatus> = _status.asStateFlow()
 
     private val filterListRepository = FilterListRepository(appContext, prefs) { snapshot ->
         pushFilterSyncMetaToExtension(snapshot)
@@ -1069,8 +1074,12 @@ class AdblockManager(context: Context) {
             "ohttpBypass" -> {
                 if (json.optBoolean("isPrivate", false)) return
                 val host = json.optString("host", "")
-                if (host.isNotBlank()) {
-                    addOhttpBypassDomain(host)
+                // Only auto-bypass while OHTTP DNS is actually carrying lookups; a 403 with
+                // OHTTP off has nothing to do with the relay and must not pollute the list.
+                if (host.isNotBlank() && _status.value.isOhttpDnsActive) {
+                    if (addOhttpBypassDomain(host)) {
+                        WebDebugLogger.log("OHTTP_DNS", "403 auto-bypass added for $host")
+                    }
                 }
             }
             "fingerprintingBlocked" -> {
@@ -1526,6 +1535,11 @@ class AdblockManager(context: Context) {
         val cleanRelay = customOhttpRelayUri.trim()
         val cleanConfig = customOhttpConfigUri.trim()
         val cleanTarget = customOhttpTargetUri.trim()
+        val ohttpEndpointChanged =
+            obliviousPreset != _status.value.obliviousDnsPreset ||
+                cleanRelay != _status.value.customOhttpRelayUri ||
+                cleanConfig != _status.value.customOhttpConfigUri ||
+                cleanTarget != _status.value.customOhttpTargetUri
         prefs.edit()
             .putString(KEY_SECURE_DNS_MODE, mode.name)
             .putString(KEY_SECURE_DNS_PROVIDER, provider.name)
@@ -1546,6 +1560,8 @@ class AdblockManager(context: Context) {
             customOhttpConfigUri = cleanConfig,
             customOhttpTargetUri = cleanTarget
         )
+        // Bypass entries were earned against the previous relay/target; don't carry them over.
+        if (ohttpEndpointChanged) clearOhttpBypassDomains()
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
     }
 
@@ -1568,6 +1584,7 @@ class AdblockManager(context: Context) {
     fun addOhttpBypassDomain(url: String?): Boolean {
         val host = AdblockRuleMatcher.normalizeHost(url) ?: return false
         val current = _status.value.ohttpBypassDomains.toMutableSet()
+        if (current.size >= MAX_OHTTP_BYPASS_DOMAINS && host !in current) return false
         val added = current.add(host)
         if (added) {
             prefs.edit().putStringSet(scopedPrefKey(activeProfileId, KEY_OHTTP_BYPASS), current).apply()
@@ -1601,6 +1618,7 @@ class AdblockManager(context: Context) {
         val next = presets[nextIndex]
         prefs.edit().putString(KEY_OHTTP_DNS_PRESET, next.name).apply()
         _status.value = _status.value.copy(obliviousDnsPreset = next)
+        clearOhttpBypassDomains()
         attachedRuntime?.let { applyRuntimePrivacySettings(it) }
         pushConfigToExtension()
         return next

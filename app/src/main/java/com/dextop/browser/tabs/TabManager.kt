@@ -195,6 +195,19 @@ class TabManager(
         persistHandler.postDelayed(persistRunnable, 500L)
     }
 
+    private fun buildSavedTabRecords(
+        nonPrivateTabs: List<BrowserTab>,
+        activeId: String?
+    ): List<SavedTabRecord> = nonPrivateTabs.map { tab ->
+        SavedTabRecord(
+            url = tab.url.ifBlank { repository.homeUrl },
+            title = tab.title,
+            isDesktopMode = tab.isDesktopMode,
+            isPinned = tab.isPinned,
+            sessionStateJson = if (tab.id == activeId) tab.sessionState?.toString() else null
+        )
+    }
+
     fun persistOpenTabsNow() {
         if (!persistSessionEnabled) return
         persistHandler.removeCallbacks(persistRunnable)
@@ -211,15 +224,7 @@ class TabManager(
         // Marshalling SessionState to JSON can be large; do it off the main thread. Only the
         // active tab keeps its state — background tabs are restored from their URL instead.
         persistExecutor.execute {
-            val savedRecords = nonPrivateTabs.map { tab ->
-                SavedTabRecord(
-                    url = tab.url.ifBlank { repository.homeUrl },
-                    title = tab.title,
-                    isDesktopMode = tab.isDesktopMode,
-                    isPinned = tab.isPinned,
-                    sessionStateJson = if (tab.id == activeId) tab.sessionState?.toString() else null
-                )
-            }
+            val savedRecords = buildSavedTabRecords(nonPrivateTabs, activeId)
             repository.saveOpenTabsSession(
                 SavedSessionSnapshot(
                     tabs = savedRecords,
@@ -241,15 +246,7 @@ class TabManager(
         }
         val activeId = _activeTabId.value
         val activeIndex = nonPrivateTabs.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
-        val savedRecords = nonPrivateTabs.map { tab ->
-            SavedTabRecord(
-                url = tab.url.ifBlank { repository.homeUrl },
-                title = tab.title,
-                isDesktopMode = tab.isDesktopMode,
-                isPinned = tab.isPinned,
-                sessionStateJson = if (tab.id == activeId) tab.sessionState?.toString() else null
-            )
-        }
+        val savedRecords = buildSavedTabRecords(nonPrivateTabs, activeId)
         repository.saveOpenTabsSessionSync(
             SavedSessionSnapshot(
                 tabs = savedRecords,
@@ -666,42 +663,45 @@ class TabManager(
      * [keepMostRecent] spares that many most-recently-active candidates.
      */
     fun hibernateBackgroundTabs(includeMediaTabs: Boolean = false, keepMostRecent: Int = 0): Int {
-        val activeId = _activeTabId.value
-        val candidates = _tabs.value.filter { tab ->
-            tab.id != activeId &&
-                (!tab.isHibernated || tab.session.isOpen) &&
-                !tab.isPinned &&
-                !tab.isLoading &&
-                (includeMediaTabs || !tab.isMediaPlaying)
-        }.sortedBy { it.lastActiveAtMs }
-        val toHibernate = if (keepMostRecent > 0) {
-            candidates.dropLast(keepMostRecent.coerceAtMost(candidates.size))
+        val eligible = _tabs.value.filter { tab -> !tab.isHibernated || tab.session.isOpen }
+        val victimIds = orderHibernateVictims(
+            eligible.map { it.toHibernateCandidate() },
+            includeMedia = includeMediaTabs
+        )
+        val toHibernateIds = if (keepMostRecent > 0) {
+            victimIds.dropLast(keepMostRecent.coerceAtMost(victimIds.size))
         } else {
-            candidates
+            victimIds
         }
-        toHibernate.forEach { replaceSessionWithHibernatedShell(it) }
-        return toHibernate.size
+        val byId = eligible.associateBy { it.id }
+        toHibernateIds.forEach { id -> byId[id]?.let { replaceSessionWithHibernatedShell(it) } }
+        return toHibernateIds.size
     }
+
+    private fun BrowserTab.toHibernateCandidate(): HibernateCandidate = HibernateCandidate(
+        id = id,
+        isActive = id == _activeTabId.value,
+        isPinned = isPinned,
+        isLoading = isLoading,
+        isMediaPlaying = isMediaPlaying,
+        lastActiveAtMs = lastActiveAtMs
+    )
 
     /**
      * Soft cap enforcement: if more than [maxLive] sessions are open, hibernate only the
      * least-recently-active excess (sparing active, pinned, loading, and media tabs).
      */
     fun enforceLiveSessionCap(maxLive: Int = MAX_LIVE_SESSIONS): Int {
-        val liveCount = _tabs.value.count { it.session.isOpen }
-        val excess = liveCount - maxLive
+        val liveTabs = _tabs.value.filter { it.session.isOpen }
+        val excess = liveTabs.size - maxLive
         if (excess <= 0) return 0
-        val activeId = _activeTabId.value
-        val candidates = _tabs.value.filter { tab ->
-            tab.id != activeId &&
-                tab.session.isOpen &&
-                !tab.isPinned &&
-                !tab.isLoading &&
-                !tab.isMediaPlaying
-        }.sortedBy { it.lastActiveAtMs }
-        val toHibernate = candidates.take(excess)
-        toHibernate.forEach { replaceSessionWithHibernatedShell(it) }
-        return toHibernate.size
+        val victimIds = orderHibernateVictims(
+            liveTabs.map { it.toHibernateCandidate() },
+            includeMedia = false
+        ).take(excess)
+        val byId = liveTabs.associateBy { it.id }
+        victimIds.forEach { id -> byId[id]?.let { replaceSessionWithHibernatedShell(it) } }
+        return victimIds.size
     }
 
     private fun replaceSessionWithHibernatedShell(tab: BrowserTab) {
@@ -783,6 +783,28 @@ class TabManager(
 
     companion object {
         const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
+
+        /** Pure-data snapshot of the fields hibernation policy needs (unit-testable). */
+        data class HibernateCandidate(
+            val id: String,
+            val isActive: Boolean,
+            val isPinned: Boolean,
+            val isLoading: Boolean,
+            val isMediaPlaying: Boolean,
+            val lastActiveAtMs: Long
+        )
+
+        /**
+         * LRU-ordered hibernation victims: excludes active/pinned/loading tabs (and
+         * media-playing tabs unless [includeMedia]), oldest lastActiveAtMs first.
+         */
+        fun orderHibernateVictims(
+            candidates: List<HibernateCandidate>,
+            includeMedia: Boolean
+        ): List<String> = candidates
+            .filter { !it.isActive && !it.isPinned && !it.isLoading && (includeMedia || !it.isMediaPlaying) }
+            .sortedBy { it.lastActiveAtMs }
+            .map { it.id }
 
         /** Soft cap on simultaneously live (opened) GeckoSessions. Only LRU excess beyond
          *  this is hibernated — recent background tabs stay live. */

@@ -1134,6 +1134,8 @@ browser.webRequest.onBeforeSendHeaders.addListener(
   ["blocking", "requestHeaders"]
 );
 
+const notifiedOhttpBypassHosts = new Set();
+
 browser.webRequest.onCompleted.addListener(
   (details) => {
     if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
@@ -1149,12 +1151,14 @@ browser.webRequest.onCompleted.addListener(
         false
       );
     }
-    // Smart OHTTP bypass: if a 403 is detected on a non-ad request while OHTTP is active,
-    // notify native to add the domain to the per-domain OHTTP bypass list.
+    // Smart OHTTP bypass: if a 403 is detected while OHTTP is active, notify native to add
+    // the domain to the per-domain OHTTP bypass list. Deduped per host for this session so a
+    // site spamming 403s doesn't flood the native port.
     if (status === 403 && nativePort) {
       try {
         const host = extractHost(url);
-        if (host) {
+        if (host && !notifiedOhttpBypassHosts.has(host)) {
+          notifiedOhttpBypassHosts.add(host);
           nativePort.postMessage({
             type: "ohttpBypass",
             isPrivate: false,

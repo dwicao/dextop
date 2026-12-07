@@ -20,6 +20,9 @@ Lcom/dextop/browser/profiles/ProfileManager;
 Lcom/dextop/browser/profiles/BrowserProfileModels;
 Lcom/dextop/browser/profiles/LocalProxyBridge;
 Lcom/dextop/browser/extensions/ExtensionManager;
+Lcom/dextop/browser/data/MultiConnectionDownloader;
+Lcom/dextop/browser/crash/CrashLogger;
+Lcom/dextop/browser/crash/WebDebugLogger;
 
 # Tab lifecycle + first restore / first render
 Lcom/dextop/browser/tabs/TabManager;

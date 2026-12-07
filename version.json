@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.66",
-  "versionCode": 67,
-  "tag": "v1.0.66",
+  "versionName": "1.0.67",
+  "versionCode": 68,
+  "tag": "v1.0.67",
   "geckoviewVersion": "161.0.20261130185826",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.56/Dextop-v1.0.56-release.apk.sha256",
-  "releaseNotes": "Gentler background tabs: LRU soft cap of 12 live sessions, spare pinned/loading/media tabs, no hibernation on pause, moderate trim keeps 5 most recent.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.67/Dextop-v1.0.67-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.67/Dextop-v1.0.67-release.apk.sha256",
+  "releaseNotes": "Hardening: publish R8 mapping per release, init-order defense in AdblockManager, OHTTP auto-bypass gated/capped/cleared on relay change, deduped tab persist, pure LRU hibernation selector with tests.",
   "publishedAt": "2026-12-07"
 }

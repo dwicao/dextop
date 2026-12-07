@@ -60,6 +60,9 @@ jobs:
           mkdir -p out
           OUT="out/Dextop-${TAG}-release.apk"
           cp "$APK" "$OUT"
+          # R8 mapping for this exact tag: required to retrace obfuscated crash reports.
+          MAPPING=app/build/outputs/mapping/release/mapping.txt
+          if [ -f "$MAPPING" ]; then cp "$MAPPING" "out/Dextop-${TAG}-mapping.txt"; fi
           ( cd out && sha256sum "Dextop-${TAG}-release.apk" > "Dextop-${TAG}-release.apk.sha256" )
 
           VERSION_NAME="${TAG#v}" \
@@ -121,5 +124,6 @@ jobs:
             ${{ steps.pkg.outputs.apk }}
             ${{ steps.pkg.outputs.sha }}
             ${{ steps.pkg.outputs.version_json }}
+            out/Dextop-*-mapping.txt
           draft: false
           prerelease: false

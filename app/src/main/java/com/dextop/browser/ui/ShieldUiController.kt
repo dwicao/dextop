@@ -839,7 +839,7 @@ class ShieldUiController(
         val allowlisted = active?.url?.let { !app.adblockManager.isProtectedForUrl(it) } ?: false
         val uaOvr = active?.session?.settings?.userAgentOverride ?: "native"
         val tp = active?.session?.settings?.useTrackingProtection
-        val ohttpLabel = if (s.isOhttpDnsActive) ", ohttp=true(${s.obliviousDnsPreset.name})" else ", ohttp=false"
+        val ohttpLabel = if (s.isOhttpDnsActive) ", ohttp=true(${s.obliviousDnsPreset.name}, bypass=[${s.ohttpBypassDomains.joinToString(",")}])" else ", ohttp=false"
         val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name})$ohttpLabel, siteAllowlisted=$allowlisted, tp=$tp, uaOverride=$uaOvr"
         return WebDebugLogger.buildReport(
             activeUrl = active?.url,
