@@ -339,7 +339,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             // active tab once the desktop UA/Client-Hints config is live again.
             WebDebugLogger.log(
                 "DESKTOP_MODE",
-                "update-heal pref=${app.repository.desktopModePreference} effectiveUa=${dexState.effectiveDesktopUserAgent} activeTabDesktop=${tabManager.activeTab()?.isDesktopMode}"
+                "update-heal pref=${app.repository.desktopModePreference} effectiveUa=${dexState.effectiveDesktopUserAgent} " +
+                    "widthDp=${resources.configuration.screenWidthDp} activeTabDesktop=${tabManager.activeTab()?.isDesktopMode}",
+                force = true
             )
             tabManager.refreshDesktopSettingsForAllTabs()
             val healReload = {
@@ -649,7 +651,14 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         if (app.repository.desktopModePreference == DesktopModePreference.AUTO_DEX) {
             tabManager.syncDesktopModeForAutoDex(dexState.effectiveDesktopUserAgent)
         }
-        tabManager.refreshViewportMode(config.screenWidthDp)
+        tabManager.refreshViewportMode()
+        WebDebugLogger.log(
+            "DESKTOP_MODE",
+            "refreshDex widthDp=${config.screenWidthDp} heightDp=${config.screenHeightDp} density=${config.densityDpi} " +
+                "pref=${app.repository.desktopModePreference} ua=${dexState.effectiveDesktopUserAgent} " +
+                "layout=${dexState.effectiveDesktopLayout} samsungDex=${dexState.isSamsungDex} external=${dexState.hasExternalDisplay}",
+            force = true
+        )
         applyDexChromeLayout()
     }
 

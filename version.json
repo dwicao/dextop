@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.70",
-  "versionCode": 71,
-  "tag": "v1.0.70",
+  "versionName": "1.0.71",
+  "versionCode": 72,
+  "tag": "v1.0.71",
   "geckoviewVersion": "161.0.20261130185826",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.70/Dextop-v1.0.70-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.70/Dextop-v1.0.70-release.apk.sha256",
-  "releaseNotes": "Fix Always Desktop reverting to mobile after app update: re-assert preference-derived UA/viewport after session restore and in the update-heal path; desktop-mode startup diagnostics in WebDebug log.",
-  "publishedAt": "2026-12-07"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.71/Dextop-v1.0.71-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.71/Dextop-v1.0.71-release.apk.sha256",
+  "releaseNotes": "Fix Always Desktop rendering mobile in windowed Samsung DeX: desktop tabs now always use Gecko's forced-desktop viewport (the old >=1024dp branch selected mobile viewport, which honored mobile <meta viewport> in windowed mode while fullscreen ignored it); desktop layout width is now at least 1280 CSS px. Adds forced WebDebug diagnostics for window size, viewport mode, and actual innerWidth/devicePixelRatio.",
+  "publishedAt": "2026-12-08"
 }

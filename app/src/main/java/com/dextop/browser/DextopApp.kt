@@ -126,7 +126,9 @@ class DextopApp : Application() {
         this.initialDexState = initialDexState
         WebDebugLogger.log(
             "DESKTOP_MODE",
-            "cold-start pref=${repository.desktopModePreference} effectiveUa=${initialDexState.effectiveDesktopUserAgent} effectiveLayout=${initialDexState.effectiveDesktopLayout}"
+            "cold-start pref=${repository.desktopModePreference} effectiveUa=${initialDexState.effectiveDesktopUserAgent} " +
+                "effectiveLayout=${initialDexState.effectiveDesktopLayout} widthDp=${resources.configuration.screenWidthDp}",
+            force = true
         )
         val initialShieldConfig = status.toShieldConfig(initialDexState.effectiveDesktopUserAgent)
         val effectiveTz = status.timezoneOverride.ifBlank { startupEnv.timezoneOverride }

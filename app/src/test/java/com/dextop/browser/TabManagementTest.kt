@@ -69,22 +69,14 @@ class TabManagementTest {
     }
 
     @Test
-    fun desktopViewportAndUserAgentOverride_enforceDesktopBelow1024DpAndNativeStealth() {
+    fun desktopViewportAndUserAgentOverride_forceDesktopViewportAtAnyWidthAndNativeStealth() {
         assertEquals(
             GeckoSessionSettings.VIEWPORT_MODE_DESKTOP,
-            TabManager.resolveDesktopViewportMode(desktopMode = true, screenWidthDp = 412)
-        )
-        assertEquals(
-            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP,
-            TabManager.resolveDesktopViewportMode(desktopMode = true, screenWidthDp = 800)
+            TabManager.resolveDesktopViewportMode(desktopMode = true)
         )
         assertEquals(
             GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
-            TabManager.resolveDesktopViewportMode(desktopMode = true, screenWidthDp = 1280)
-        )
-        assertEquals(
-            GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
-            TabManager.resolveDesktopViewportMode(desktopMode = false, screenWidthDp = 412)
+            TabManager.resolveDesktopViewportMode(desktopMode = false)
         )
 
         // NATIVE_STEALTH_LINUX enforces coherent Linux x86_64 C++ Navigator + WorkerNavigator prefs

@@ -195,7 +195,8 @@ class TabManager(
                 applyDesktopSettings(session, tab.isDesktopMode)
                 WebDebugLogger.log(
                     "DESKTOP_MODE",
-                    "ensureOpened tab=${tab.id.take(8)} mode=${tab.isDesktopMode} uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}"
+                    "ensureOpened tab=${tab.id.take(8)} desktop=${tab.isDesktopMode} uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}",
+                    force = true
                 )
             }
         }
@@ -310,7 +311,11 @@ class TabManager(
         val snapshot = repository.loadOpenTabsSession() ?: return false
         if (snapshot.tabs.isEmpty()) return false
         val pref = repository.desktopModePreference
-        WebDebugLogger.log("DESKTOP_MODE", "restoreSavedTabs pref=$pref tabs=${snapshot.tabs.size}")
+        WebDebugLogger.log(
+            "DESKTOP_MODE",
+            "restoreSavedTabs pref=$pref tabs=${snapshot.tabs.size} widthDp=${uiContext.resources.configuration.screenWidthDp}",
+            force = true
+        )
         val rawActiveIdx = snapshot.activeIndex.coerceIn(snapshot.tabs.indices)
         val restored = snapshot.tabs.mapIndexed { index, record ->
             // Only the foreground tab needs its serialized session state at cold start.
@@ -356,7 +361,8 @@ class TabManager(
                 applyDesktopSettings(session, effectiveDesktop)
                 WebDebugLogger.log(
                     "DESKTOP_MODE",
-                    "restore active pref=$pref effectiveDesktop=$effectiveDesktop uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}"
+                    "restore active pref=$pref desktop=$effectiveDesktop uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}",
+                    force = true
                 )
             }
             tab
@@ -807,8 +813,6 @@ class TabManager(
     )
 
     companion object {
-        const val DESKTOP_MIN_NATIVE_VIEWPORT_DP = 1024
-
         /**
          * LRU-ordered hibernation victims: excludes active/pinned/loading tabs (and
          * media-playing tabs unless [includeMedia]), oldest lastActiveAtMs first.
@@ -831,6 +835,28 @@ class TabManager(
         private const val MAX_LOAD_RETRY = 2
         private const val LOAD_RETRY_DELAY_MS = 2_000L
 
+        /** Opt-in WebDebug probe; must stay side-effect free. */
+        private const val VIEWPORT_METRICS_SCRIPT = """(() => {
+          try {
+            return JSON.stringify({
+              iw: window.innerWidth,
+              ih: window.innerHeight,
+              dw: document.documentElement ? document.documentElement.clientWidth : null,
+              dpr: window.devicePixelRatio,
+              sw: window.screen ? window.screen.width : null,
+              sh: window.screen ? window.screen.height : null,
+              vw: window.visualViewport ? window.visualViewport.width : null,
+              mq1000: window.matchMedia ? window.matchMedia('(min-width: 1000px)').matches : null,
+              mq1280: window.matchMedia ? window.matchMedia('(min-width: 1280px)').matches : null,
+              meta: (document.querySelector('meta[name="viewport"]') || {}).content || null,
+              uaMobile: navigator.userAgentData ? navigator.userAgentData.mobile : null,
+              ua: navigator.userAgent
+            });
+          } catch (e) {
+            return JSON.stringify({ error: String((e && e.message) || e) });
+          }
+        })()"""
+
         private const val PREF_UA_OVERRIDE = "general.useragent.override"
         private const val PREF_APPVERSION_OVERRIDE = "general.appversion.override"
         private const val PREF_PLATFORM_OVERRIDE = "general.platform.override"
@@ -848,16 +874,18 @@ class TabManager(
             targetDesktopMode: Boolean
         ): Boolean = !hasManualOverride && tabDesktopMode != targetDesktopMode
 
-        fun resolveDesktopViewportMode(desktopMode: Boolean, screenWidthDp: Int): Int {
-            if (!desktopMode) return GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-            // Use native 1:1 CSS pixels only when window is already wide enough for desktop breakpoints (>= 1024dp);
-            // narrower phone/tablet/scaled DeX windows get Gecko's native desktop viewport instead of mobile width.
-            return if (screenWidthDp >= DESKTOP_MIN_NATIVE_VIEWPORT_DP) {
-                GeckoSessionSettings.VIEWPORT_MODE_MOBILE
-            } else {
-                GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
-            }
-        }
+        /**
+         * Desktop tabs always use Gecko's forced-desktop viewport. Gecko computes it as
+         * max(window width, browser.viewport.desktopWidth), so wide DeX windows still get
+         * 1:1 CSS pixels while narrower windows get a >=1280px desktop layout instead of
+         * the page's mobile <meta viewport>. The old width-dependent switching sent wide
+         * (>=1024dp) windows to VIEWPORT_MODE_MOBILE; that honored the page's mobile
+         * <meta viewport>, while fullscreen ignored it (Gecko's fullscreen exemption),
+         * which is why the same page rendered desktop only after maximizing.
+         */
+        fun resolveDesktopViewportMode(desktopMode: Boolean): Int =
+            if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
 
         /**
          * Resolves a coherent desktop C++ Navigator + WorkerNavigator + HTTP User-Agent identity profile.
@@ -1204,19 +1232,30 @@ class TabManager(
                 }
             }
         }
-        WebDebugLogger.log("DESKTOP_MODE", "refreshDesktopSettings pref=$pref activeTarget=$activeTarget")
+        WebDebugLogger.log(
+            "DESKTOP_MODE",
+            "refreshDesktopSettings pref=$pref activeTarget=$activeTarget widthDp=${uiContext.resources.configuration.screenWidthDp} " +
+                "viewport=${_tabs.value.firstOrNull { it.id == _activeTabId.value }?.session?.settings?.viewportMode}",
+            force = true
+        )
     }
 
-    fun refreshViewportMode(screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp) {
+    fun refreshViewportMode() {
+        val widthDp = uiContext.resources.configuration.screenWidthDp
+        var desktopTabs = 0
         _tabs.value.forEach { tab ->
-            tab.session.settings.viewportMode = resolveViewportMode(tab.isDesktopMode, screenWidthDp)
+            if (tab.isDesktopMode) desktopTabs++
+            tab.session.settings.viewportMode = resolveViewportMode(tab.isDesktopMode)
         }
+        WebDebugLogger.log(
+            "DESKTOP_MODE",
+            "refreshViewport widthDp=$widthDp tabs=${_tabs.value.size} desktopTabs=$desktopTabs",
+            force = true
+        )
     }
 
-    private fun resolveViewportMode(
-        desktopMode: Boolean,
-        screenWidthDp: Int = uiContext.resources.configuration.screenWidthDp
-    ): Int = resolveDesktopViewportMode(desktopMode, screenWidthDp)
+    private fun resolveViewportMode(desktopMode: Boolean): Int =
+        resolveDesktopViewportMode(desktopMode)
 
     fun refreshTrackingProtectionForUrl(@Suppress("UNUSED_PARAMETER") url: String?) {
         _tabs.value.forEach { tab ->
@@ -1517,6 +1556,24 @@ class TabManager(
                         )
                     }
                     schedulePersistOpenTabs()
+                }
+                if (success && tabId == _activeTabId.value && WebDebugLogger.isEnabled(appContext)) {
+                    // One small, opt-in probe per finished active-tab load. This captures the
+                    // actual CSS viewport Gecko laid out, which is the only reliable way to
+                    // distinguish a window-size issue from a desktop-mode/viewport-mode issue.
+                    val pageUrl = findTab(tabId)?.url
+                    tabScope.launch {
+                        val result = adblockManager.executeScriptInTab(
+                            targetUrl = pageUrl,
+                            code = VIEWPORT_METRICS_SCRIPT,
+                            timeoutMs = 4_000L
+                        )
+                        WebDebugLogger.log(
+                            "VIEWPORT",
+                            result.optString("resultJson", result.toString()),
+                            force = true
+                        )
+                    }
                 }
             }
 

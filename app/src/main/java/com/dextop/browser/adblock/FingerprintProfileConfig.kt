@@ -132,6 +132,8 @@ object FingerprintProfileEngine {
 
     const val FIREFOX_STANDARD_BUILD_ID = "20181001000000"
     const val DEFAULT_STORAGE_QUOTA_KB = 10_485_760 // 10 GiB standard desktop quota
+    /** Minimum CSS viewport for desktop-mode pages; Gecko uses max(window width, this). */
+    const val DESKTOP_VIEWPORT_WIDTH_PX = 1280
     const val DESKTOP_POINTER_CAPABILITIES_FINE_HOVER = 6 // Fine (2) | Hover (4)
     const val POINTING_DEVICE_MOUSE = 1 // PointingDeviceKinds::Mouse
 
@@ -389,6 +391,14 @@ object FingerprintProfileEngine {
         } else {
             prefs += GeckoPrefSpec("layout.css.devPixelsPerPx", null)
         }
+        // Desktop mode ignores the page's mobile <meta viewport> and uses
+        // max(window width, this value). Gecko's 980px stock fallback sits below common
+        // desktop breakpoints (1000/1024/1200), so windowed DeX sessions rendered
+        // tablet/mobile layouts until maximized; 1280 keeps them desktop at any width.
+        prefs += GeckoPrefSpec(
+            "browser.viewport.desktopWidth",
+            GeckoPrefValue.IntVal(DESKTOP_VIEWPORT_WIDTH_PX)
+        )
 
         // 03. WebGL & WebGPU (Native C++ vendor/renderer strings matching OS preset or profile GPU override)
         val effectiveWebGlRenderer = config.webglRendererOverride.trim().ifBlank { identity?.webglRenderer.orEmpty() }

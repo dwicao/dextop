@@ -46,6 +46,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 
 /**
  * Modular UI controller for Dextop AdShield, Filter Lists, 13-Vector Fingerprint Suite,
@@ -870,8 +871,18 @@ class ShieldUiController(
         val allowlisted = active?.url?.let { !app.adblockManager.isProtectedForUrl(it) } ?: false
         val uaOvr = active?.session?.settings?.userAgentOverride ?: "native"
         val tp = active?.session?.settings?.useTrackingProtection
+        val vpMode = active?.session?.settings?.viewportMode
+        val uaMode = active?.session?.settings?.userAgentMode
+        val viewportLabel = when (vpMode) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP -> "desktop"
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE -> "mobile"
+            else -> "unknown"
+        }
+        val cfg = activity.resources.configuration
         val ohttpLabel = if (s.isOhttpDnsActive) ", ohttp=true(${s.obliviousDnsPreset.name}, bypass=[${s.ohttpBypassDomains.joinToString(",")}])" else ", ohttp=false"
-        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name})$ohttpLabel, siteAllowlisted=$allowlisted, tp=$tp, uaOverride=$uaOvr"
+        val env = "Shields: global=${s.globalEnabled}, strictEtp=${s.strictEtpEnabled}, fp=${s.fingerprintingMode.name}, stealth=${s.stealthModeEnabled}, preset=${s.identityPreset.name}, langFp=${s.preventLanguageFingerprinting}, dns=${s.secureDnsMode.name}(${s.secureDnsProvider.name})$ohttpLabel, siteAllowlisted=$allowlisted, tp=$tp, uaOverride=$uaOvr, " +
+            "window=${cfg.screenWidthDp}x${cfg.screenHeightDp}dp density=${cfg.densityDpi}, screen=${s.screenPreset.name}, " +
+            "viewport=$viewportLabel(${vpMode ?: -1}), uaMode=${uaMode ?: -1}"
         return WebDebugLogger.buildReport(
             activeUrl = active?.url,
             isDesktopMode = active?.isDesktopMode ?: defaultDesktopModeProvider(),

@@ -129,6 +129,10 @@ class FingerprintProfileConfigTest {
         assertEquals(GeckoPrefValue.Bool(true), prefs["media.peerconnection.ice.proxy_only"])
         assertEquals(GeckoPrefValue.IntVal(0), prefs["layout.css.prefers-color-scheme.content-override"])
         assertEquals(GeckoPrefValue.Str("1.0"), prefs["layout.css.devPixelsPerPx"])
+        assertEquals(
+            GeckoPrefValue.IntVal(FingerprintProfileEngine.DESKTOP_VIEWPORT_WIDTH_PX),
+            prefs["browser.viewport.desktopWidth"]
+        )
         assertEquals(GeckoPrefValue.Str("en-US, en"), prefs["intl.accept_languages"])
         assertEquals(GeckoPrefValue.Str("en-US"), prefs["intl.locale.requested"])
         assertEquals(GeckoPrefValue.IntVal(2), prefs["network.http.referer.XOriginTrimmingPolicy"])
@@ -188,6 +192,12 @@ class FingerprintProfileConfigTest {
         assertNull(offPrefs["general.oscpu.override"])
         assertNull(offPrefs["general.buildID.override"])
         assertNull(offPrefs["general.useragent.compatMode.firefox"])
+        // Desktop-mode viewport widening is layout policy, not fingerprinting: it must
+        // stay active when the fingerprint shield is off.
+        assertEquals(
+            GeckoPrefValue.IntVal(FingerprintProfileEngine.DESKTOP_VIEWPORT_WIDTH_PX),
+            offPrefs["browser.viewport.desktopWidth"]
+        )
         assertNull(offPrefs["dom.maxHardwareConcurrency"])
         assertNull(offPrefs["dom.quotaManager.temporaryStorage.fixedLimit"])
         assertNull(offPrefs["dom.netinfo.enabled"])
