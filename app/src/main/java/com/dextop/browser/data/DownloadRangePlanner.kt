@@ -18,6 +18,8 @@ object DownloadRangePlanner {
     const val DEFAULT_MAX_CONNECTIONS = 4
     const val MIN_CHUNK_SIZE_BYTES = 262_144L // 256 KiB
 
+    private val HTTP_STATUS_REGEX = Regex("\\bHTTP (\\d{3})\\b")
+
     fun computeChunks(
         totalBytes: Long,
         supportsRange: Boolean,
@@ -138,7 +140,7 @@ object DownloadRangePlanner {
             if (msg.contains("HTML instead of downloadable file", ignoreCase = true)) {
                 return false
             }
-            val httpMatch = Regex("\\bHTTP (\\d{3})\\b").find(msg)
+            val httpMatch = HTTP_STATUS_REGEX.find(msg)
             if (httpMatch != null) {
                 val code = httpMatch.groupValues[1].toIntOrNull() ?: 0
                 return isTransientHttpStatus(code)

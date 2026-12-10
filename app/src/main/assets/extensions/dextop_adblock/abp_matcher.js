@@ -77,25 +77,28 @@
 
   function getBaseDomain(host) {
     if (!host) return "";
-    const parts = host.split(".");
-    if (parts.length <= 2) return host;
-    const sld = parts[parts.length - 2];
-    const tld = parts[parts.length - 1];
-    if (tld.length === 2 && TWO_LEVEL_TLDS.has(sld) && parts.length >= 3) {
-      return parts.slice(-3).join(".");
+    const lastDot = host.lastIndexOf(".");
+    if (lastDot <= 0) return host;
+    const prevDot = host.lastIndexOf(".", lastDot - 1);
+    if (prevDot === -1) return host;
+    const sldStart = prevDot + 1;
+    const tld = host.slice(lastDot + 1);
+    if (tld.length === 2 && TWO_LEVEL_TLDS.has(host.slice(sldStart, lastDot))) {
+      const prev2Dot = host.lastIndexOf(".", prevDot - 1);
+      return prev2Dot === -1 ? host : host.slice(prev2Dot + 1);
     }
-    return parts.slice(-2).join(".");
+    return host.slice(sldStart);
   }
 
-  function hostMatchesPatternSet(host, domainList) {
-    if (!host || !domainList || domainList.length === 0) return false;
+  function hostMatchesPatternSet(host, domainSet) {
+    if (!host || !domainSet || domainSet.size === 0) return false;
     let candidate = host;
     while (candidate) {
-      if (domainList.indexOf(candidate) !== -1) return true;
+      if (domainSet.has(candidate)) return true;
       const dot = candidate.indexOf(".");
       if (dot > 0) {
         const wild = candidate.slice(0, dot) + ".*";
-        if (domainList.indexOf(wild) !== -1) return true;
+        if (domainSet.has(wild)) return true;
       }
       if (dot === -1) break;
       candidate = candidate.slice(dot + 1);
@@ -105,7 +108,7 @@
 
   function parseDomainField(raw) {
     if (!raw) return null;
-    return raw.split("|").filter(Boolean);
+    return new Set(raw.split("|").filter(Boolean));
   }
 
   function compileAbpPatternToRegex(pattern, isRegex) {
@@ -346,6 +349,8 @@
       let matchedBlock = false;
       let matchedImportantBlock = false;
       let matchedException = false;
+      // Lazily computed once per match; only HP/TK rules need the lowercased URL.
+      let lowerUrl = null;
 
       // 1. Walk host subdomains against H1 / H3 / HX / HO / HP
       let candidate = reqHost;
@@ -377,7 +382,7 @@
 
         const hpRules = this.hpMap.get(candidate);
         if (hpRules) {
-          const lowerUrl = rawUrl.toLowerCase();
+          if (lowerUrl === null) lowerUrl = rawUrl.toLowerCase();
           for (let i = 0; i < hpRules.length; i++) {
             const r = hpRules[i];
             if (!matchesRuleOptions(r, reqTypeBit, isMainFrame, isThirdParty, originHost)) continue;
@@ -403,7 +408,7 @@
 
       // 2. Token-indexed general rules + regex fallbacks
       if (this.tkMap.size > 0 || this.fallbackRules.length > 0) {
-        const lowerUrl = rawUrl.toLowerCase();
+        if (lowerUrl === null) lowerUrl = rawUrl.toLowerCase();
         TOKEN_RE.lastIndex = 0;
         let m;
         const checkedTokens = new Set();

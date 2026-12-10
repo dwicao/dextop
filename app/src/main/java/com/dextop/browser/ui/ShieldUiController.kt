@@ -44,7 +44,9 @@ import com.dextop.browser.databinding.IncludeShieldImpactStatsBinding
 import com.dextop.browser.tabs.TabManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 
@@ -923,16 +925,20 @@ class ShieldUiController(
 
         dbgBinding.btnWebDebugSave.setOnClickListener {
             val report = buildWebDebugReport()
-            val savedPath = runCatching {
-                CrashLogger.saveToDownloadsFolder(
-                    context = activity,
-                    fileName = "dextop-web-debug-${System.currentTimeMillis()}.txt",
-                    content = report
-                )
-            }.getOrElse { err ->
-                "Failed: ${err.message}"
+            lifecycleScope.launch(Dispatchers.IO) {
+                val savedPath = runCatching {
+                    CrashLogger.saveToDownloadsFolder(
+                        context = activity,
+                        fileName = "dextop-web-debug-${System.currentTimeMillis()}.txt",
+                        content = report
+                    )
+                }.getOrElse { err ->
+                    "Failed: ${err.message}"
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(activity, "Saved: $savedPath", Toast.LENGTH_LONG).show()
+                }
             }
-            Toast.makeText(activity, "Saved: $savedPath", Toast.LENGTH_LONG).show()
         }
 
         dbgBinding.btnWebDebugClear.setOnClickListener {

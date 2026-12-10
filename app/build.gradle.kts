@@ -26,8 +26,8 @@ configure<ApplicationExtension> {
         targetSdk {
             version = release(37)
         }
-        versionCode = 72
-        versionName = "1.0.71"
+        versionCode = 73
+        versionName = "1.0.72"
 
         val geckoVersion = libs.versions.geckoview.get()
         val firefoxVersion = "${geckoVersion.substringBefore('.')}.0"
@@ -48,7 +48,8 @@ configure<ApplicationExtension> {
             storePassword = "android"
             keyAlias = "testkey"
             keyPassword = "android"
-            enableV1Signing = true
+            // minSdk 26 (>= API 24) makes JAR/V1 signing dead weight (~170 KiB of META-INF). V2+V3 remain.
+            enableV1Signing = false
             enableV2Signing = true
             enableV3Signing = true
         }

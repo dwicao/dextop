@@ -298,7 +298,7 @@ class ExtensionManager(context: Context) {
                 { list ->
                     val userExtensions = list.orEmpty()
                         .filterNot { it.isBuiltIn || it.id == AdblockManager.EXTENSION_ID }
-                        .sortedBy { (it.metaData?.name ?: it.id).lowercase() }
+                        .sortedBy { (it.metaData.name ?: it.id).lowercase() }
                     userExtensions.forEach { bindDelegates(it) }
                     _extensions.value = userExtensions
                     publishEffectiveActions()
@@ -341,7 +341,7 @@ class ExtensionManager(context: Context) {
             ): GeckoResult<GeckoSession>? {
                 val host = uiHost ?: return null
                 // WebExtensionController.newTab requires an unopened GeckoSession and loads the URI itself.
-                val resolvedUrl = resolveExtensionPageUri(createDetails.url, source.metaData?.baseUrl)
+                val resolvedUrl = resolveExtensionPageUri(createDetails.url, source.metaData.baseUrl)
                     ?: createDetails.url
                 val session = host.openExtensionTab(
                     url = resolvedUrl,
@@ -484,7 +484,13 @@ class ExtensionManager(context: Context) {
             .build()
         val popupSession = GeckoSession(settings)
         popupSession.open(rt)
+        val previousPopupSession = activePopupSession
         activePopupSession = popupSession
+        // A rapid second popup open must not strand the previous opened session;
+        // its dialog dismiss listener re-runs release/close idempotently.
+        if (previousPopupSession != null && previousPopupSession !== popupSession) {
+            runCatching { previousPopupSession.close() }
+        }
         bindSessionDelegates(popupSession)
         host.openExtensionPopupSession(extension, popupSession, initialUrl)
         return GeckoResult.fromValue(popupSession)
@@ -526,15 +532,25 @@ class ExtensionManager(context: Context) {
         contentUri: Uri,
         onComplete: (Result<WebExtension>) -> Unit
     ) {
-        val localUri = withContext(Dispatchers.IO) {
+        val tempXpi = withContext(Dispatchers.IO) {
             val cacheDir = File(appContext.cacheDir, "extensions").apply { mkdirs() }
-            val tempXpi = File(cacheDir, "addon-${System.currentTimeMillis()}.xpi")
+            // Clear temp XPIs orphaned by earlier interrupted installs.
+            cacheDir.listFiles()?.forEach { stale ->
+                if (stale.isFile && stale.name.startsWith("addon-") && stale.name.endsWith(".xpi")) {
+                    stale.delete()
+                }
+            }
+            val tempFile = File(cacheDir, "addon-${System.currentTimeMillis()}.xpi")
             appContext.contentResolver.openInputStream(contentUri)?.use { input ->
-                FileOutputStream(tempXpi).use { out -> input.copyTo(out) }
+                FileOutputStream(tempFile).use { out -> input.copyTo(out) }
             } ?: throw IllegalStateException("Cannot open selected file")
-            Uri.fromFile(tempXpi).toString()
+            tempFile
         }
-        installFromUri(localUri, fromFile = true, onComplete = onComplete)
+        installFromUri(Uri.fromFile(tempXpi).toString(), fromFile = true) { result ->
+            // Gecko has consumed the file by completion time; don't accumulate temps.
+            runCatching { tempXpi.delete() }
+            onComplete(result)
+        }
     }
 
     suspend fun resolveAmoXpiUrl(slugOrUrl: String): String? = withContext(Dispatchers.IO) {
@@ -564,8 +580,8 @@ class ExtensionManager(context: Context) {
                 readTimeout = 10_000
                 setRequestProperty("Accept", "application/json")
             }
-            if (conn!!.responseCode !in 200..299) return@runCatching null
-            val json = JSONObject(conn!!.inputStream.bufferedReader().use { it.readText() })
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             json.optJSONObject("current_version")
                 ?.optJSONObject("file")
                 ?.optString("url")
@@ -653,7 +669,7 @@ class ExtensionManager(context: Context) {
             val bundle = GeckoBundle(1).apply { putString("extensionId", extension.id) }
             EventDispatcher.getInstance().queryString("GeckoView:BrowserAction:Click", bundle).accept(
                 { uri ->
-                    val clean = resolveExtensionPageUri(uri, extension.metaData?.baseUrl)
+                    val clean = resolveExtensionPageUri(uri, extension.metaData.baseUrl)
                     if (!clean.isNullOrBlank()) {
                         openPopupForExtension(extension, initialUrl = clean)
                     } else {
@@ -670,7 +686,7 @@ class ExtensionManager(context: Context) {
     private fun queryPageActionOrFallback(extension: WebExtension, bundle: GeckoBundle) {
         EventDispatcher.getInstance().queryString("GeckoView:PageAction:Click", bundle).accept(
             { pageUri ->
-                val clean = resolveExtensionPageUri(pageUri, extension.metaData?.baseUrl)
+                val clean = resolveExtensionPageUri(pageUri, extension.metaData.baseUrl)
                 if (!clean.isNullOrBlank()) {
                     openPopupForExtension(extension, initialUrl = clean)
                 } else if (!openOptionsDirectly(extension)) {
@@ -687,8 +703,8 @@ class ExtensionManager(context: Context) {
 
     private fun openOptionsDirectly(extension: WebExtension): Boolean {
         val optionsUrl = resolveExtensionPageUri(
-            extension.metaData?.optionsPageUrl,
-            extension.metaData?.baseUrl
+            extension.metaData.optionsPageUrl,
+            extension.metaData.baseUrl
         ) ?: return false
         val host = uiHost ?: return false
         host.openExtensionTab(url = optionsUrl, select = true, openSession = true)

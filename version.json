@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.71",
-  "versionCode": 72,
-  "tag": "v1.0.71",
+  "versionName": "1.0.72",
+  "versionCode": 73,
+  "tag": "v1.0.72",
   "geckoviewVersion": "161.0.20261130185826",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.71/Dextop-v1.0.71-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.71/Dextop-v1.0.71-release.apk.sha256",
-  "releaseNotes": "Fix Always Desktop rendering mobile in windowed Samsung DeX: desktop tabs now always use Gecko's forced-desktop viewport (the old >=1024dp branch selected mobile viewport, which honored mobile <meta viewport> in windowed mode while fullscreen ignored it); desktop layout width is now at least 1280 CSS px. Adds forced WebDebug diagnostics for window size, viewport mode, and actual innerWidth/devicePixelRatio.",
-  "publishedAt": "2026-12-08"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.72/Dextop-v1.0.72-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.72/Dextop-v1.0.72-release.apk.sha256",
+  "releaseNotes": "Full-project optimization pass. Fix bundled filter lists never being read (AGP packs them as .txt, code opened .txt.gz; now dual-probe). Faster tab updates (no per-tick list copies, single-emission bulk desktop-mode changes), ListAdapter/DiffUtil for downloads/history/tab-search/profiles, off-main-thread omnibox suggestions and diagnostics IO, icon cache + sampled favicon decode. Downloader: 128 KiB buffers, chunk meta written outside locks at 5s cadence with atomic fsync-on-pause writes. Profile bulk import batched to one commit. JS extension: parse URLs once, lazy lowercase, config-push dedupe, YouTube/auto-skip gating; OHTTP 403 bypass now active without debug logging. MCP server pool lifecycle + cancellable delays, updater parallel fetches with keep-alive reuse. Build: V1 signing dropped (V2+V3, same AOSP testkey), expanded baseline profile, stricter config-cache, CI lint on release path + SDK pinning + tag/version consistency asserts.",
+  "publishedAt": "2026-12-10"
 }

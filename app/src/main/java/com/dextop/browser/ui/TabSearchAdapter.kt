@@ -5,24 +5,30 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.R
 import com.dextop.browser.databinding.ItemTabSearchRowBinding
 import com.dextop.browser.tabs.BrowserTab
 
 class TabSearchAdapter(
-    private var items: List<BrowserTab>,
-    private var activeTabId: String?,
+    items: List<BrowserTab>,
+    activeTabId: String?,
     private val onSelectTab: (BrowserTab) -> Unit,
     private val onTogglePin: (BrowserTab) -> Unit,
     private val onCloseTab: (BrowserTab) -> Unit,
     private val onContextMenu: (BrowserTab, View) -> Unit
-) : RecyclerView.Adapter<TabSearchAdapter.SearchTabViewHolder>() {
+) : ListAdapter<TabSearchAdapter.Row, TabSearchAdapter.SearchTabViewHolder>(DIFF) {
+
+    data class Row(val tab: BrowserTab, val isActive: Boolean)
+
+    init {
+        submitList(items.map { Row(it, it.id == activeTabId) })
+    }
 
     fun update(newItems: List<BrowserTab>, newActiveTabId: String?) {
-        items = newItems
-        activeTabId = newActiveTabId
-        notifyDataSetChanged()
+        submitList(newItems.map { Row(it, it.id == newActiveTabId) })
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SearchTabViewHolder {
@@ -35,17 +41,54 @@ class TabSearchAdapter(
     }
 
     override fun onBindViewHolder(holder: SearchTabViewHolder, position: Int) {
-        holder.bind(items[position])
+        holder.bind(getItem(position))
     }
 
-    override fun getItemCount(): Int = items.size
+    private fun currentRowAt(holder: RecyclerView.ViewHolder): Row? {
+        val position = holder.bindingAdapterPosition
+        return if (position == RecyclerView.NO_POSITION) null else getItem(position)
+    }
 
     inner class SearchTabViewHolder(private val binding: ItemTabSearchRowBinding) :
         RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(tab: BrowserTab) {
+        init {
+            binding.tabSearchRowRoot.setOnClickListener {
+                currentRowAt(this)?.let { onSelectTab(it.tab) }
+            }
+            binding.btnSearchTabPin.setOnClickListener {
+                currentRowAt(this)?.let { onTogglePin(it.tab) }
+            }
+            binding.btnSearchTabClose.setOnClickListener {
+                currentRowAt(this)?.let { onCloseTab(it.tab) }
+            }
+            binding.tabSearchRowRoot.setOnLongClickListener {
+                val row = currentRowAt(this) ?: return@setOnLongClickListener false
+                onContextMenu(row.tab, binding.tabSearchRowRoot)
+                true
+            }
+            binding.tabSearchRowRoot.setOnGenericMotionListener { _, event ->
+                val row = currentRowAt(this)
+                if (row != null && event.action == MotionEvent.ACTION_BUTTON_PRESS &&
+                    event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
+                ) {
+                    onContextMenu(row.tab, binding.tabSearchRowRoot)
+                    true
+                } else {
+                    false
+                }
+            }
+            binding.tabSearchRowRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.tabSearchRowRoot.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
+            binding.ivSearchTabFavicon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.btnSearchTabPin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.btnSearchTabClose.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
+
+        fun bind(row: Row) {
+            val tab = row.tab
+            val isActive = row.isActive
             val ctx = binding.root.context
-            val isActive = tab.id == activeTabId
 
             binding.tvSearchTabTitle.text = if (isActive) "• ${tab.title}" else tab.title
             binding.tvSearchTabUrl.text = tab.url.ifBlank { "about:blank" }
@@ -68,24 +111,6 @@ class TabSearchAdapter(
             binding.ivSearchTabPin.visibility = if (tab.isPinned) View.VISIBLE else View.GONE
             binding.btnSearchTabPin.alpha = if (tab.isPinned) 1.0f else 0.45f
 
-            binding.tabSearchRowRoot.setOnClickListener { onSelectTab(tab) }
-            binding.btnSearchTabPin.setOnClickListener { onTogglePin(tab) }
-            binding.btnSearchTabClose.setOnClickListener { onCloseTab(tab) }
-            binding.tabSearchRowRoot.setOnLongClickListener {
-                onContextMenu(tab, binding.tabSearchRowRoot)
-                true
-            }
-            binding.tabSearchRowRoot.setOnGenericMotionListener { _, event ->
-                if (event.action == MotionEvent.ACTION_BUTTON_PRESS &&
-                    event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)
-                ) {
-                    onContextMenu(tab, binding.tabSearchRowRoot)
-                    true
-                } else {
-                    false
-                }
-            }
-
             // Accessibility: contentDescription for TalkBack
             val tabLabel = buildString {
                 if (tab.isPrivate) append("Tab pribadi. ")
@@ -97,21 +122,26 @@ class TabSearchAdapter(
                 if (tab.isHibernated) append(", ditidurkan")
             }
             binding.tabSearchRowRoot.contentDescription = tabLabel
-            binding.tabSearchRowRoot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
-            binding.tabSearchRowRoot.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.ivSearchTabFavicon.contentDescription = "Ikon situs ${tab.title.ifBlank { "tab" }}"
-            binding.ivSearchTabFavicon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnSearchTabPin.contentDescription = if (tab.isPinned) {
                 "Batalkan semat tab ${tab.title.ifBlank { "ini" }}"
             } else {
                 "Sematkan tab ${tab.title.ifBlank { "ini" }}"
             }
-            binding.btnSearchTabPin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnSearchTabClose.contentDescription = "Tutup tab ${tab.title.ifBlank { "ini" }}"
-            binding.btnSearchTabClose.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
+    }
+
+    private companion object {
+        val DIFF = object : DiffUtil.ItemCallback<Row>() {
+            override fun areItemsTheSame(oldItem: Row, newItem: Row): Boolean =
+                oldItem.tab.id == newItem.tab.id
+
+            override fun areContentsTheSame(oldItem: Row, newItem: Row): Boolean =
+                oldItem == newItem
         }
     }
 }

@@ -67,7 +67,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools'
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0'
 
       - name: Make gradlew executable
         run: chmod +x gradlew
@@ -76,10 +76,11 @@ jobs:
         if: steps.meta.outputs.release != 'true'
         run: ./gradlew testDebugUnitTest lintDebug assembleRelease --parallel --build-cache
 
-      # Release path skips lint: the tagged commit already passed the main/PR lint gate.
+      # Release path also lints: a directly pushed tag or manual dispatch must not
+      # publish unlinted code that never passed through the main/PR gate.
       - name: Run tests and assemble (release, single Gradle invocation)
         if: steps.meta.outputs.release == 'true'
-        run: ./gradlew testDebugUnitTest assembleRelease --parallel --build-cache
+        run: ./gradlew testDebugUnitTest lintDebug assembleRelease --parallel --build-cache
 
       - name: Print Lint Errors on Failure
         if: failure() && steps.meta.outputs.release != 'true'
@@ -120,6 +121,20 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
             TAG="${{ inputs.tag }}"
             [[ -n "$TAG" ]] || TAG="v${VERSION}"
+          fi
+
+          # Guard against silent no-op updater releases: the tag must match the
+          # versionName in gradle, and the committed version.json (the updater's
+          # raw-main fallback source) must carry the same versionCode.
+          EXPECTED_TAG="v${VERSION}"
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::Tag '${TAG}' does not match versionName '${VERSION}' (expected '${EXPECTED_TAG}'). Bump versionName/versionCode in app/build.gradle.kts or retag."
+            exit 1
+          fi
+          COMMITTED_CODE=$(python3 -c "import json; print(json.load(open('version.json'))['versionCode'])" 2>/dev/null || echo "")
+          if [ -n "$COMMITTED_CODE" ] && [ "$COMMITTED_CODE" != "$VERSION_CODE" ]; then
+            echo "::error::Committed version.json versionCode (${COMMITTED_CODE}) != gradle versionCode (${VERSION_CODE}). Update version.json or the in-app updater fallback will not see this release."
+            exit 1
           fi
 
           mkdir -p out

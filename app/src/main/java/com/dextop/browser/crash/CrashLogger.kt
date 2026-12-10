@@ -31,6 +31,14 @@ object CrashLogger {
     private val REPORT_VERSION_CODE_REGEX = Regex("""^App:\s+.*\((\d+)\)\s*$""", RegexOption.MULTILINE)
     private var installed = false
 
+    // Repeated identical non-fatal errors (e.g. a flapping network call) otherwise
+    // write a fresh internal report + MediaStore file per occurrence.
+    private const val NON_FATAL_DEDUPE_WINDOW_MS = 60_000L
+    private val nonFatalDedupeLock = Any()
+    private var lastNonFatalKey: String = ""
+    private var lastNonFatalAtMs: Long = 0L
+    private var suppressedNonFatalCount: Int = 0
+
     fun currentProcessName(context: Context): String? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             return Application.getProcessName()
@@ -98,13 +106,31 @@ object CrashLogger {
 
     fun logNonFatal(context: Context, tag: String, throwable: Throwable?, message: String? = null) {
         if (isIsolatedProcess()) return
+        val dedupeKey = tag + "|" + (throwable?.javaClass?.name ?: "") + "|" +
+            (throwable?.message ?: message ?: "").take(120)
+        val suppressedCount = synchronized(nonFatalDedupeLock) {
+            val now = System.currentTimeMillis()
+            if (dedupeKey == lastNonFatalKey && now - lastNonFatalAtMs < NON_FATAL_DEDUPE_WINDOW_MS) {
+                suppressedNonFatalCount++
+                return
+            }
+            lastNonFatalKey = dedupeKey
+            lastNonFatalAtMs = now
+            val pending = suppressedNonFatalCount
+            suppressedNonFatalCount = 0
+            pending
+        }
         runCatching {
             val report = buildCrashReport(
                 context = context,
                 kind = "NON_FATAL ($tag)",
                 threadName = Thread.currentThread().name,
                 throwable = throwable,
-                extraMessage = message
+                extraMessage = if (suppressedCount > 0) {
+                    (message ?: "") + " (+$suppressedCount duplicate(s) suppressed within 60s)"
+                } else {
+                    message
+                }
             )
             saveInternalCrashReport(context, report)
             saveToDownloadsFolder(

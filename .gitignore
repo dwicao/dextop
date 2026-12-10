@@ -9,3 +9,7 @@
 .externalNativeBuild
 .cxx
 out/
+*.p12
+*.keystore
+*.apk
+.kotlin/

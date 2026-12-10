@@ -57,31 +57,39 @@ function buildDynamicShieldSnapshot() {
   };
 }
 
+let lastPersistedPrivacySnapshotJson = null;
+let lastSyncedDynamicPrivacyCode = undefined;
+
 function syncDynamicPrivacyScript() {
   dynamicPrivacySyncQueue = dynamicPrivacySyncQueue.then(async () => {
     try {
+      if (
+        typeof browser === "undefined" ||
+        !browser.contentScripts ||
+        typeof browser.contentScripts.register !== "function" ||
+        typeof DextopPrivacyBuilder === "undefined"
+      ) {
+        return;
+      }
+      const code = DextopPrivacyBuilder.buildDynamicPrivacyCode(buildDynamicShieldSnapshot());
+      // Every native config push (any shield toggle) lands here; skip the async
+      // unregister/register churn when the effective privacy code is unchanged.
+      if (code === lastSyncedDynamicPrivacyCode) return;
       if (dynamicPrivacyScriptHandle) {
         await dynamicPrivacyScriptHandle.unregister();
         dynamicPrivacyScriptHandle = null;
       }
-      if (
-        typeof browser !== "undefined" &&
-        browser.contentScripts &&
-        typeof browser.contentScripts.register === "function" &&
-        typeof DextopPrivacyBuilder !== "undefined"
-      ) {
-        const code = DextopPrivacyBuilder.buildDynamicPrivacyCode(buildDynamicShieldSnapshot());
-        if (code) {
-          dynamicPrivacyScriptHandle = await browser.contentScripts.register({
-            matches: ["<all_urls>"],
-            js: [{ code }],
-            runAt: "document_start",
-            world: "MAIN",
-            allFrames: true,
-            matchAboutBlank: true
-          });
-        }
+      if (code) {
+        dynamicPrivacyScriptHandle = await browser.contentScripts.register({
+          matches: ["<all_urls>"],
+          js: [{ code }],
+          runAt: "document_start",
+          world: "MAIN",
+          allFrames: true,
+          matchAboutBlank: true
+        });
       }
+      lastSyncedDynamicPrivacyCode = code;
     } catch (e) {
       // Non-fatal fallback if dynamic registration is unavailable
     }
@@ -90,8 +98,12 @@ function syncDynamicPrivacyScript() {
 
 function persistCachedPrivacyState() {
   try {
+    const snapshot = buildDynamicShieldSnapshot();
+    const snapshotJson = JSON.stringify(snapshot);
+    if (snapshotJson === lastPersistedPrivacySnapshotJson) return;
+    lastPersistedPrivacySnapshotJson = snapshotJson;
     if (browser.storage && browser.storage.local) {
-      browser.storage.local.set({ dextop_privacy_cfg: buildDynamicShieldSnapshot() }).catch(() => {});
+      browser.storage.local.set({ dextop_privacy_cfg: snapshot }).catch(() => {});
     }
   } catch (e) {}
 }
@@ -397,7 +409,7 @@ function attachYoutubeJsonFilter(details) {
   }
 }
 
-function shouldBlockRequest(details) {
+function shouldBlockRequest(details, knownReqHost) {
   const url = details.url || "";
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     if (details.type === "main_frame" && details.tabId >= 0) {
@@ -414,7 +426,7 @@ function shouldBlockRequest(details) {
     return false;
   }
 
-  const reqHost = extractHost(url);
+  const reqHost = knownReqHost !== undefined ? knownReqHost : extractHost(url);
   if (!reqHost) return false;
 
   if (details.type === "main_frame") {
@@ -531,6 +543,7 @@ function connectNativeBridge() {
         }
         if (typeof msg.debugLoggingEnabled === "boolean") {
           state.debugLoggingEnabled = msg.debugLoggingEnabled;
+          syncDebugErrorListener();
         }
         receivedNativeConfig = true;
         persistCachedPrivacyState();
@@ -895,7 +908,8 @@ browser.tabs.onRemoved.addListener((tabId) => {
 browser.webRequest.onBeforeRequest.addListener(
   (details) => {
     const reqUrl = details.url || "";
-    const reqHost = extractHost(reqUrl);
+    const reqHost =
+      reqUrl.startsWith("http://") || reqUrl.startsWith("https://") ? extractHost(reqUrl) : "";
     if (
       state.enabled &&
       state.blockYoutubeShorts &&
@@ -923,8 +937,8 @@ browser.webRequest.onBeforeRequest.addListener(
       } catch (e) {}
     }
 
-    if (shouldBlockRequest(details)) {
-      notifyBlocked(details, extractHost(details.url));
+    if (shouldBlockRequest(details, reqHost)) {
+      notifyBlocked(details, reqHost);
       sendWebDebugLog(
         "ADBLOCK",
         `CANCEL ${details.type} ${details.url} (origin=${details.originUrl || details.documentUrl || ""})`,
@@ -1135,12 +1149,26 @@ browser.webRequest.onBeforeSendHeaders.addListener(
 );
 
 const notifiedOhttpBypassHosts = new Set();
+let excludedGenericCacheKey = null;
+let excludedGenericCacheCss = "";
 
 browser.webRequest.onCompleted.addListener(
   (details) => {
-    if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
+    if (isDetailsPrivate(details, null)) return;
     const url = details.url || "";
     const status = details.statusCode || 0;
+    // OHTTP 403 bypass runs regardless of debug logging (deduped per host);
+    // only the human-readable logging below is gated on the debug flag.
+    if (status === 403 && nativePort) {
+      try {
+        const host = extractHost(url);
+        if (host && !notifiedOhttpBypassHosts.has(host)) {
+          notifiedOhttpBypassHosts.add(host);
+          nativePort.postMessage({ type: "ohttpBypass", isPrivate: false, host: host });
+        }
+      } catch (e) {}
+    }
+    if (!state.debugLoggingEnabled) return;
     const interesting =
       details.type === "main_frame" ||
       /(aisandbox|recaptcha|clients6|flow\.google\.com|labs\.google|apis\.google|accounts\.google|fingerprint\.com|fpjs\.io|fpcdn\.io)/i.test(url);
@@ -1151,37 +1179,35 @@ browser.webRequest.onCompleted.addListener(
         false
       );
     }
-    // Smart OHTTP bypass: if a 403 is detected while OHTTP is active, notify native to add
-    // the domain to the per-domain OHTTP bypass list. Deduped per host for this session so a
-    // site spamming 403s doesn't flood the native port.
-    if (status === 403 && nativePort) {
-      try {
-        const host = extractHost(url);
-        if (host && !notifiedOhttpBypassHosts.has(host)) {
-          notifiedOhttpBypassHosts.add(host);
-          nativePort.postMessage({
-            type: "ohttpBypass",
-            isPrivate: false,
-            host: host
-          });
-        }
-      } catch (e) {}
-    }
   },
   { urls: ["<all_urls>"] }
 );
 
-browser.webRequest.onErrorOccurred.addListener(
-  (details) => {
-    if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
-    sendWebDebugLog(
-      "NET_ERR",
-      `${details.method || "GET"} ${details.type || ""} ${details.url || ""} -> ${details.error || "unknown"}`,
-      false
-    );
-  },
-  { urls: ["<all_urls>"] }
-);
+function onWebRequestErrorOccurred(details) {
+  if (!state.debugLoggingEnabled || isDetailsPrivate(details, null)) return;
+  sendWebDebugLog(
+    "NET_ERR",
+    `${details.method || "GET"} ${details.type || ""} ${details.url || ""} -> ${details.error || "unknown"}`,
+    false
+  );
+}
+
+let webRequestErrorListenerRegistered = false;
+function syncDebugErrorListener() {
+  const want = Boolean(state.debugLoggingEnabled);
+  if (want && !webRequestErrorListenerRegistered) {
+    try {
+      browser.webRequest.onErrorOccurred.addListener(onWebRequestErrorOccurred, { urls: ["<all_urls>"] });
+      webRequestErrorListenerRegistered = true;
+    } catch (e) {}
+  } else if (!want && webRequestErrorListenerRegistered) {
+    try {
+      browser.webRequest.onErrorOccurred.removeListener(onWebRequestErrorOccurred);
+    } catch (e) {}
+    webRequestErrorListenerRegistered = false;
+  }
+}
+syncDebugErrorListener();
 
 browser.runtime.onMessage.addListener((message, sender) => {
   if (!message || typeof message !== "object") return undefined;
@@ -1229,10 +1255,17 @@ browser.runtime.onMessage.addListener((message, sender) => {
         typeof DextopAbpEngine !== "undefined" &&
         validGenericSelectors.length > 0
       ) {
-        genericCss = DextopAbpEngine.formatSelectorBatches(
-          validGenericSelectors,
-          new Set(siteRes.excludedSelectors)
-        );
+        const excludedCacheKey = filterRevision + "|" + targetCosmeticHost;
+        if (excludedCacheKey === excludedGenericCacheKey) {
+          genericCss = excludedGenericCacheCss;
+        } else {
+          genericCss = DextopAbpEngine.formatSelectorBatches(
+            validGenericSelectors,
+            new Set(siteRes.excludedSelectors)
+          );
+          excludedGenericCacheKey = excludedCacheKey;
+          excludedGenericCacheCss = genericCss;
+        }
       }
       return buildPayload((siteRes && siteRes.siteCss) || "", genericCss);
     });

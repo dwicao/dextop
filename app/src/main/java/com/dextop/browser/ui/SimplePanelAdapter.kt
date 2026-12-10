@@ -3,6 +3,8 @@ package com.dextop.browser.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.databinding.ItemListRowBinding
 
@@ -15,14 +17,17 @@ data class PanelRow(
 )
 
 class SimplePanelAdapter(
-    private var rows: List<PanelRow>,
+    rows: List<PanelRow>,
     private val onClick: (PanelRow) -> Unit,
     private val onDelete: ((PanelRow) -> Unit)? = null
-) : RecyclerView.Adapter<SimplePanelAdapter.RowViewHolder>() {
+) : ListAdapter<PanelRow, SimplePanelAdapter.RowViewHolder>(DIFF) {
+
+    init {
+        submitList(rows)
+    }
 
     fun updateRows(newRows: List<PanelRow>) {
-        rows = newRows
-        notifyDataSetChanged()
+        submitList(newRows)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RowViewHolder {
@@ -31,24 +36,34 @@ class SimplePanelAdapter(
     }
 
     override fun onBindViewHolder(holder: RowViewHolder, position: Int) {
-        holder.bind(rows[position])
+        holder.bind(getItem(position))
     }
 
-    override fun getItemCount(): Int = rows.size
+    private fun currentRowAt(holder: RecyclerView.ViewHolder): PanelRow? {
+        val position = holder.bindingAdapterPosition
+        return if (position == RecyclerView.NO_POSITION) null else getItem(position)
+    }
 
     inner class RowViewHolder(private val binding: ItemListRowBinding) :
         RecyclerView.ViewHolder(binding.root) {
 
+        init {
+            binding.root.setOnClickListener {
+                currentRowAt(this)?.let(onClick)
+            }
+            binding.btnRowDelete.setOnClickListener {
+                val row = currentRowAt(this) ?: return@setOnClickListener
+                if (row.deletable) onDelete?.invoke(row)
+            }
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
+            binding.btnRowDelete.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
+
         fun bind(row: PanelRow) {
             binding.tvRowTitle.text = row.title
             binding.tvRowSubtitle.text = row.subtitle
-            binding.root.setOnClickListener { onClick(row) }
-            if (row.deletable && onDelete != null) {
-                binding.btnRowDelete.visibility = View.VISIBLE
-                binding.btnRowDelete.setOnClickListener { onDelete.invoke(row) }
-            } else {
-                binding.btnRowDelete.visibility = View.GONE
-            }
+            binding.btnRowDelete.visibility = if (row.deletable && onDelete != null) View.VISIBLE else View.GONE
 
             // Accessibility: contentDescription for TalkBack
             val rowLabel = buildString {
@@ -58,11 +73,18 @@ class SimplePanelAdapter(
                 if (row.deletable) append(", dapat dihapus")
             }
             binding.root.contentDescription = rowLabel
-            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
-            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.btnRowDelete.contentDescription = "Hapus ${row.title.ifBlank { row.subtitle }}"
-            binding.btnRowDelete.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
+    }
+
+    private companion object {
+        val DIFF = object : DiffUtil.ItemCallback<PanelRow>() {
+            override fun areItemsTheSame(oldItem: PanelRow, newItem: PanelRow): Boolean =
+                oldItem.id == newItem.id
+
+            override fun areContentsTheSame(oldItem: PanelRow, newItem: PanelRow): Boolean =
+                oldItem == newItem
         }
     }
 }

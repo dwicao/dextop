@@ -407,7 +407,7 @@ object FingerprintProfileEngine {
             effectiveWebGlRenderer.isNotEmpty() &&
             config.fingerprintingMode != FingerprintingMode.STRICT
         if (applyWebGlOverride) {
-            prefs += GeckoPrefSpec("webgl.override-unmasked-vendor", GeckoPrefValue.Str(identity!!.webglVendor!!))
+            prefs += GeckoPrefSpec("webgl.override-unmasked-vendor", GeckoPrefValue.Str(identity.webglVendor))
             prefs += GeckoPrefSpec("webgl.override-unmasked-renderer", GeckoPrefValue.Str(effectiveWebGlRenderer))
         } else {
             prefs += GeckoPrefSpec("webgl.override-unmasked-vendor", null)
@@ -459,7 +459,7 @@ object FingerprintProfileEngine {
         // Align touch, CSS pointer/hover media queries, and speech synthesis with desktop presets in native C++.
         // Setting dom.w3c_touch_events.enabled = 0 disables web TouchEvent/ontouchstart detection without disabling APZ scroll/tap.
         if (isSpoofedDesktopOs) {
-            prefs += GeckoPrefSpec("dom.maxtouchpoints.testing.value", GeckoPrefValue.IntVal(identity!!.maxTouchPoints))
+            prefs += GeckoPrefSpec("dom.maxtouchpoints.testing.value", GeckoPrefValue.IntVal(identity.maxTouchPoints))
             prefs += GeckoPrefSpec("dom.w3c_touch_events.enabled", GeckoPrefValue.IntVal(0))
             prefs += GeckoPrefSpec("dom.w3c_touch_events.legacy_apis.enabled", GeckoPrefValue.Bool(false))
             prefs += GeckoPrefSpec(

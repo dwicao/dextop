@@ -154,29 +154,39 @@ class LocalWorkspaceTools(
         val file = resolveSafePath(rootDir, rawPath)
         if (!file.exists() || !file.isFile) return McpCallResponse(false, "File not found: ${file.path}")
         if (file.length() > 2 * 1024 * 1024) {
-            return McpCallResponse(false, "File too large (${file.length()} bytes); edit aborted.")
-        }
-        if (file.length() > 2 * 1024 * 1024) {
             return McpCallResponse(false, "File too large (${file.length()} bytes); inspect specific range or command.")
         }
         if (isLikelyBinary(file)) {
             return McpCallResponse(false, "Binary file skipped: ${file.path} (${file.length()} bytes)")
         }
 
-        val lines = file.readLines()
-        val total = lines.size
         val start = args.optInt("startLine", 1).coerceAtLeast(1)
-        val end = args.optInt("endLine", minOf(total, start + DEFAULT_READ_LIMIT - 1))
-            .coerceIn(start, maxOf(start, total))
+        val explicitEnd = args.optInt("endLine", -1)
+        val collectEnd = if (explicitEnd >= 0) maxOf(start, explicitEnd) else start + DEFAULT_READ_LIMIT - 1
+        // Stream the file once: count total lines and keep only the requested slice
+        // instead of materializing every line of up to 2 MB.
+        var total = 0
+        val sliceBody = StringBuilder()
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            reader.forEachLine { line ->
+                total++
+                if (total in start..collectEnd) {
+                    sliceBody.append(total).append(": ").appendLine(line)
+                }
+            }
+        }
         if (start > total) {
             return McpCallResponse(true, "(file has $total lines; requested startLine=$start)")
+        }
+        val end = if (explicitEnd >= 0) {
+            explicitEnd.coerceIn(start, maxOf(start, total))
+        } else {
+            minOf(total, start + DEFAULT_READ_LIMIT - 1)
         }
 
         val slice = buildString {
             appendLine("// ${file.path} (lines $start-$end of $total)")
-            for (i in start..end) {
-                append(i).append(": ").appendLine(lines[i - 1])
-            }
+            append(sliceBody)
         }
         return McpCallResponse(true, capOutput(slice))
     }
@@ -239,12 +249,16 @@ class LocalWorkspaceTools(
             }
             if (!target.isFile || target.length() > 512_000 || isLikelyBinary(target)) return
             filesScanned++
-            val lines = runCatching { target.readLines() }.getOrNull() ?: return
-            for (idx in lines.indices) {
-                if (lines[idx].contains(query, ignoreCase = true)) {
-                    val rel = target.relativeTo(rootDir).path
-                    matches.add("$rel:${idx + 1}: ${lines[idx].trim().take(160)}")
-                    if (matches.size >= 80) return
+            var lineNo = 0
+            runCatching {
+                target.bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.forEachLine { line ->
+                        lineNo++
+                        if (matches.size < 80 && line.contains(query, ignoreCase = true)) {
+                            val rel = target.relativeTo(rootDir).path
+                            matches.add("$rel:$lineNo: ${line.trim().take(160)}")
+                        }
+                    }
                 }
             }
         }

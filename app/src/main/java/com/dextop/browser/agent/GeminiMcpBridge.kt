@@ -58,6 +58,9 @@ class GeminiMcpBridge(context: Context) {
         private const val KEY_AUTORUN_MODE = "autorun_mode"
         private const val KEYSTORE_ALIAS = "dextop_mcp_bearer_aes_v1"
         private const val TIMEOUT_MS = 20_000
+        private val BEARER_TOKEN_REGEX = Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE)
+        private const val DISCOVERY_COOLDOWN_MS = 60_000L
+        private const val MAX_RESPONSE_CHARS = 8_000_000
 
         fun isSafeMcpEndpointUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()
@@ -79,6 +82,9 @@ class GeminiMcpBridge(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val rpcCounter = AtomicInteger(1)
+
+    @Volatile
+    private var lastFailedDiscoveryAtMs: Long = 0L
     @Volatile
     private var mcpSessionId: String? = null
 
@@ -188,6 +194,7 @@ class GeminiMcpBridge(context: Context) {
             val tools = McpProtocol.parseToolsList(listResp)
             val msg = "Connected to MCP (${tools.size} external tool${if (tools.size == 1) "" else "s"}): " +
                 tools.joinToString(", ") { it.name }.ifBlank { "(none)" }
+            lastFailedDiscoveryAtMs = 0L
             _status.value = _status.value.copy(
                 externalTools = tools,
                 connected = true,
@@ -195,6 +202,7 @@ class GeminiMcpBridge(context: Context) {
             )
             McpCallResponse(ok = true, output = msg)
         }.getOrElse { err ->
+            lastFailedDiscoveryAtMs = System.currentTimeMillis()
             val msg = "MCP error: ${err.message ?: err.javaClass.simpleName}"
             _status.value = _status.value.copy(connected = false, lastStatusMessage = msg)
             McpCallResponse(ok = false, output = msg)
@@ -206,7 +214,10 @@ class GeminiMcpBridge(context: Context) {
         return when (action) {
             "getState" -> {
                 val cfg = _status.value.config
-                if (cfg.mcpUrl.isNotBlank() && _status.value.externalTools.isEmpty()) {
+                if (cfg.mcpUrl.isNotBlank() && _status.value.externalTools.isEmpty() &&
+                    System.currentTimeMillis() - lastFailedDiscoveryAtMs > DISCOVERY_COOLDOWN_MS
+                ) {
+                    // Auto-discovery only; a dead endpoint otherwise costs ~20s per getState forever.
                     runCatching { testAndDiscoverTools() }
                 }
                 val snap = _status.value
@@ -337,15 +348,27 @@ class GeminiMcpBridge(context: Context) {
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val body = stream?.bufferedReader()?.use { reader ->
+                val sb = StringBuilder()
+                val buf = CharArray(8192)
+                while (true) {
+                    val read = reader.read(buf)
+                    if (read <= 0) break
+                    val take = minOf(read, MAX_RESPONSE_CHARS - sb.length)
+                    if (take <= 0) break
+                    sb.append(buf, 0, take)
+                }
+                sb.toString()
+            }.orEmpty()
             if (code !in 200..299) {
-                val cleanBody = body.replace(Regex("""Bearer\s+\S+""", RegexOption.IGNORE_CASE), "Bearer ••••")
+                val cleanBody = body.replace(BEARER_TOKEN_REGEX, "Bearer ••••")
                 throw IOException("HTTP $code: ${cleanBody.take(300)}")
             }
             if (!expectResponse || body.isBlank()) return null
             return McpProtocol.extractJsonRpcObject(body)
         } finally {
-            conn.disconnect()
+            // No disconnect(): the consumed stream returns the connection to the
+            // keep-alive pool instead of forcing a fresh TCP+TLS handshake per call.
         }
     }
 

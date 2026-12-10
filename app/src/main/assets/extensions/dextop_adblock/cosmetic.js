@@ -198,6 +198,7 @@
   });
 
   window.addEventListener("unhandledrejection", (ev) => {
+    if (debugLoggingEnabled === false) return;
     let reasonText = "unknown";
     try {
       const r = ev && ev.reason;

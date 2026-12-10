@@ -3,6 +3,8 @@ package com.dextop.browser.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.data.DownloadRangePlanner
 import com.dextop.browser.data.DownloadRecord
@@ -10,14 +12,17 @@ import com.dextop.browser.data.DownloadStatus
 import com.dextop.browser.databinding.ItemDownloadRowBinding
 
 class DownloadsAdapter(
-    private var items: List<DownloadRecord>,
+    items: List<DownloadRecord>,
     private val onPrimaryAction: (DownloadRecord) -> Unit,
     private val onRemove: (DownloadRecord) -> Unit
-) : RecyclerView.Adapter<DownloadsAdapter.DownloadViewHolder>() {
+) : ListAdapter<DownloadRecord, DownloadsAdapter.DownloadViewHolder>(DIFF) {
+
+    init {
+        submitList(items)
+    }
 
     fun updateItems(newItems: List<DownloadRecord>) {
-        items = newItems
-        notifyDataSetChanged()
+        submitList(newItems)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DownloadViewHolder {
@@ -30,13 +35,29 @@ class DownloadsAdapter(
     }
 
     override fun onBindViewHolder(holder: DownloadViewHolder, position: Int) {
-        holder.bind(items[position])
+        holder.bind(getItem(position))
     }
 
-    override fun getItemCount(): Int = items.size
+    private fun currentItemAt(holder: RecyclerView.ViewHolder): DownloadRecord? {
+        val position = holder.bindingAdapterPosition
+        return if (position == RecyclerView.NO_POSITION) null else getItem(position)
+    }
 
     inner class DownloadViewHolder(private val binding: ItemDownloadRowBinding) :
         RecyclerView.ViewHolder(binding.root) {
+
+        init {
+            binding.btnDownloadPrimary.setOnClickListener {
+                currentItemAt(this)?.let(onPrimaryAction)
+            }
+            binding.btnDownloadRemove.setOnClickListener {
+                currentItemAt(this)?.let(onRemove)
+            }
+            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
+            binding.btnDownloadPrimary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+            binding.btnDownloadRemove.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
 
         fun bind(item: DownloadRecord) {
             binding.tvDownloadName.text = item.filename
@@ -107,9 +128,6 @@ class DownloadsAdapter(
                 }
             }
 
-            binding.btnDownloadPrimary.setOnClickListener { onPrimaryAction(item) }
-            binding.btnDownloadRemove.setOnClickListener { onRemove(item) }
-
             // Accessibility: contentDescription for TalkBack
             val statusLabel = when (item.status) {
                 DownloadStatus.QUEUED -> "Antrean"
@@ -125,8 +143,6 @@ class DownloadsAdapter(
                 append(". $sizeText")
             }
             binding.root.contentDescription = downloadLabel
-            binding.root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
-            binding.root.apply { if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) setScreenReaderFocusable(true) }
 
             binding.btnDownloadPrimary.contentDescription = when (item.status) {
                 DownloadStatus.QUEUED, DownloadStatus.RUNNING -> "Jeda unduhan ${item.filename}"
@@ -134,10 +150,18 @@ class DownloadsAdapter(
                 DownloadStatus.FAILED, DownloadStatus.CANCELED -> "Coba lagi unduhan ${item.filename}"
                 DownloadStatus.COMPLETED -> "Buka unduhan ${item.filename}"
             }
-            binding.btnDownloadPrimary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
 
             binding.btnDownloadRemove.contentDescription = "Hapus unduhan ${item.filename}"
-            binding.btnDownloadRemove.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES)
+        }
+    }
+
+    private companion object {
+        val DIFF = object : DiffUtil.ItemCallback<DownloadRecord>() {
+            override fun areItemsTheSame(oldItem: DownloadRecord, newItem: DownloadRecord): Boolean =
+                oldItem.id == newItem.id
+
+            override fun areContentsTheSame(oldItem: DownloadRecord, newItem: DownloadRecord): Boolean =
+                oldItem == newItem
         }
     }
 }

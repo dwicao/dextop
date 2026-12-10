@@ -18,6 +18,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -417,7 +418,7 @@ class DextopMcpBridge(private val app: DextopApp) {
                             JSONObject().put("ok", true).put("matched", true).put("url", target.url)
                         )
                     }
-                    Thread.sleep(250L)
+                    delay(250L)
                 }
                 DextopMcpServer.ToolExecutionResult.json(
                     JSONObject().put("ok", false).put("matched", false).put("error", "Timed out waiting for condition"),
@@ -499,10 +500,10 @@ class DextopMcpBridge(private val app: DextopApp) {
                     arr.put(
                         JSONObject()
                             .put("id", ext.id)
-                            .put("name", meta?.name ?: ext.id)
-                            .put("version", meta?.version ?: "")
-                            .put("enabled", meta?.enabled ?: true)
-                            .put("allowedInPrivateBrowsing", meta?.allowedInPrivateBrowsing == true)
+                            .put("name", meta.name)
+                            .put("version", meta.version)
+                            .put("enabled", meta.enabled)
+                            .put("allowedInPrivateBrowsing", meta.allowedInPrivateBrowsing)
                     )
                 }
                 DextopMcpServer.ToolExecutionResult.json(
@@ -532,7 +533,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         }
     }
 
-    private fun resolveOrOpenGeminiTab(
+    private suspend fun resolveOrOpenGeminiTab(
         host: Host,
         openIfMissing: Boolean,
         navigateFreshApp: Boolean,
@@ -562,7 +563,7 @@ class DextopMcpBridge(private val app: DextopApp) {
                     existing.session.loadUri("https://gemini.google.com/app")
                 }
                 waitForTabLoad(tm, existing.id, 15_000L)
-                Thread.sleep(600L)
+                delay(600L)
             }
             return tm.tabs.value.firstOrNull { it.id == existing.id } ?: existing
         }
@@ -577,7 +578,7 @@ class DextopMcpBridge(private val app: DextopApp) {
             )
         } ?: return null
         waitForTabLoad(tm, opened.id, 20_000L)
-        Thread.sleep(900L)
+        delay(900L)
         return tm.tabs.value.firstOrNull { it.id == opened.id } ?: opened
     }
 
@@ -659,7 +660,7 @@ class DextopMcpBridge(private val app: DextopApp) {
             !readyCheck.optBoolean("needsSignIn", false) &&
             System.currentTimeMillis() - startAt < 10_000L
         ) {
-            Thread.sleep(450L)
+            delay(450L)
             readyCheck = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 8_000L)
         }
 
@@ -714,7 +715,7 @@ class DextopMcpBridge(private val app: DextopApp) {
         var lastPolledText = ""
 
         while (System.currentTimeMillis() - startAt < timeoutMs) {
-            Thread.sleep(650L)
+            delay(650L)
             val snap = app.adblockManager.executeScriptInTab(tab.url, GEMINI_SNAPSHOT_JS, 8_000L)
             if (snap.optBoolean("needsSignIn", false)) {
                 return DextopMcpServer.ToolExecutionResult.json(
@@ -1056,15 +1057,15 @@ class DextopMcpBridge(private val app: DextopApp) {
         }
     }
 
-    private fun waitForTabLoad(tabManager: TabManager, tabId: String, timeoutMs: Long) {
+    private suspend fun waitForTabLoad(tabManager: TabManager, tabId: String, timeoutMs: Long) {
         val start = System.currentTimeMillis()
-        Thread.sleep(200L)
+        delay(200L)
         while (System.currentTimeMillis() - start < timeoutMs) {
             val t = tabManager.tabs.value.firstOrNull { it.id == tabId } ?: break
             if (!t.isLoading && t.progress >= 100 && t.url.isNotBlank()) {
                 break
             }
-            Thread.sleep(200L)
+            delay(200L)
         }
     }
 

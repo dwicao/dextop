@@ -66,9 +66,13 @@ class MultiConnectionDownloader(
         private const val CHANNEL_ID = "dextop_downloads"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
-        private const val BUFFER_SIZE = 32 * 1024
+        private const val BUFFER_SIZE = 128 * 1024
         private const val MAX_REDIRECTS = 6
         private const val UI_UPDATE_INTERVAL_MS = 400L
+        // Chunk-meta persistence cadence during active transfer; pause/finish always save.
+        // A crash loses at most this much recorded progress (resume re-fetches the tail).
+        private const val META_SAVE_INTERVAL_MS = 5_000L
+        private val INVALID_FILENAME_CHARS = Regex("[\\r\\n\\t:*?\"<>|]")
     }
 
     data class InitialStreamSource(
@@ -486,6 +490,7 @@ class MultiConnectionDownloader(
         val lastSampleTime = AtomicLong(System.currentTimeMillis())
         val lastSampleBytes = AtomicLong(0L)
         val lastEmitTime = AtomicLong(0L)
+        val lastMetaSaveMs = AtomicLong(0L)
 
         fun publishProgress(force: Boolean = false) {
             val now = System.currentTimeMillis()
@@ -511,8 +516,14 @@ class MultiConnectionDownloader(
             }
 
             if (probe.supportsRange && probe.totalBytes > 0L) {
-                synchronized(chunks) {
-                    saveChunkMeta(metaFile, probe.finalUrl, probe.etag, chunks)
+                val prevMetaSave = lastMetaSaveMs.get()
+                if (force || now - prevMetaSave >= META_SAVE_INTERVAL_MS) {
+                    if (force || lastMetaSaveMs.compareAndSet(prevMetaSave, now)) {
+                        // Snapshot counters under the lock, serialize/write outside it so
+                        // chunk workers are not stalled behind meta-file IO.
+                        val snapshot = synchronized(chunks) { chunks.map { it.copy() } }
+                        saveChunkMeta(metaFile, probe.finalUrl, probe.etag, snapshot)
+                    }
                 }
             }
             updateRecord(id) { rec ->
@@ -568,9 +579,10 @@ class MultiConnectionDownloader(
         } finally {
             runCatching { probe.openStream?.close() }
             if (probe.supportsRange && probe.totalBytes > 0L) {
-                synchronized(chunks) {
-                    saveChunkMeta(metaFile, probe.finalUrl, probe.etag, chunks)
-                }
+                val snapshot = synchronized(chunks) { chunks.map { it.copy() } }
+                // Final save (pause/cancel/finish): fsync-backed atomic write so the
+                // recorded offsets never point past data lost from the page cache.
+                saveChunkMeta(metaFile, probe.finalUrl, probe.etag, snapshot, syncData = true)
             }
         }
 
@@ -1050,7 +1062,8 @@ class MultiConnectionDownloader(
         metaFile: File,
         finalUrl: String,
         etag: String,
-        chunks: List<DownloadChunk>
+        chunks: List<DownloadChunk>,
+        syncData: Boolean = false
     ) {
         val obj = JSONObject().apply {
             put("finalUrl", finalUrl)
@@ -1066,7 +1079,23 @@ class MultiConnectionDownloader(
                 }
             })
         }
-        runCatching { metaFile.writeText(obj.toString()) }
+        val text = obj.toString()
+        runCatching {
+            // Atomic temp-file + rename: a crash mid-write can no longer corrupt the meta JSON.
+            val tmpFile = File(metaFile.parentFile, metaFile.name + ".tmp")
+            if (syncData) {
+                FileOutputStream(tmpFile).use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                    out.channel.force(false)
+                }
+            } else {
+                tmpFile.writeText(text)
+            }
+            if (!tmpFile.renameTo(metaFile)) {
+                metaFile.writeText(text)
+                tmpFile.delete()
+            }
+        }
     }
 
     private fun loadChunkMeta(
@@ -1132,7 +1161,7 @@ class MultiConnectionDownloader(
 
     private fun sanitizeFilename(raw: String): String {
         val stripped = raw.substringAfterLast('/').substringAfterLast('\\')
-            .replace(Regex("[\\r\\n\\t:*?\"<>|]"), "_")
+            .replace(INVALID_FILENAME_CHARS, "_")
             .trim()
         return stripped.ifBlank { "download.bin" }
     }

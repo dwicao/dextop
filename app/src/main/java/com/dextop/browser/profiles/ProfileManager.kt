@@ -97,23 +97,31 @@ class ProfileManager(
         if (!proxy.isEnabled) return null
         synchronized(lock) {
             val current = _savedProxies.value.toMutableList()
-            val existingIdx = current.indexOfFirst {
-                it.proxy.type == proxy.type &&
-                    it.proxy.host.equals(proxy.host, ignoreCase = true) &&
-                    it.proxy.port == proxy.port &&
-                    it.proxy.username == proxy.username
-            }
-            val item = if (existingIdx >= 0) {
-                current[existingIdx].copy(
-                    label = label.trim().ifBlank { current[existingIdx].label },
-                    proxy = proxy
-                ).also { current[existingIdx] = it }
-            } else {
-                SavedProxyItem(label = label.trim(), proxy = proxy).also { current.add(0, it) }
-            }
+            val item = upsertSavedProxyLocked(current, proxy, label)
             _savedProxies.value = current
             persistSavedProxiesLocked(current)
             return item
+        }
+    }
+
+    private fun upsertSavedProxyLocked(
+        current: MutableList<SavedProxyItem>,
+        proxy: ProxyConfig,
+        label: String
+    ): SavedProxyItem {
+        val existingIdx = current.indexOfFirst {
+            it.proxy.type == proxy.type &&
+                it.proxy.host.equals(proxy.host, ignoreCase = true) &&
+                it.proxy.port == proxy.port &&
+                it.proxy.username == proxy.username
+        }
+        return if (existingIdx >= 0) {
+            current[existingIdx].copy(
+                label = label.trim().ifBlank { current[existingIdx].label },
+                proxy = proxy
+            ).also { current[existingIdx] = it }
+        } else {
+            SavedProxyItem(label = label.trim(), proxy = proxy).also { current.add(0, it) }
         }
     }
 
@@ -126,16 +134,31 @@ class ProfileManager(
         if (parsed.isEmpty()) return 0 to 0
         var savedCount = 0
         var createdCount = 0
-        for (proxy in parsed) {
-            if (saveProxyToPool(proxy) != null) savedCount++
-            if (createProfiles) {
-                val idx = _profiles.value.size + 1
-                val prof = BrowserProfileGenerator.generateStealthProfile(
-                    name = "Proxy #$idx (${proxy.host})",
-                    proxy = proxy
-                )
-                createProfile(prof)
-                createdCount++
+        // Batched under one lock with one persist per collection at the end; the previous
+        // per-item path rewrote both JSON stores (and commit()ed profiles) N times.
+        synchronized(lock) {
+            val workingProxies = _savedProxies.value.toMutableList()
+            val workingProfiles = _profiles.value.toMutableList()
+            for (proxy in parsed) {
+                if (proxy.isEnabled) {
+                    upsertSavedProxyLocked(workingProxies, proxy, "")
+                    savedCount++
+                }
+                if (createProfiles) {
+                    val idx = workingProfiles.size + 1
+                    val prof = BrowserProfileGenerator.generateStealthProfile(
+                        name = "Proxy #$idx (${proxy.host})",
+                        proxy = proxy
+                    )
+                    workingProfiles.add(normalizeNewProfile(prof, workingProfiles.size))
+                    createdCount++
+                }
+            }
+            _savedProxies.value = workingProxies
+            persistSavedProxiesLocked(workingProxies)
+            if (createProfiles && createdCount > 0) {
+                _profiles.value = workingProfiles
+                persistProfilesLocked(workingProfiles, _activeProfile.value.id)
             }
         }
         return savedCount to createdCount
@@ -190,25 +213,29 @@ class ProfileManager(
     fun getProfileById(profileId: String): BrowserProfile? =
         _profiles.value.firstOrNull { it.id == profileId }
 
+    private fun normalizeNewProfile(profile: BrowserProfile, currentProfileCount: Int): BrowserProfile {
+        val safeId = profile.id.ifBlank { UUID.randomUUID().toString() }
+        return profile.copy(
+            id = safeId,
+            name = profile.name.trim().ifBlank { "Profile ${currentProfileCount + 1}" },
+            geckoContextId = if (safeId == BrowserProfile.DEFAULT_PROFILE_ID) {
+                null
+            } else {
+                profile.geckoContextId?.takeIf { it.isNotBlank() } ?: BrowserProfile.newContextId(safeId)
+            },
+            timezoneOverride = FingerprintProfileEngine.normalizeTimezoneId(profile.timezoneOverride),
+            localeOverride = FingerprintProfileEngine.normalizeLocaleTag(profile.localeOverride),
+            profileSeed = if (FingerprintProfileEngine.isValidSeed(profile.profileSeed)) {
+                profile.profileSeed
+            } else {
+                FingerprintProfileEngine.generateProfileSeed()
+            }
+        )
+    }
+
     fun createProfile(profile: BrowserProfile): BrowserProfile {
         synchronized(lock) {
-            val safeId = profile.id.ifBlank { UUID.randomUUID().toString() }
-            val normalized = profile.copy(
-                id = safeId,
-                name = profile.name.trim().ifBlank { "Profile ${_profiles.value.size + 1}" },
-                geckoContextId = if (safeId == BrowserProfile.DEFAULT_PROFILE_ID) {
-                    null
-                } else {
-                    profile.geckoContextId?.takeIf { it.isNotBlank() } ?: BrowserProfile.newContextId(safeId)
-                },
-                timezoneOverride = FingerprintProfileEngine.normalizeTimezoneId(profile.timezoneOverride),
-                localeOverride = FingerprintProfileEngine.normalizeLocaleTag(profile.localeOverride),
-                profileSeed = if (FingerprintProfileEngine.isValidSeed(profile.profileSeed)) {
-                    profile.profileSeed
-                } else {
-                    FingerprintProfileEngine.generateProfileSeed()
-                }
-            )
+            val normalized = normalizeNewProfile(profile, _profiles.value.size)
             val updated = _profiles.value + normalized
             _profiles.value = updated
             persistProfilesLocked(updated, _activeProfile.value.id)

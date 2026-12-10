@@ -264,9 +264,34 @@ object FaviconLoader {
 
     fun decodeIconBytes(bytes: ByteArray): Bitmap? {
         if (bytes.isEmpty()) return null
-        val direct = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        val direct = decodeSampled(bytes, 0, bytes.size)
         val decoded = direct ?: decodeEmbeddedPngFromIco(bytes) ?: return null
         return scaleDownIfNeeded(decoded)
+    }
+
+    /**
+     * Bounds-first decode with power-of-two sampling toward [TARGET_ICON_PX], so a
+     * large compressed icon never transiently expands to a multi-MB full-size bitmap
+     * before [scaleDownIfNeeded] shrinks it. Formats the bounds pass cannot parse
+     * fall back to the previous unsampled decode.
+     */
+    private fun decodeSampled(bytes: ByteArray, offset: Int, length: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(bytes, offset, length, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return runCatching { BitmapFactory.decodeByteArray(bytes, offset, length) }.getOrNull()
+        }
+        var sampleSize = 1
+        while (bounds.outWidth / (sampleSize * 2) >= TARGET_ICON_PX &&
+            bounds.outHeight / (sampleSize * 2) >= TARGET_ICON_PX
+        ) {
+            sampleSize *= 2
+        }
+        if (sampleSize == 1) {
+            return runCatching { BitmapFactory.decodeByteArray(bytes, offset, length) }.getOrNull()
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return runCatching { BitmapFactory.decodeByteArray(bytes, offset, length, opts) }.getOrNull()
     }
 
     private fun decodeEmbeddedPngFromIco(bytes: ByteArray): Bitmap? {
@@ -303,9 +328,7 @@ object FaviconLoader {
                     }
                 }
                 if (bestOffset >= 0 && bestSize > 0) {
-                    val bmp = runCatching {
-                        BitmapFactory.decodeByteArray(bytes, bestOffset, bestSize)
-                    }.getOrNull()
+                    val bmp = decodeSampled(bytes, bestOffset, bestSize)
                     if (bmp != null) return bmp
                 }
             }
@@ -319,9 +342,7 @@ object FaviconLoader {
         } else {
             bytes.size
         }
-        return runCatching {
-            BitmapFactory.decodeByteArray(bytes, start, end - start)
-        }.getOrNull()
+        return decodeSampled(bytes, start, end - start)
     }
 
     private fun indexOfSequence(haystack: ByteArray, needle: ByteArray, fromIndex: Int): Int {

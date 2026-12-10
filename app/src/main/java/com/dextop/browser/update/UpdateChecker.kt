@@ -5,6 +5,9 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import com.dextop.browser.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -186,15 +189,20 @@ object UpdateChecker {
     }
 
     suspend fun fetchRemoteVersion(): RemoteVersionInfo? = withContext(Dispatchers.IO) {
+        // All three endpoints are independent; fetching serially cost up to 3x TLS
+        // handshakes (each with 10s+10s timeouts) before any parsing could start.
+        val fetched = coroutineScope {
+            (VERSION_URLS + GITHUB_LATEST_RELEASE_API).map { endpoint ->
+                async(Dispatchers.IO) { endpoint to fetchText(endpoint) }
+            }.awaitAll()
+        }
         val candidates = mutableListOf<RemoteVersionInfo>()
-
-        for (endpoint in VERSION_URLS) {
-            val raw = fetchText(endpoint) ?: continue
-            val parsed = parseVersionJson(raw)
-            if (parsed != null) candidates += parsed
+        for ((endpoint, raw) in fetched) {
+            if (endpoint == GITHUB_LATEST_RELEASE_API || raw == null) continue
+            parseVersionJson(raw)?.let { candidates += it }
         }
 
-        val apiRaw = fetchText(GITHUB_LATEST_RELEASE_API)
+        val apiRaw = fetched.firstOrNull { it.first == GITHUB_LATEST_RELEASE_API }?.second
         if (apiRaw != null) {
             parseGitHubReleaseApiJson(apiRaw)?.let { apiInfo ->
                 val matchingMetadata = candidates.firstOrNull {
@@ -244,9 +252,8 @@ object UpdateChecker {
     }
 
     private fun fetchText(rawUrl: String): String? {
-        var conn: HttpURLConnection? = null
         return runCatching {
-            conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(rawUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 10_000
                 readTimeout = 10_000
@@ -254,10 +261,10 @@ object UpdateChecker {
                 setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", "Dextop-Updater/${BuildConfig.VERSION_NAME}")
             }
-            if (conn!!.responseCode !in 200..299) return@runCatching null
-            conn!!.inputStream.bufferedReader().use { it.readText() }
-        }.getOrNull().also {
-            runCatching { conn?.disconnect() }
-        }
+            if (conn.responseCode !in 200..299) return@runCatching null
+            // Closing the stream returns the connection to the pool for reuse;
+            // disconnect() would force a fresh TCP+TLS handshake on the next fetch.
+            conn.inputStream.bufferedReader().use { it.readText() }
+        }.getOrNull()
     }
 }

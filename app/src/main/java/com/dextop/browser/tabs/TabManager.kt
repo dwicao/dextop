@@ -196,7 +196,6 @@ class TabManager(
                 WebDebugLogger.log(
                     "DESKTOP_MODE",
                     "ensureOpened tab=${tab.id.take(8)} desktop=${tab.isDesktopMode} uaMode=${session.settings.userAgentMode} viewport=${session.settings.viewportMode}",
-                    force = true
                 )
             }
         }
@@ -286,6 +285,7 @@ class TabManager(
         recentDesktopRewrites.clear()
         recentPopupTimestamps.clear()
         closedTabStack.clear()
+        loadRetryAttempts.clear()
         FaviconLoader.clearMemoryCache()
         _tabs.value = emptyList()
         _activeTabId.value = null
@@ -539,6 +539,7 @@ class TabManager(
         recentDesktopRewrites.remove(tabId)
         recentPopupTimestamps.remove(tabId)
         activeMediaSessions.remove(tabId)
+        loadRetryAttempts.remove(tabId)
         if (updated.isEmpty()) {
             callbacks.onSessionClosed(closing.session)
             closing.session.close()
@@ -796,6 +797,7 @@ class TabManager(
             recentDesktopRewrites.remove(it)
             recentPopupTimestamps.remove(it)
             activeMediaSessions.remove(it)
+            loadRetryAttempts.remove(it)
         }
         schedulePersistOpenTabs()
         toClose.forEach { closing ->
@@ -1082,7 +1084,7 @@ class TabManager(
             val safeUriText = escapeHtml(uri.orEmpty().ifBlank { "unknown" })
             val canRetryDirectly = uri != null &&
                 (uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true))
-            val retryHref = if (canRetryDirectly) escapeHtml(uri!!) else ""
+            val retryHref = if (canRetryDirectly) escapeHtml(uri) else ""
             val retryButton = if (retryHref.isNotEmpty()) {
                 """<a class="btn" href="$retryHref">Coba Lagi</a>"""
             } else {
@@ -1194,20 +1196,33 @@ class TabManager(
         val activeTab = activeTab()
         val activeTarget = if (activeTab?.hasManualDesktopOverride == true) activeTab.isDesktopMode else desktopMode
         adblockManager.syncNativeFingerprintPrefs(activeTarget)
-        _tabs.value.forEach { tab ->
+        // Single mapped assignment: per-tab updateTab calls copied the whole list N times.
+        var changed = false
+        val mapped = _tabs.value.map { tab ->
             if (shouldAutoSyncTab(tab.hasManualDesktopOverride, tab.isDesktopMode, desktopMode)) {
                 applyDesktopSettings(tab.session, desktopMode)
-                updateTab(tab.id) { it.copy(isDesktopMode = desktopMode) }
+                changed = true
+                tab.copy(isDesktopMode = desktopMode)
+            } else {
+                tab
             }
         }
+        if (changed) _tabs.value = mapped
     }
 
     fun applyPreferenceDesktopModeToAllTabs(desktopMode: Boolean) {
         adblockManager.syncNativeFingerprintPrefs(desktopMode)
-        _tabs.value.forEach { tab ->
+        var changed = false
+        val mapped = _tabs.value.map { tab ->
             applyDesktopSettings(tab.session, desktopMode)
-            updateTab(tab.id) { it.copy(isDesktopMode = desktopMode, hasManualDesktopOverride = false) }
+            if (tab.isDesktopMode != desktopMode || tab.hasManualDesktopOverride) {
+                changed = true
+                tab.copy(isDesktopMode = desktopMode, hasManualDesktopOverride = false)
+            } else {
+                tab
+            }
         }
+        if (changed) _tabs.value = mapped
     }
 
     fun refreshDesktopSettingsForAllTabs() {
@@ -1223,20 +1238,22 @@ class TabManager(
         }
         val activeTarget = activeTab()?.let { targetFor(it) } ?: true
         adblockManager.syncNativeFingerprintPrefs(activeTarget)
-        _tabs.value.forEach { tab ->
+        var changed = false
+        val mapped = _tabs.value.map { tab ->
             val target = targetFor(tab)
             applyDesktopSettings(tab.session, target)
             if (tab.isDesktopMode != target) {
-                updateTab(tab.id) {
-                    it.copy(isDesktopMode = target, hasManualDesktopOverride = false)
-                }
+                changed = true
+                tab.copy(isDesktopMode = target, hasManualDesktopOverride = false)
+            } else {
+                tab
             }
         }
+        if (changed) _tabs.value = mapped
         WebDebugLogger.log(
             "DESKTOP_MODE",
             "refreshDesktopSettings pref=$pref activeTarget=$activeTarget widthDp=${uiContext.resources.configuration.screenWidthDp} " +
                 "viewport=${_tabs.value.firstOrNull { it.id == _activeTabId.value }?.session?.settings?.viewportMode}",
-            force = true
         )
     }
 
@@ -1245,12 +1262,14 @@ class TabManager(
         var desktopTabs = 0
         _tabs.value.forEach { tab ->
             if (tab.isDesktopMode) desktopTabs++
-            tab.session.settings.viewportMode = resolveViewportMode(tab.isDesktopMode)
+            val viewportMode = resolveViewportMode(tab.isDesktopMode)
+            if (tab.session.settings.viewportMode != viewportMode) {
+                tab.session.settings.viewportMode = viewportMode
+            }
         }
         WebDebugLogger.log(
             "DESKTOP_MODE",
             "refreshViewport widthDp=$widthDp tabs=${_tabs.value.size} desktopTabs=$desktopTabs",
-            force = true
         )
     }
 
@@ -1266,6 +1285,10 @@ class TabManager(
     fun closeAllSessions() {
         persistHandler.removeCallbacks(persistRunnable)
         tabScope.cancel()
+        loadRetryAttempts.clear()
+        // TabManager is per-Activity; release its persist thread instead of leaking
+        // one daemon thread per multi-window instance. shutdown() drains queued writes.
+        persistExecutor.shutdown()
         activeMediaSessions.clear()
         recentPopupTimestamps.clear()
         _tabs.value.forEach {
@@ -1367,8 +1390,10 @@ class TabManager(
         val current = _tabs.value
         val idx = current.indexOfFirst { it.id == tabId }
         if (idx < 0) return
+        val newTab = transform(current[idx])
+        if (newTab == current[idx]) return
         val updated = current.toMutableList()
-        updated[idx] = transform(updated[idx])
+        updated[idx] = newTab
         _tabs.value = updated
     }
 
@@ -1571,7 +1596,6 @@ class TabManager(
                         WebDebugLogger.log(
                             "VIEWPORT",
                             result.optString("resultJson", result.toString()),
-                            force = true
                         )
                     }
                 }

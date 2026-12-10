@@ -22,7 +22,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -47,8 +47,9 @@ class DextopMcpServer(
     private val toolExecutor: suspend (name: String, args: JSONObject) -> ToolExecutionResult
 ) {
 
-    private val serverScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var serverJob = SupervisorJob()
+    @Volatile
+    private var serverScope = CoroutineScope(serverJob + Dispatchers.IO)
 
     data class ToolExecutionResult(
         val content: JSONArray,
@@ -79,7 +80,13 @@ class DextopMcpServer(
         private const val KEY_KEEP_ALIVE = "mcp_keep_alive"
         private const val KEY_AUTH_TOKEN = "mcp_auth_token"
 
-        fun toolDefinitions(): JSONArray {
+        // Built once (~30 schema objects): tools/list and the Gemini provider previously
+        // rebuilt the whole JSONArray on every call. Callers only serialize/read it.
+        private val cachedToolDefinitions: JSONArray by lazy { buildToolDefinitions() }
+
+        fun toolDefinitions(): JSONArray = cachedToolDefinitions
+
+        private fun buildToolDefinitions(): JSONArray {
             fun strProp(desc: String) = JSONObject().put("type", "string").put("description", desc)
             fun intProp(desc: String) = JSONObject().put("type", "integer").put("description", desc)
             fun boolProp(desc: String) = JSONObject().put("type", "boolean").put("description", desc)
@@ -671,13 +678,13 @@ class DextopMcpServer(
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val executor = ThreadPoolExecutor(
-        2,
-        16,
-        30L,
-        TimeUnit.SECONDS,
-        ArrayBlockingQueue(32)
-    )
+    // Recreated on every start() and shut down in stop(); the accept loop runs on
+    // its own thread so it never occupies a worker slot.
+    @Volatile
+    private var executor: ThreadPoolExecutor? = null
+
+    @Volatile
+    private var acceptThread: Thread? = null
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -720,6 +727,21 @@ class DextopMcpServer(
         val sock = runCatching { ServerSocket(DEFAULT_PORT, 24, loopback) }
             .getOrElse { ServerSocket(0, 24, loopback) }
         serverSocket = sock
+        if (serverJob.isCancelled) {
+            serverJob = SupervisorJob()
+            serverScope = CoroutineScope(serverJob + Dispatchers.IO)
+        }
+        // SynchronousQueue + core<max: burst threads spawn on demand and excess
+        // connections reject immediately (503 in the accept loop) instead of
+        // queueing behind a 150s tool call.
+        val pool = ThreadPoolExecutor(
+            2,
+            16,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue()
+        )
+        executor = pool
         mcpSessionId = UUID.randomUUID().toString()
         _state.value = _state.value.copy(
             enabled = true,
@@ -728,12 +750,12 @@ class DextopMcpServer(
         )
         prefs.edit().putBoolean(KEY_ENABLED, true).apply()
 
-        executor.submit {
+        acceptThread = Thread({
             while (!sock.isClosed) {
                 try {
                     val client = sock.accept()
                     try {
-                        executor.execute { handleClient(client) }
+                        pool.execute { handleClient(client) }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         runCatching {
                             writeHttpResponse(client, "503 Service Unavailable", null)
@@ -744,6 +766,9 @@ class DextopMcpServer(
                     break
                 }
             }
+        }, "dextop-mcp-accept").apply {
+            isDaemon = true
+            start()
         }
         return sock.localPort
     }
@@ -752,6 +777,10 @@ class DextopMcpServer(
     fun stop(disablePref: Boolean = false) {
         runCatching { serverSocket?.close() }
         serverSocket = null
+        acceptThread = null
+        runCatching { executor?.shutdownNow() }
+        executor = null
+        serverJob.cancel()
         if (disablePref) {
             prefs.edit().putBoolean(KEY_ENABLED, false).apply()
         }
@@ -914,10 +943,17 @@ class DextopMcpServer(
      */
     private fun dispatchBlocking(reqJson: JSONObject): JSONObject? {
         val future = CompletableFuture<JSONObject?>()
-        serverScope.launch {
+        val job = serverScope.launch {
             try {
                 future.complete(dispatchJsonRpcSuspend(reqJson, BuildConfig.VERSION_NAME, toolExecutor))
             } catch (err: Throwable) {
+                future.completeExceptionally(err)
+            }
+        }
+        // If stop() cancelled the scope, the launch never runs its body; complete
+        // the future instead of leaving the caller parked until the 150s timeout.
+        job.invokeOnCompletion { err ->
+            if (err is kotlinx.coroutines.CancellationException) {
                 future.completeExceptionally(err)
             }
         }

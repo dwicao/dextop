@@ -71,12 +71,24 @@ object DesktopFontInstaller {
             emptyList()
         }
 
+        // Load each asset's bytes at most once across all profile dirs, and use
+        // openFd lengths to skip already-synced files without reading them at all.
+        val assetSizes = assetNames.associateWith { name ->
+            runCatching { context.assets.openFd("$ASSET_DIR/$name").use { it.length } }.getOrDefault(-1L)
+        }
+        val bytesCache = HashMap<String, ByteArray>()
         for (profileDir in profileDirs) {
             syncSingleProfileDir(
                 fontsDir = File(profileDir, "fonts"),
                 enabled = enabled,
                 assetNames = assetNames,
-                openAsset = { name -> context.assets.open("$ASSET_DIR/$name") }
+                openAsset = { name -> context.assets.open("$ASSET_DIR/$name") },
+                assetSizes = assetSizes,
+                loadAssetBytes = { name ->
+                    bytesCache.getOrPut(name) {
+                        context.assets.open("$ASSET_DIR/$name").use { it.readBytes() }
+                    }
+                }
             )
         }
         return profileDirs.size
@@ -152,7 +164,9 @@ object DesktopFontInstaller {
         fontsDir: File,
         enabled: Boolean,
         assetNames: List<String>,
-        openAsset: (String) -> java.io.InputStream
+        openAsset: (String) -> java.io.InputStream,
+        assetSizes: Map<String, Long> = emptyMap(),
+        noinline loadAssetBytes: ((String) -> ByteArray?)? = null
     ) {
         if (!enabled) {
             if (!fontsDir.isDirectory) return
@@ -178,9 +192,16 @@ object DesktopFontInstaller {
         }
 
         for (name in assetNames) {
-            val bytes = runCatching { openAsset(name).use { it.readBytes() } }.getOrNull() ?: continue
             val target = File(fontsDir, name)
-            // Keep existing identical file mtime intact so Gecko's FontNameCache stays warm.
+            // Stat-first skip: when the asset size is known, an identical-size target
+            // needs no read at all (and keeps its mtime so Gecko's FontNameCache stays warm).
+            val expectedSize = assetSizes[name] ?: -1L
+            if (expectedSize >= 0L && target.isFile && target.length() == expectedSize) {
+                continue
+            }
+            val bytes = loadAssetBytes?.invoke(name)
+                ?: runCatching { openAsset(name).use { it.readBytes() } }.getOrNull()
+                ?: continue
             if (target.isFile && target.length() == bytes.size.toLong()) {
                 continue
             }

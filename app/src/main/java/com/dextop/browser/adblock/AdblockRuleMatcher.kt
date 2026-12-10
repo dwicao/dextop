@@ -9,6 +9,8 @@ import java.util.Locale
  */
 object AdblockRuleMatcher {
     private val hostCache = object : LruCache<String, String?>(256) {}
+    private val youtubeHosts = setOf("youtube.com", "youtube-nocookie.com")
+    private val shortsVideoIdRegex = Regex("""^/shorts/([a-zA-Z0-9_-]{11})(?:[/?#]|$)""")
 
     fun normalizeHost(rawInput: String?): String? {
         if (rawInput.isNullOrBlank()) return null
@@ -65,7 +67,7 @@ object AdblockRuleMatcher {
 
     fun isYoutubeHost(host: String?): Boolean {
         val clean = normalizeHost(host) ?: return false
-        return matchesDomainSet(clean, setOf("youtube.com", "youtube-nocookie.com"))
+        return matchesDomainSet(clean, youtubeHosts)
     }
 
     fun extractYoutubeShortsVideoId(rawUrl: String?): String? {
@@ -73,7 +75,7 @@ object AdblockRuleMatcher {
         val host = normalizeHost(rawUrl) ?: return null
         if (!isYoutubeHost(host)) return null
         val parsedPath = runCatching { URI(rawUrl).path }.getOrNull() ?: return null
-        val m = Regex("""^/shorts/([a-zA-Z0-9_-]{11})(?:[/?#]|$)""").find(parsedPath)
+        val m = shortsVideoIdRegex.find(parsedPath)
         return m?.groupValues?.getOrNull(1)
     }
 

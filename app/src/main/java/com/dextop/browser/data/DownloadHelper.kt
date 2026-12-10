@@ -8,6 +8,8 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 object DownloadHelper {
+    private val EXT_FILENAME_REGEX = Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE)
+    private val PLAIN_FILENAME_REGEX = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
 
     fun enqueueDownload(
         context: Context,
@@ -101,7 +103,7 @@ object DownloadHelper {
 
     fun extractContentDispositionFilename(contentDisposition: String?): String? {
         if (contentDisposition.isNullOrBlank()) return null
-        val extMatch = Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE)
+        val extMatch = EXT_FILENAME_REGEX
             .find(contentDisposition)
             ?.groupValues
             ?.getOrNull(1)
@@ -119,7 +121,7 @@ object DownloadHelper {
             if (decoded.isNotBlank()) return decoded
         }
 
-        val plainMatch = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
+        val plainMatch = PLAIN_FILENAME_REGEX
             .find(contentDisposition)
         val rawPlain = plainMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
             ?: plainMatch?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() }

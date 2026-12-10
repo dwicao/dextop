@@ -280,6 +280,9 @@ class BrowserRepository(
     fun recordVisit(title: String, url: String) {
         if (url.isBlank() || url.startsWith("about:") || url.startsWith("data:")) return
         val cleanTitle = title.ifBlank { UrlResolver.displayHost(url).ifBlank { url } }
+        // Navigations record twice (title-change + page-stop); skip the redundant head rewrite.
+        val head = _history.value.firstOrNull()
+        if (head != null && head.url == url && head.title == cleanTitle) return
         val current = _history.value.toMutableList()
         current.removeAll { it.url == url }
         current.add(0, HistoryEntry(title = cleanTitle, url = url))

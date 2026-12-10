@@ -140,6 +140,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var tabStripAdapter: TabStripAdapter
     private lateinit var bookmarksBarAdapter: BookmarksBarAdapter
     private var lastObservedProfileId: String = ""
+    private var pendingExtensionReadyCallback: (() -> Unit)? = null
 
     /**
      * Everything renderActiveTab() touches except progress. Progress ticks are frequent; when
@@ -352,7 +353,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             if (app.adblockManager.isExtensionReady) {
                 healReload()
             } else {
-                app.adblockManager.onExtensionReady = { runOnUiThread { healReload() } }
+                val readyCallback: () -> Unit = { runOnUiThread { healReload() } }
+                pendingExtensionReadyCallback = readyCallback
+                app.adblockManager.onExtensionReady = readyCallback
             }
         }
         applyDexChromeLayout()
@@ -542,23 +545,35 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
     }
 
+    private val captionActionButtons: List<View> by lazy {
+        listOf(
+            binding.btnProfileSwitcher,
+            binding.btnTabScrollLeft,
+            binding.btnTabScrollRight,
+            binding.btnSearchTabs,
+            binding.btnNewTab,
+            binding.btnNewPrivateTab,
+            binding.btnNewWindow
+        )
+    }
+    private var captionExclusionsCleared = false
+    private var lastTabStripExclusionRects: List<Rect>? = null
+    private val lastCaptionButtonRects = mutableMapOf<View, List<Rect>>()
+
     private fun updateCaptionExclusionRects() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (!isInCaptionBarMode || isFullscreen) {
+            // Called from layout/scroll/insets listeners; re-clearing every time is
+            // pure churn once the exclusions are already empty.
+            if (captionExclusionsCleared) return
+            captionExclusionsCleared = true
             ViewCompat.setSystemGestureExclusionRects(binding.tabStripRecycler, emptyList())
-            listOf(
-                binding.btnProfileSwitcher,
-                binding.btnTabScrollLeft,
-                binding.btnTabScrollRight,
-                binding.btnSearchTabs,
-                binding.btnNewTab,
-                binding.btnNewPrivateTab,
-                binding.btnNewWindow
-            ).forEach { btn ->
+            captionActionButtons.forEach { btn ->
                 ViewCompat.setSystemGestureExclusionRects(btn, emptyList())
             }
             return
         }
+        captionExclusionsCleared = false
 
         // Exclude interactive tabs and action buttons from Desktop Windowing / Samsung DeX caption drag
         // capture so clicks reach the browser tabs while empty header space remains draggable.
@@ -571,23 +586,21 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
             }
         }
-        ViewCompat.setSystemGestureExclusionRects(recycler, tabRects)
+        if (tabRects != lastTabStripExclusionRects) {
+            lastTabStripExclusionRects = tabRects
+            ViewCompat.setSystemGestureExclusionRects(recycler, tabRects)
+        }
 
-        listOf(
-            binding.btnProfileSwitcher,
-            binding.btnTabScrollLeft,
-            binding.btnTabScrollRight,
-            binding.btnSearchTabs,
-            binding.btnNewTab,
-            binding.btnNewPrivateTab,
-            binding.btnNewWindow
-        ).forEach { btn ->
+        captionActionButtons.forEach { btn ->
             val rects = if (btn.width > 0 && btn.height > 0) {
                 listOf(Rect(0, 0, btn.width, btn.height))
             } else {
                 emptyList()
             }
-            ViewCompat.setSystemGestureExclusionRects(btn, rects)
+            if (lastCaptionButtonRects[btn] != rects) {
+                lastCaptionButtonRects[btn] = rects
+                ViewCompat.setSystemGestureExclusionRects(btn, rects)
+            }
         }
     }
 
@@ -620,6 +633,11 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         runCatching { activeExtensionPopupDialog?.dismiss() }
         activeExtensionPopupDialog = null
         tabManager.persistOpenTabsNow()
+        // Break the app-singleton -> Activity reference if our heal callback is still armed.
+        if (app.adblockManager.onExtensionReady === pendingExtensionReadyCallback) {
+            app.adblockManager.onExtensionReady = null
+        }
+        pendingExtensionReadyCallback = null
         app.mcpBridge.detachHost(this)
         app.extensionManager.detachUiHost(this)
         attachedFaviconListener?.let { app.adblockManager.removeFaviconListener(it) }
@@ -657,7 +675,6 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             "refreshDex widthDp=${config.screenWidthDp} heightDp=${config.screenHeightDp} density=${config.densityDpi} " +
                 "pref=${app.repository.desktopModePreference} ua=${dexState.effectiveDesktopUserAgent} " +
                 "layout=${dexState.effectiveDesktopLayout} samsungDex=${dexState.isSamsungDex} external=${dexState.hasExternalDisplay}",
-            force = true
         )
         applyDexChromeLayout()
     }
@@ -760,6 +777,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         binding.bookmarksBarRecycler.apply {
             layoutManager = LinearLayoutManager(this@BrowserActivity, LinearLayoutManager.HORIZONTAL, false)
+            setHasFixedSize(true)
             adapter = bookmarksBarAdapter
         }
     }
@@ -1352,18 +1370,36 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
     }
 
+    private var omniboxSuggestionsRequestSeq = 0L
+
     private fun refreshOmniboxSuggestions(query: String) {
         if (!binding.etOmnibox.hasFocus()) return
+        val seq = ++omniboxSuggestionsRequestSeq
         val openTabPairs = tabManager.tabs.value
             .filterNot { it.isPrivate || it.url.isBlank() }
             .map { it.title to it.url }
-        val suggestions = UrlResolver.buildAddressSuggestions(
-            rawQuery = query,
-            history = app.repository.history.value,
-            bookmarks = app.repository.bookmarks.value,
-            openTabs = openTabPairs,
-            maxResults = 8
-        )
+        val historySnapshot = app.repository.history.value
+        val bookmarksSnapshot = app.repository.bookmarks.value
+        // Suggestion building scans/sorts history+bookmarks; keep it off the main thread
+        // (the 90 ms debounce already bounds how often this runs per keystroke burst).
+        lifecycleScope.launch(Dispatchers.Default) {
+            val suggestions = UrlResolver.buildAddressSuggestions(
+                rawQuery = query,
+                history = historySnapshot,
+                bookmarks = bookmarksSnapshot,
+                openTabs = openTabPairs,
+                maxResults = 8
+            )
+            withContext(Dispatchers.Main) {
+                if (seq != omniboxSuggestionsRequestSeq || !binding.etOmnibox.hasFocus()) {
+                    return@withContext
+                }
+                applyOmniboxSuggestions(suggestions)
+            }
+        }
+    }
+
+    private fun applyOmniboxSuggestions(suggestions: List<com.dextop.browser.data.OmniboxSuggestion>) {
         if (suggestions.isEmpty()) {
             dismissOmniboxSuggestions()
             return
@@ -2063,6 +2099,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         )
 
         searchBinding.rvTabSearch.layoutManager = LinearLayoutManager(this)
+        searchBinding.rvTabSearch.setHasFixedSize(true)
+        searchBinding.rvTabSearch.itemAnimator = null
         searchBinding.rvTabSearch.adapter = adapter
         renderFilteredTabs(tabManager.tabs.value, tabManager.activeTabId.value)
 
@@ -2142,27 +2180,34 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     private fun openDiagnosticsViewer() {
-        val lastReport = CrashLogger.readLastCrashReport(this)
-        val report = lastReport ?: CrashLogger.buildCrashReport(
-            context = this,
-            kind = "DIAGNOSTIC_SNAPSHOT",
-            threadName = Thread.currentThread().name,
-            throwable = null,
-            extraMessage = "No crashes or errors recorded in v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Manual diagnostic export from browser menu."
-        )
-        val savedPath = runCatching {
-            CrashLogger.saveToDownloadsFolder(
-                context = this,
-                fileName = "dextop-diagnostic-${System.currentTimeMillis()}.txt",
-                content = report
+        // Report read/build (environment inspection) and the MediaStore export are
+        // disk work; keep the click handler free of them and hop back only to launch.
+        lifecycleScope.launch(Dispatchers.IO) {
+            val lastReport = CrashLogger.readLastCrashReport(this@BrowserActivity)
+            val report = lastReport ?: CrashLogger.buildCrashReport(
+                context = this@BrowserActivity,
+                kind = "DIAGNOSTIC_SNAPSHOT",
+                threadName = Thread.currentThread().name,
+                throwable = null,
+                extraMessage = "No crashes or errors recorded in v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}). Manual diagnostic export from browser menu."
             )
-        }.getOrElse { err ->
-            "Failed to save to Download/Dextop: ${err.message}"
+            val savedPath = runCatching {
+                CrashLogger.saveToDownloadsFolder(
+                    context = this@BrowserActivity,
+                    fileName = "dextop-diagnostic-${System.currentTimeMillis()}.txt",
+                    content = report
+                )
+            }.getOrElse { err ->
+                "Failed to save to Download/Dextop: ${err.message}"
+            }
+            withContext(Dispatchers.Main) {
+                if (isDestroyed || isFinishing) return@withContext
+                startActivity(Intent(this@BrowserActivity, CrashActivity::class.java).apply {
+                    putExtra(CrashActivity.EXTRA_REPORT, report)
+                    putExtra(CrashActivity.EXTRA_SAVED_PATH, savedPath)
+                })
+            }
         }
-        startActivity(Intent(this, CrashActivity::class.java).apply {
-            putExtra(CrashActivity.EXTRA_REPORT, report)
-            putExtra(CrashActivity.EXTRA_SAVED_PATH, savedPath)
-        })
     }
 
     override fun onExternalDownload(response: WebResponse, pageUrl: String?, isPrivate: Boolean) {
@@ -2190,7 +2235,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private fun handleExtensionInstallResult(result: Result<WebExtension>) {
         result.onSuccess { ext ->
-            val name = ext.metaData?.name?.takeIf { it.isNotBlank() } ?: ext.id
+            val name = ext.metaData.name?.takeIf { it.isNotBlank() } ?: ext.id
             Toast.makeText(this, "Installed extension: $name", Toast.LENGTH_SHORT).show()
         }.onFailure { err ->
             Toast.makeText(
@@ -2224,7 +2269,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 app.extensionManager.openOptionsPage(ext, fallbackToPopup = true)
             },
             onUninstall = { ext ->
-                val label = ext.metaData?.name?.takeIf { it.isNotBlank() } ?: ext.id
+                val label = ext.metaData.name?.takeIf { it.isNotBlank() } ?: ext.id
                 MaterialAlertDialogBuilder(this)
                     .setTitle("Remove Extension?")
                     .setMessage("Uninstall $label from Dextop?")
@@ -2237,6 +2282,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         )
 
         extBinding.rvExtensions.layoutManager = LinearLayoutManager(this)
+        extBinding.rvExtensions.setHasFixedSize(true)
+        extBinding.rvExtensions.itemAnimator = null
         extBinding.rvExtensions.adapter = adapter
         extBinding.tvExtensionsEmpty.visibility =
             if (app.extensionManager.extensions.value.isEmpty()) View.VISIBLE else View.GONE
@@ -2339,7 +2386,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             return
         }
         val meta = extension.metaData
-        val title = meta?.name?.takeIf { it.isNotBlank() } ?: extension.id
+        val title = meta.name?.takeIf { it.isNotBlank() } ?: extension.id
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dpToPx(20), dpToPx(8), dpToPx(20), 0)
@@ -2349,7 +2396,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             isChecked = false
         }
         val permLines = buildString {
-            append("Add \"$title\" (${meta?.version ?: "latest"})?\n\n")
+            append("Add \"$title\" (${meta.version})?\n\n")
             val combined = (permissions.toList() + origins.toList()).distinct().take(10)
             if (combined.isNotEmpty()) {
                 append("Requested permissions:\n")
@@ -2379,7 +2426,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             }
             .show()
 
-        meta?.icon?.getBitmap(96)?.accept(
+        meta.icon.getBitmap(96).accept(
             { bmp ->
                 if (bmp != null && dialog.isShowing) {
                     dialog.setIcon(android.graphics.drawable.BitmapDrawable(resources, bmp))
@@ -2400,7 +2447,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             result.complete(AllowOrDeny.DENY)
             return
         }
-        val name = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: extension.id
+        val name = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id
         val combined = (permissions.toList() + origins.toList()).distinct().take(10)
         val body = buildString {
             append("$name requests additional permissions:\n\n")
@@ -2436,7 +2483,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     ) {
         activeExtensionPopupDialog?.dismiss()
 
-        val title = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: "Extension"
+        val title = extension.metaData.name?.takeIf { it.isNotBlank() } ?: "Extension"
         var currentPopupUrl = initialUrl
         val geckoView = GeckoView(this).apply {
             // Use TextureView backend so extension popups composite reliably above the main SurfaceView on DeX.
@@ -2463,7 +2510,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             setPadding(dpToPx(8), dpToPx(2), dpToPx(8), dpToPx(2))
         }
 
-        val hasOptionsPage = !extension.metaData?.optionsPageUrl.isNullOrBlank()
+        val hasOptionsPage = !extension.metaData.optionsPageUrl.isNullOrBlank()
         val accentColor = ContextCompat.getColor(this, R.color.dextop_accent)
         val btnDashboard = android.widget.Button(
             this,
@@ -2530,8 +2577,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
         btnOpenInTab.setOnClickListener {
             val targetUrl = currentPopupUrl
-                ?: extension.metaData?.optionsPageUrl
-                ?: extension.metaData?.baseUrl
+                ?: extension.metaData.optionsPageUrl
+                ?: extension.metaData.baseUrl
             if (!targetUrl.isNullOrBlank()) {
                 geckoView.post { popupDialog.dismiss() }
                 tabManager.openNewTab(

@@ -77,6 +77,8 @@ class LibraryUiController(
             }
         )
         panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(activity)
+        panelBinding.panelRecyclerView.setHasFixedSize(true)
+        panelBinding.panelRecyclerView.itemAnimator = null
         panelBinding.panelRecyclerView.adapter = adapter
         panelBinding.tvEmptyList.visibility =
             if (app.repository.bookmarks.value.isEmpty()) View.VISIBLE else View.GONE
@@ -138,6 +140,8 @@ class LibraryUiController(
             }
         )
         panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(activity)
+        panelBinding.panelRecyclerView.setHasFixedSize(true)
+        panelBinding.panelRecyclerView.itemAnimator = null
         panelBinding.panelRecyclerView.adapter = adapter
         panelBinding.tvEmptyList.visibility =
             if (app.repository.history.value.isEmpty()) View.VISIBLE else View.GONE
@@ -181,6 +185,8 @@ class LibraryUiController(
             }
         )
         panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(activity)
+        panelBinding.panelRecyclerView.setHasFixedSize(true)
+        panelBinding.panelRecyclerView.itemAnimator = null
         panelBinding.panelRecyclerView.adapter = adapter
         panelBinding.tvEmptyList.visibility =
             if (app.downloader.downloads.value.isEmpty()) View.VISIBLE else View.GONE

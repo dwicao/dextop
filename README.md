@@ -4,7 +4,7 @@ A desktop-class Android web browser built on **Mozilla GeckoView** (`geckoview-o
 
 ## Features
 
-- **Mozilla GeckoView Engine**: Full Gecko rendering, isolated content processes, WebExtensions support, and hardware-accelerated compositing (`org.mozilla.geckoview:geckoview-omni:161.0.20261118180411`).
+- **Mozilla GeckoView Engine**: Full Gecko rendering, isolated content processes, WebExtensions support, and hardware-accelerated compositing (`org.mozilla.geckoview:geckoview-omni:161.0.20261130185826`).
 - **Default-On Adblocking (`AdShield`)**:
   - **Built-in WebExtension (`adblock@dextop.browser`)**: Blocks global & Indonesian regional ad/tracker/gambling/popunder networks (ABPindo-inspired filters + cosmetic CSS rules), YouTube JSON ad-pruning, and **SponsorBlock** auto-skip for sponsored YouTube segments (`sponsor`, `selfpromo`, `interaction`, `intro`, `outro`, `music_offtopic`) with progress-bar markers.
   - **Native Gecko ContentBlocking**: Strict Enhanced Tracking Protection (`AntiTracking.STRICT`), Total Cookie Protection (`ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS`), query parameter stripping, Global Privacy Control (`GPC`), and Safe Browsing enabled out of the box.
@@ -23,7 +23,7 @@ A desktop-class Android web browser built on **Mozilla GeckoView** (`geckoview-o
 
 ## Building
 
-Requires JDK 17 and Android SDK (compileSdk 36 / minSdk 26):
+Requires JDK 21 and Android SDK (compileSdk 37 / minSdk 26):
 
 ```bash
 ./gradlew testDebugUnitTest

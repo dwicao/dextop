@@ -128,11 +128,12 @@ data class ProxyConfig(
  * - host:port
  */
 object ProxyParser {
+    private val SCHEME_REGEX = Regex("^([a-zA-Z0-9+.-]+)://(.+)$")
     fun parse(rawInput: String, defaultType: ProxyType = ProxyType.HTTP): ProxyConfig? {
         val raw = rawInput.trim()
         if (raw.isEmpty()) return null
 
-        val schemeMatch = Regex("^([a-zA-Z0-9+.-]+)://(.+)$").matchEntire(raw)
+        val schemeMatch = SCHEME_REGEX.matchEntire(raw)
         val parsedType: ProxyType
         val remainder: String
         if (schemeMatch != null) {
@@ -440,18 +441,18 @@ data class BrowserProfile(
                 id = id,
                 name = obj.optString("name", if (id == DEFAULT_PROFILE_ID) "Default" else "Profile").ifBlank { "Profile" },
                 notes = obj.optString("notes", ""),
-                colorTag = ProfileColorTag.fromStored(obj.optString("colorTag", null)),
+                colorTag = ProfileColorTag.fromStored(obj.optString("colorTag", "")),
                 geckoContextId = if (id == DEFAULT_PROFILE_ID) null else rawCtx,
                 createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                 lastUsedAt = obj.optLong("lastUsedAt", System.currentTimeMillis()),
-                identityPreset = IdentityProfilePreset.fromStored(obj.optString("identityPreset", null)),
-                fingerprintingMode = FingerprintingMode.fromStored(obj.optString("fingerprintingMode", null)),
+                identityPreset = IdentityProfilePreset.fromStored(obj.optString("identityPreset", "")),
+                fingerprintingMode = FingerprintingMode.fromStored(obj.optString("fingerprintingMode", "")),
                 stealthModeEnabled = obj.optBoolean("stealthModeEnabled", true),
                 deterministicNoiseEnabled = obj.optBoolean("deterministicNoiseEnabled", false),
                 profileSeed = validSeed,
-                screenPreset = ScreenProfilePreset.fromStored(obj.optString("screenPreset", null)),
-                colorSchemeOverride = ColorSchemeOverride.fromStored(obj.optString("colorSchemeOverride", null)),
-                webRtcPolicy = WebRtcPolicy.fromStored(obj.optString("webRtcPolicy", null)),
+                screenPreset = ScreenProfilePreset.fromStored(obj.optString("screenPreset", "")),
+                colorSchemeOverride = ColorSchemeOverride.fromStored(obj.optString("colorSchemeOverride", "")),
+                webRtcPolicy = WebRtcPolicy.fromStored(obj.optString("webRtcPolicy", "")),
                 timezoneOverride = FingerprintProfileEngine.normalizeTimezoneId(obj.optString("timezoneOverride", "")),
                 localeOverride = FingerprintProfileEngine.normalizeLocaleTag(obj.optString("localeOverride", "")),
                 preventLanguageFingerprinting = obj.optBoolean("preventLanguageFingerprinting", true),

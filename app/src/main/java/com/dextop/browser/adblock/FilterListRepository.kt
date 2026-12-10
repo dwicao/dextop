@@ -23,6 +23,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import com.dextop.browser.profiles.ProxyConfig
@@ -105,6 +106,7 @@ class FilterListRepository(
         private const val KEY_CUSTOM_DISABLED = "fl_custom_disabled"
         private const val KEY_LIST_META_JSON = "fl_list_meta_json"
         private const val KEY_AUTO_UPDATE_INTERVAL = "fl_auto_update_interval"
+        private val SAFE_LIST_ID_REGEX = Regex("[a-z0-9_]+")
         private const val MAX_FILTER_BYTES = 12 * 1024 * 1024
         private const val CONNECT_TIMEOUT_MS = 12_000
         private const val READ_TIMEOUT_MS = 25_000
@@ -162,7 +164,7 @@ class FilterListRepository(
     }
 
     private fun cacheFileForId(id: String): File {
-        val safeName = if (id.matches(Regex("[a-z0-9_]+"))) {
+        val safeName = if (id.matches(SAFE_LIST_ID_REGEX)) {
             "$id.txt"
         } else {
             val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
@@ -171,15 +173,36 @@ class FilterListRepository(
         return File(cacheDir, safeName)
     }
 
+    // Bundled assets are immutable for the lifetime of an install; probe once per id.
+    private val bundledAssetExists = ConcurrentHashMap<String, Boolean>()
+
+    // Metadata-only fingerprint of the inputs used for the last compile (compileMutex-guarded).
+    // Lets unchanged toggles skip the full read + re-parse of every enabled list.
+    private var lastCompiledMetaRev: String? = null
+
+    // AGP decompresses *.txt.gz assets and strips the suffix when packaging, so the
+    // APK (and AssetManager) only ever serve the plain "$id.txt" entry. Probe that
+    // first and fall back to the gzipped source name for unpackaged/dev assets.
+    private fun probeBundledAsset(id: String): Boolean =
+        runCatching {
+            appContext.assets.open("adblock_lists/$id.txt").use { true }
+        }.getOrDefault(false) ||
+            runCatching {
+                appContext.assets.open("adblock_lists/$id.txt.gz").use { true }
+            }.getOrDefault(false)
+
     private fun hasBundledAsset(id: String): Boolean {
-        if (!id.matches(Regex("[a-z0-9_]+"))) return false
-        return runCatching {
-            appContext.assets.open("adblock_lists/$id.txt.gz").use { true }
-        }.getOrDefault(false)
+        if (!id.matches(SAFE_LIST_ID_REGEX)) return false
+        return bundledAssetExists.computeIfAbsent(id) { probeBundledAsset(it) }
     }
 
     private fun readBundledAssetText(id: String): String? {
-        if (!id.matches(Regex("[a-z0-9_]+"))) return null
+        if (!id.matches(SAFE_LIST_ID_REGEX)) return null
+        runCatching {
+            appContext.assets.open("adblock_lists/$id.txt").use { raw ->
+                raw.bufferedReader(Charsets.UTF_8).readText()
+            }
+        }.getOrNull()?.let { return it }
         return runCatching {
             appContext.assets.open("adblock_lists/$id.txt.gz").use { raw ->
                 GZIPInputStream(raw).bufferedReader(Charsets.UTF_8).readText()
@@ -345,9 +368,36 @@ class FilterListRepository(
         }
     }
 
+    private fun buildMetaRev(items: List<FilterListItemStatus>): String {
+        val sb = StringBuilder()
+        var anyEnabled = false
+        var abpindoEnabled = false
+        for (item in items) {
+            if (!item.enabled) continue
+            anyEnabled = true
+            if (item.id == BuiltinFilterList.ABPINDO.id) abpindoEnabled = true
+            val file = cacheFileForId(item.id)
+            if (file.exists() && file.length() > 0L) {
+                sb.append(item.id).append(':').append(file.length()).append(':').append(file.lastModified()).append(';')
+            } else {
+                sb.append(item.id).append(":bundled:").append(bundledAssetByteHint(item.id)).append(';')
+            }
+        }
+        if (anyEnabled) sb.append("extra_global:v1;")
+        if (abpindoEnabled) sb.append("extra_abpindo:v1;")
+        return sb.toString()
+    }
+
     private suspend fun recompileFromDiskCache() {
         compileMutex.withLock {
             val items = buildItemsSnapshot()
+            // Metadata pre-check: if no enabled list's file (len+mtime) or bundled
+            // identity changed since the last compile, the snapshot is still valid.
+            val metaRev = buildMetaRev(items)
+            if (metaRev == lastCompiledMetaRev && lastCompiledMetaRev != null) {
+                _state.value = _state.value.copy(items = items)
+                return@withLock
+            }
             val sources = ArrayList<AbpFilterEngine.FilterListSource>()
             val revBuilder = StringBuilder()
             var anyEnabled = false
@@ -387,6 +437,7 @@ class FilterListRepository(
             } else {
                 AbpFilterEngine.parseAndCompile(sources, revision = rev)
             }
+            lastCompiledMetaRev = metaRev
             currentSnapshot = compiled
             _state.value = _state.value.copy(
                 items = items,

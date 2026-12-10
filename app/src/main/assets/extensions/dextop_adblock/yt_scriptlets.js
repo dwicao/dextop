@@ -194,7 +194,7 @@
 
   // 4) Fallback DOM/Player ad-skip & anti-adblock popup guard
   function sweepAdPlayerAndPopups() {
-    if (!shieldActive) return;
+    if (!shieldActive || document.hidden) return;
 
     const skipSelectors = [
       ".ytp-skip-ad-button",
@@ -433,6 +433,7 @@
   }
 
   function sweepSponsorBlockPlayback() {
+    if (document.hidden) return;
     checkSponsorBlockVideoChange();
     if (!shieldActive || !sbState.enabled || !sbState.videoId) return;
 
@@ -484,7 +485,8 @@
     window.addEventListener("yt-page-data-updated", checkSponsorBlockVideoChange);
     window.addEventListener("popstate", checkSponsorBlockVideoChange);
     document.addEventListener("loadedmetadata", renderSponsorBarMarkers, true);
-    setInterval(sweepAdPlayerAndPopups, 500);
+    // The MutationObserver above already drives ad sweeps on DOM/class changes;
+    // a second 500 ms poll only duplicated its querySelector work.
     setInterval(sweepSponsorBlockPlayback, 250);
     checkSponsorBlockVideoChange();
   };

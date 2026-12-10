@@ -3,6 +3,8 @@ package com.dextop.browser.update
 import android.content.Context
 import com.dextop.browser.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -55,12 +57,16 @@ object GeckoEngineUpdater {
         prefs.edit().putString(KEY_CHANNEL, channel.name).apply()
     }
 
+    private val RELEASE_TAG_REGEX = Regex("<release>([^<]+)</release>")
+    private val LATEST_TAG_REGEX = Regex("<latest>([^<]+)</latest>")
+    private val VERSION_TAG_REGEX = Regex("<version>([^<]+)</version>")
+
     fun parseMavenLatestVersion(xmlText: String): String? {
-        val releaseMatch = Regex("<release>([^<]+)</release>").find(xmlText)?.groupValues?.getOrNull(1)?.trim()
+        val releaseMatch = RELEASE_TAG_REGEX.find(xmlText)?.groupValues?.getOrNull(1)?.trim()
         if (!releaseMatch.isNullOrBlank()) return releaseMatch
-        val latestMatch = Regex("<latest>([^<]+)</latest>").find(xmlText)?.groupValues?.getOrNull(1)?.trim()
+        val latestMatch = LATEST_TAG_REGEX.find(xmlText)?.groupValues?.getOrNull(1)?.trim()
         if (!latestMatch.isNullOrBlank()) return latestMatch
-        return Regex("<version>([^<]+)</version>").findAll(xmlText).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
+        return VERSION_TAG_REGEX.findAll(xmlText).lastOrNull()?.groupValues?.getOrNull(1)?.trim()
     }
 
     fun compareGeckoViewVersions(a: String?, b: String?): Int {
@@ -80,27 +86,27 @@ object GeckoEngineUpdater {
 
     suspend fun fetchUpstreamGeckoVersion(channel: GeckoEngineChannel): String? =
         withContext(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
             runCatching {
-                conn = (URL(channel.metadataUrl).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(channel.metadataUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
                     connectTimeout = 10_000
                     readTimeout = 10_000
                     setRequestProperty("Accept", "application/xml,text/xml,*/*")
                     setRequestProperty("Cache-Control", "no-cache")
                 }
-                if (conn!!.responseCode !in 200..299) return@runCatching null
-                val xml = conn!!.inputStream.bufferedReader().use { it.readText() }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val xml = conn.inputStream.bufferedReader().use { it.readText() }
                 parseMavenLatestVersion(xml)
-            }.getOrNull().also {
-                runCatching { conn?.disconnect() }
-            }
+            }.getOrNull()
         }
 
     suspend fun checkEngineAndAppStatus(context: Context): EngineUpdateReport {
         val channel = getSelectedChannel(context)
-        val upstreamGecko = fetchUpstreamGeckoVersion(channel)
-        val remoteApp = UpdateChecker.fetchRemoteVersion()
+        val (upstreamGecko, remoteApp) = coroutineScope {
+            val upstreamDeferred = async(Dispatchers.IO) { fetchUpstreamGeckoVersion(channel) }
+            val remoteDeferred = async(Dispatchers.IO) { UpdateChecker.fetchRemoteVersion() }
+            upstreamDeferred.await() to remoteDeferred.await()
+        }
         val hasApkUpdate = remoteApp != null && UpdateChecker.isUpdateAvailable(
             BuildConfig.VERSION_CODE,
             BuildConfig.VERSION_NAME,

@@ -108,6 +108,7 @@ class ProfileUiController(
 
         binding.rvProfiles.apply {
             layoutManager = LinearLayoutManager(activity)
+            setHasFixedSize(true)
             this.adapter = adapter
             itemAnimator = null
         }
