@@ -12,7 +12,8 @@ A desktop-class Android web browser built on **Mozilla GeckoView** (`geckoview-o
 - **100% Reliable Desktop Mode & Samsung DeX**:
   - Automatic detection of Samsung DeX (`semDesktopModeEnabled`), `UI_MODE_TYPE_DESK`, external displays, wide freeform windows, and physical mouse/keyboard input.
   - Multi-layer Desktop Mode enforcement: GeckoView Desktop UA & Viewport, HTTP `User-Agent` & `Sec-CH-UA-*` header spoofing (`webRequest.onBeforeSendHeaders`), synchronous `MAIN`-world JS hardening (`navigator.platform`, `maxTouchPoints`, `userAgentData`, `matchMedia` pointer/hover, `screen` metrics), and mobile host rewrites (`m.*` -> desktop).
-  - Desktop horizontal Tab Strip (with middle-click to close tabs), collapsible Bookmarks Bar, multi-window support (`Ctrl+N`), Find-in-Page bar (`Ctrl+F`), page zoom (`Ctrl++`/`Ctrl+-`/`Ctrl+0`), and mouse right-click context menus.
+  - Desktop horizontal Tab Strip (with middle-click to close tabs, long-press-and-drag to reorder, and favicon-only pinned tabs), collapsible Bookmarks Bar, multi-window support (`Ctrl+N`), Find-in-Page bar (`Ctrl+F`), page zoom (`Ctrl++`/`Ctrl+-`/`Ctrl+0`), and mouse right-click context menus.
+  - FOUC-free page loads (themed `coverUntilFirstPaint` + synchronous cosmetic injection before first visible paint) and a high-visibility text-selection highlight.
   - Full hardware keyboard shortcut support (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Shift+N`, `Ctrl+L`, `Ctrl+R`, `Ctrl+1..9`, `Alt+Left/Right`, `F11`, `Esc`).
 - **Multi-Connection Pause/Resume Download Manager & In-App Updater**:
   - Multi-threaded HTTP `Range` chunk downloader (up to 4 concurrent connections with automatic fallback when servers don't support byte ranges) and persisted Pause/Resume state across sessions.

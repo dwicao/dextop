@@ -89,6 +89,37 @@
     });
   }
 
+  // Live-chat continuation payloads (polled every ~1s on livestreams) never
+  // contain ad keys; walking their whole tree on every poll saturates the
+  // page main thread and starves the video player. Detect & skip them cheaply.
+  function isLiveChatPayload(data) {
+    if (!data || typeof data !== "object") return false;
+    if (Object.prototype.hasOwnProperty.call(data, "liveChatContinuation")) return true;
+    const cc = data.continuationContents;
+    return !!(
+      cc &&
+      typeof cc === "object" &&
+      Object.prototype.hasOwnProperty.call(cc, "liveChatContinuation")
+    );
+  }
+
+  const PRUNE_GATE_KEYS = [
+    "adPlacements",
+    "playerAds",
+    "adSlots",
+    "contents",
+    "onResponseReceivedActions",
+    "playerResponse"
+  ];
+
+  function shouldPrunePayload(data) {
+    if (!data || typeof data !== "object" || isLiveChatPayload(data)) return false;
+    for (const key of PRUNE_GATE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(data, key)) return true;
+    }
+    return false;
+  }
+
   function pruneAds(node, depth = 0) {
     if (!shieldActive || !node || typeof node !== "object" || depth > 22) return 0;
     let removed = 0;
@@ -127,6 +158,9 @@
       } else if (key === "playbackTracking" && node[key] && typeof node[key] === "object") {
         delete node[key].ptrackingUrl;
         delete node[key].atrUrl;
+      } else if (key === "liveChatContinuation") {
+        // Never recurse into live-chat subtrees (see isLiveChatPayload).
+        continue;
       } else {
         removed += pruneAds(node[key], depth + 1);
       }
@@ -164,27 +198,21 @@
   const origJsonParse = JSON.parse;
   JSON.parse = function (...args) {
     const parsed = origJsonParse.apply(this, args);
-    if (shieldActive && parsed && typeof parsed === "object") {
-      if (
-        Object.prototype.hasOwnProperty.call(parsed, "adPlacements") ||
-        Object.prototype.hasOwnProperty.call(parsed, "playerAds") ||
-        Object.prototype.hasOwnProperty.call(parsed, "adSlots") ||
-        Object.prototype.hasOwnProperty.call(parsed, "contents") ||
-        Object.prototype.hasOwnProperty.call(parsed, "onResponseReceivedActions") ||
-        Object.prototype.hasOwnProperty.call(parsed, "playerResponse")
-      ) {
-        if (pruneAds(parsed) > 0) reportBlocked("youtube-json-parse");
-      }
+    if (shieldActive && shouldPrunePayload(parsed)) {
+      if (pruneAds(parsed) > 0) reportBlocked("youtube-json-parse");
     }
     return parsed;
   };
 
-  // 3) Response.prototype.json hook for fetch() consumers
+  // 3) Response.prototype.json hook for fetch() consumers. Gated the same way
+  // as JSON.parse: previously this walked every fetch JSON tree unconditionally,
+  // including the large live-chat continuation payloads polled constantly
+  // during livestreams.
   if (typeof Response !== "undefined" && Response.prototype && Response.prototype.json) {
     const origResponseJson = Response.prototype.json;
     Response.prototype.json = function (...args) {
       return origResponseJson.apply(this, args).then((data) => {
-        if (shieldActive && data && typeof data === "object") {
+        if (shieldActive && shouldPrunePayload(data)) {
           if (pruneAds(data) > 0) reportBlocked("youtube-fetch-json");
         }
         return data;
@@ -193,8 +221,24 @@
   }
 
   // 4) Fallback DOM/Player ad-skip & anti-adblock popup guard
+  // Full-document querySelector sweeps used to run on every mutation batch;
+  // on a livestream (live-chat DOM churn) that alone could saturate the main
+  // thread. Now: cached player lookup, and full scans are gated to either an
+  // actually-showing ad or at most once every 2 seconds.
+  let lastFullAdSweepAt = 0;
+
   function sweepAdPlayerAndPopups() {
     if (!shieldActive || document.hidden) return;
+
+    const { player, video } = getActivePlayerAndVideo();
+    const adShowing = !!(
+      player &&
+      (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting"))
+    );
+    const now = Date.now();
+    const fullScanDue = now - lastFullAdSweepAt >= 2000;
+    if (!adShowing && !fullScanDue) return;
+    if (fullScanDue) lastFullAdSweepAt = now;
 
     const skipSelectors = [
       ".ytp-skip-ad-button",
@@ -210,17 +254,13 @@
       }
     }
 
-    const player = document.querySelector(".html5-video-player");
-    if (player && (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting"))) {
-      const video = player.querySelector("video");
-      if (video) {
-        if (!video.muted) video.muted = true;
-        if (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
-          video.currentTime = video.duration;
-          reportBlocked("youtube-ad-fastskip");
-        } else {
-          video.playbackRate = 16;
-        }
+    if (adShowing && video) {
+      if (!video.muted) video.muted = true;
+      if (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
+        video.currentTime = video.duration;
+        reportBlocked("youtube-ad-fastskip");
+      } else {
+        video.playbackRate = 16;
       }
     }
 
@@ -228,7 +268,6 @@
     if (enforcement) {
       const dialog = enforcement.closest("tp-yt-paper-dialog");
       if (dialog) dialog.remove();
-      const video = document.querySelector("video.html5-main-video");
       if (video && video.paused) {
         video.play().catch(() => {});
       }
@@ -237,8 +276,29 @@
   }
 
   // 5) SponsorBlock integration (auto-skip sponsor, selfpromo, interaction, intro, outro, music_offtopic)
+  // The player element survives SPA navigations on YouTube, so cache the
+  // lookups (validated with isConnected) instead of re-running four
+  // document-wide querySelectors every 250ms sweep / mutation batch.
+  let cachedPlayerEl = null;
+  let cachedVideoEl = null;
+
   function getActivePlayerAndVideo() {
+    if (cachedPlayerEl && cachedPlayerEl.isConnected) {
+      let video = null;
+      if (cachedVideoEl && cachedVideoEl.isConnected && cachedPlayerEl.contains(cachedVideoEl)) {
+        video = cachedVideoEl;
+      } else {
+        video =
+          cachedPlayerEl.querySelector("video.html5-main-video") ||
+          cachedPlayerEl.querySelector("video");
+        if (video) cachedVideoEl = video;
+      }
+      if (video) return { player: cachedPlayerEl, video };
+      // Player shell without a video (still initializing): fall through to
+      // the document-level lookups below for parity with the old behavior.
+    }
     const player =
+      (cachedPlayerEl && cachedPlayerEl.isConnected ? cachedPlayerEl : null) ||
       document.querySelector("#movie_player") ||
       document.querySelector(".html5-video-player");
     const video =
@@ -246,6 +306,8 @@
       (player && player.querySelector("video")) ||
       document.querySelector("video.html5-main-video") ||
       document.querySelector("video");
+    if (player && player.isConnected) cachedPlayerEl = player;
+    if (video && video.isConnected) cachedVideoEl = video;
     return { player, video };
   }
 
@@ -406,8 +468,15 @@
     }
   }
 
+  let lastSbHref = "";
+
   function checkSponsorBlockVideoChange() {
-    const vid = extractYoutubeVideoId(window.location.href);
+    // Called every 250ms; the video id is derived purely from the href, so
+    // skip the URL parse entirely when the href has not changed.
+    const href = window.location.href;
+    if (href === lastSbHref) return;
+    lastSbHref = href;
+    const vid = extractYoutubeVideoId(href);
     if (!vid) {
       if (sbState.videoId) {
         sbState.videoId = "";
@@ -479,7 +548,42 @@
   const startObserver = () => {
     const root = document.documentElement;
     if (!root) return;
-    const obs = new MutationObserver(() => sweepAdPlayerAndPopups());
+    let adSweepTimer = null;
+    let cachedChatEl = null;
+    const scheduleAdSweep = () => {
+      if (adSweepTimer !== null) return;
+      adSweepTimer = setTimeout(() => {
+        adSweepTimer = null;
+        sweepAdPlayerAndPopups();
+      }, 300);
+    };
+    const getChatContainer = () => {
+      if (cachedChatEl && cachedChatEl.isConnected) return cachedChatEl;
+      cachedChatEl =
+        document.querySelector("yt-live-chat-renderer") || document.querySelector("#live-chat");
+      return cachedChatEl;
+    };
+    const obs = new MutationObserver((records) => {
+      // Ignore live-chat churn entirely and attribute changes outside the
+      // player: neither can introduce an ad-skip button / enforcement popup,
+      // and on a busy livestream those mutations arrive constantly.
+      const chat = getChatContainer();
+      const player = cachedPlayerEl && cachedPlayerEl.isConnected ? cachedPlayerEl : null;
+      for (const rec of records) {
+        const target = rec.target;
+        if (!target || target.nodeType !== 1) continue;
+        if (chat && chat.contains(target)) continue;
+        if (rec.type === "attributes") {
+          if (player && (target === player || player.contains(target))) {
+            scheduleAdSweep();
+            return;
+          }
+          continue;
+        }
+        scheduleAdSweep();
+        return;
+      }
+    });
     obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
     window.addEventListener("yt-navigate-finish", checkSponsorBlockVideoChange);
     window.addEventListener("yt-page-data-updated", checkSponsorBlockVideoChange);

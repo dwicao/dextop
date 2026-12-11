@@ -69,6 +69,37 @@ class TabManagementTest {
     }
 
     @Test
+    fun reorderByIds_appliesDragOrderAndKeepsPinnedGrouped() {
+        val tabs = listOf(
+            FakeTab("p1", pinned = true),
+            FakeTab("p2", pinned = true),
+            FakeTab("u1"),
+            FakeTab("u2"),
+            FakeTab("u3")
+        )
+        val reordered = TabManager.reorderByIds(
+            tabs,
+            orderedIds = listOf("u3", "p2", "u1", "p1", "u2"),
+            idOf = { it.id },
+            isPinned = { it.pinned }
+        )
+        // Drag order preserved within each group; pinned stays a front prefix.
+        assertEquals(listOf("p2", "p1", "u3", "u1", "u2"), reordered.map { it.id })
+    }
+
+    @Test
+    fun reorderByIds_ignoresUnknownAndAppendsMissingTabs() {
+        val tabs = listOf(FakeTab("a"), FakeTab("b"), FakeTab("c"))
+        val reordered = TabManager.reorderByIds(
+            tabs,
+            orderedIds = listOf("c", "ghost", "a"),
+            idOf = { it.id },
+            isPinned = { it.pinned }
+        )
+        assertEquals(listOf("c", "a", "b"), reordered.map { it.id })
+    }
+
+    @Test
     fun desktopViewportAndUserAgentOverride_forceDesktopViewportAtAnyWidthAndNativeStealth() {
         assertEquals(
             GeckoSessionSettings.VIEWPORT_MODE_DESKTOP,

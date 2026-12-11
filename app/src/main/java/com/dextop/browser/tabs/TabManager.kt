@@ -132,6 +132,27 @@ class TabManager(
         }
     }
 
+    /**
+     * Called when the host activity returns to the foreground after being
+     * stopped (long AFK, app switch, DeX window unfocused for a while).
+     * The content process may have been frozen/killed meanwhile, in which
+     * case [ensureSessionOpened] reopens and restores it; if it is still
+     * open, re-assert active/focused so interaction (clicks, scroll) works
+     * immediately instead of staying dormant until the next tab switch.
+     */
+    fun onHostResumed() {
+        val active = activeTab() ?: return
+        ensureSessionOpened(active, restoreContent = true)
+        val current = findTab(active.id) ?: active
+        if (current.session.isOpen) {
+            runCatching {
+                current.session.setActive(true)
+                current.session.setFocused(true)
+            }
+        }
+        ensureActiveSessionNotified(current.session)
+    }
+
     fun updateTabFromExtension(session: GeckoSession, active: Boolean?): Boolean {
         val tab = findTabBySession(session) ?: return false
         if (active == true) {
@@ -579,6 +600,22 @@ class TabManager(
         return nextPinned
     }
 
+    /**
+     * Applies a user drag-reorder of the tab strip. [orderedIds] is the full
+     * visual order after the drag; unknown ids are ignored, tabs missing from
+     * the list keep their relative order at the end, and the pinned-prefix
+     * invariant (pinned tabs first) is re-established.
+     */
+    fun reorderTabsByIds(orderedIds: List<String>): Boolean {
+        val current = _tabs.value
+        if (orderedIds.size < 2) return false
+        val reordered = reorderByIds(current, orderedIds, { it.id }) { it.isPinned }
+        if (reordered.map { it.id } == current.map { it.id }) return false
+        _tabs.value = reordered
+        schedulePersistOpenTabs()
+        return true
+    }
+
     fun duplicateTab(tabId: String): BrowserTab? {
         val source = findTab(tabId) ?: return null
         return openNewTab(
@@ -1022,6 +1059,20 @@ class TabManager(
             val pinned = remaining.filter(isPinned)
             val unpinned = remaining.filterNot(isPinned)
             return pinned + toggledItem + unpinned
+        }
+
+        fun <T> reorderByIds(
+            items: List<T>,
+            orderedIds: List<String>,
+            idOf: (T) -> String,
+            isPinned: (T) -> Boolean
+        ): List<T> {
+            val byId = items.associateBy(idOf)
+            val seen = HashSet<String>()
+            val ordered = orderedIds.mapNotNull { id -> byId[id]?.takeIf { seen.add(id) } }
+            val rest = items.filter { idOf(it) !in seen }
+            val all = ordered + rest
+            return all.filter(isPinned) + all.filterNot(isPinned)
         }
 
         fun filterTabsByQuery(tabs: List<BrowserTab>, query: String): List<BrowserTab> {

@@ -1,6 +1,60 @@
 (function () {
   const ABP_GENERIC_STYLE_ID = "dextop-adshield-abp-generic";
   const ABP_SITE_STYLE_ID = "dextop-adshield-abp-site";
+  const ANTI_FOUC_STYLE_ID = "dextop-anti-fouc";
+  const SELECTION_STYLE_ID = "dextop-selection-highlight";
+
+  // Anti-FOUC: hide the document synchronously at document_start until the
+  // cosmetic state (generic + site CSS) has been injected, so the first paint
+  // never flashes unstyled HTML / skeleton placeholders / unhidden ad slots
+  // for a split second (the classic uBlock Origin "hnf" technique). The
+  // failsafe timer guarantees the page is revealed even if the background
+  // never answers.
+  let antiFoucRevealed = false;
+  let antiFoucTimer = null;
+
+  function revealPage() {
+    if (antiFoucRevealed) return;
+    antiFoucRevealed = true;
+    if (antiFoucTimer !== null) {
+      clearTimeout(antiFoucTimer);
+      antiFoucTimer = null;
+    }
+    try {
+      const el = document.getElementById(ANTI_FOUC_STYLE_ID);
+      if (el) el.remove();
+    } catch (e) {}
+  }
+
+  function appendEarlyStyle(id, css) {
+    const root = document.documentElement;
+    if (!root || document.getElementById(id)) return false;
+    const style = document.createElement("style");
+    style.id = id;
+    style.textContent = css;
+    root.appendChild(style);
+    return true;
+  }
+
+  function installEarlyStyles() {
+    try {
+      // Strong, theme-independent text-selection highlight: Gecko's default
+      // selection wash is nearly invisible on dark/deep-colored pages.
+      appendEarlyStyle(
+        SELECTION_STYLE_ID,
+        "::selection{background:#0067d6!important;color:#ffffff!important;text-shadow:none!important}" +
+          "::-moz-selection{background:#0067d6!important;color:#ffffff!important;text-shadow:none!important}"
+      );
+      if (appendEarlyStyle(ANTI_FOUC_STYLE_ID, "html{visibility:hidden!important}")) {
+        antiFoucTimer = setTimeout(revealPage, 2000);
+      }
+    } catch (e) {}
+  }
+
+  installEarlyStyles();
+  if (!document.documentElement) {
+    document.addEventListener("DOMContentLoaded", installEarlyStyles, { once: true });
+  }
 
   let shortsBlockerActive = false;
   let shortsScanTimer = null;
@@ -9,8 +63,21 @@
     return /(^|\.)(youtube\.com|youtube-nocookie\.com)$/i.test(window.location.hostname || "");
   }
 
+  function isWatchOrLivePage() {
+    const p = window.location.pathname || "";
+    return p === "/watch" || p === "/live" || p.indexOf("/live/") === 0;
+  }
+
+  function hasLiveChatDom() {
+    return !!document.querySelector("yt-live-chat-renderer");
+  }
+
   function applyYoutubeShortsProceduralFilters() {
     if (!shortsBlockerActive || !isYoutubePageHost()) return;
+    // A livestream watch page mutates constantly (live chat); scanning the
+    // whole document for Shorts shelves there burns main-thread time the
+    // video player needs. Shorts shelves are not the priority on live pages.
+    if (isWatchOrLivePage() && hasLiveChatDom()) return;
     try {
       const shelfCandidates = document.querySelectorAll(
         ".ytGridShelfViewModelHost, .ytd-rich-shelf-renderer, ytd-rich-section-renderer, ytm-rich-section-renderer, .rich-section-content"
@@ -43,7 +110,10 @@
   function scheduleYoutubeShortsScan() {
     if (!shortsBlockerActive || !isYoutubePageHost()) return;
     clearTimeout(shortsScanTimer);
-    shortsScanTimer = setTimeout(applyYoutubeShortsProceduralFilters, 80);
+    // On watch/live pages the DOM churns continuously; coalesce scans to a
+    // much slower cadence there instead of re-scanning after every burst.
+    const delay = isWatchOrLivePage() ? 1000 : 80;
+    shortsScanTimer = setTimeout(applyYoutubeShortsProceduralFilters, delay);
   }
 
   function parseEventDetail(ev) {
@@ -247,6 +317,9 @@
             injectStyle(ABP_SITE_STYLE_ID, res.siteCss);
           }
         }
+        // Cosmetic CSS is now in place (or none was needed): reveal in the
+        // same task so the first visible paint is already filtered/styled.
+        revealPage();
         if (res && res.blockYoutubeShorts && isYoutubePageHost()) {
           shortsBlockerActive = true;
           applyYoutubeShortsProceduralFilters();
@@ -279,9 +352,12 @@
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        revealPage();
+      });
   } catch (e) {
-    // Extension context unavailable
+    // Extension context unavailable: never leave the page hidden.
+    revealPage();
   }
 
   let lastReportedFavicon = "";

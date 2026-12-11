@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.72",
-  "versionCode": 73,
-  "tag": "v1.0.72",
+  "versionName": "1.0.73",
+  "versionCode": 74,
+  "tag": "v1.0.73",
   "geckoviewVersion": "161.0.20261130185826",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.72/Dextop-v1.0.72-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.72/Dextop-v1.0.72-release.apk.sha256",
-  "releaseNotes": "Full-project optimization pass. Fix bundled filter lists never being read (AGP packs them as .txt, code opened .txt.gz; now dual-probe). Faster tab updates (no per-tick list copies, single-emission bulk desktop-mode changes), ListAdapter/DiffUtil for downloads/history/tab-search/profiles, off-main-thread omnibox suggestions and diagnostics IO, icon cache + sampled favicon decode. Downloader: 128 KiB buffers, chunk meta written outside locks at 5s cadence with atomic fsync-on-pause writes. Profile bulk import batched to one commit. JS extension: parse URLs once, lazy lowercase, config-push dedupe, YouTube/auto-skip gating; OHTTP 403 bypass now active without debug logging. MCP server pool lifecycle + cancellable delays, updater parallel fetches with keep-alive reuse. Build: V1 signing dropped (V2+V3, same AOSP testkey), expanded baseline profile, stricter config-cache, CI lint on release path + SDK pinning + tag/version consistency asserts.",
-  "publishedAt": "2026-12-10"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.73/Dextop-v1.0.73-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.73/Dextop-v1.0.73-release.apk.sha256",
+  "releaseNotes": "Fix tabs sometimes not clickable after long AFK (force re-apply Samsung DeX caption-bar gesture-exclusion rects on resume/focus/tab-change, bind-tag click fallback, reactivate/restore the active Gecko session on resume). Fix split-second unstyled HTML/skeleton flash at page load (GeckoView coverUntilFirstPaint with the theme background on tab switch/navigation + synchronous anti-FOUC hide until cosmetic CSS is injected, uBlock-style, with a 2s failsafe reveal). Fix YouTube livestream lag with busy live chat: cache player/video lookups, gate ad sweeps to ad-showing or 2s cadence, ignore live-chat mutations in the ad observer and coalesce sweeps, skip JSON pruning for liveChatContinuation payloads in both JSON.parse and fetch hooks, href-cache SponsorBlock checks, and throttle-gate the Shorts scan on watch/live pages. Add long-press-and-drag tab reordering (stationary long-press still opens the context menu; mouse hold-drag works in DeX), and pinned tabs are now favicon-only (40dp, no title). Text selection highlight is now a high-visibility blue with white text via a global ::selection rule.",
+  "publishedAt": "2026-12-12"
 }

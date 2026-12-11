@@ -49,6 +49,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.dextop.browser.BuildConfig
@@ -166,6 +167,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     )
 
     private var lastChromeBind: ChromeBindKey? = null
+
+    /** URL for which we last called coverUntilFirstPaint during its load. */
+    private var lastCoveredLoadingUrl: String? = null
 
     private lateinit var dexState: DexState
     private var isFullscreen = false
@@ -560,7 +564,16 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var lastTabStripExclusionRects: List<Rect>? = null
     private val lastCaptionButtonRects = mutableMapOf<View, List<Rect>>()
 
-    private fun updateCaptionExclusionRects() {
+    private fun updateCaptionExclusionRects(force: Boolean = false) {
+        if (force) {
+            // The system can drop our exclusion rects while the window is
+            // backgrounded/unfocused (long AFK). Our equality caches cannot
+            // tell, so a forced pass must re-apply even unchanged rects —
+            // skip the caches entirely and re-push them.
+            lastTabStripExclusionRects = null
+            lastCaptionButtonRects.clear()
+            captionExclusionsCleared = false
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         if (!isInCaptionBarMode || isFullscreen) {
             // Called from layout/scroll/insets listeners; re-clearing every time is
@@ -613,6 +626,21 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         attachedFaviconListener?.let { app.adblockManager.setFaviconListener(it) }
         attachedOpenTabListener?.let { app.adblockManager.setOpenTabListener(it) }
         syncZoomBadgeFromRuntime()
+        if (::tabManager.isInitialized) {
+            // After a long background period the active content process may
+            // have been frozen/killed and the window system may have dropped
+            // our caption-bar exclusion rects (which made tabs in the caption
+            // bar uncapturable-as-clicks). Re-assert both on return.
+            tabManager.onHostResumed()
+            binding.tabStripRow.post { updateCaptionExclusionRects(force = true) }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && ::tabManager.isInitialized) {
+            binding.tabStripRow.post { updateCaptionExclusionRects(force = true) }
+        }
     }
 
     override fun onPause() {
@@ -712,12 +740,62 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.bookmarksBarRecycler.visibility = if (showBookmarksBar) View.VISIBLE else View.GONE
     }
 
+    private var tabItemTouchHelper: ItemTouchHelper? = null
+
+    private val tabDragCallback = object : ItemTouchHelper.Callback() {
+        override fun getMovementFlags(
+            recyclerView: RecyclerView,
+            viewHolder: RecyclerView.ViewHolder
+        ): Int = makeMovementFlags(0, ItemTouchHelper.LEFT or ItemTouchHelper.RIGHT)
+
+        override fun onMove(
+            recyclerView: RecyclerView,
+            viewHolder: RecyclerView.ViewHolder,
+            target: RecyclerView.ViewHolder
+        ): Boolean {
+            val from = viewHolder.bindingAdapterPosition
+            val to = target.bindingAdapterPosition
+            if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
+            return tabStripAdapter.swapDuringDrag(from, to)
+        }
+
+        override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
+
+        // Drag starts manually from the holder's hold-then-move touch handling
+        // (TabStripAdapter), not from the helper's own long-press detector.
+        override fun isLongPressDragEnabled(): Boolean = false
+
+        override fun isItemViewSwipeEnabled(): Boolean = false
+
+        override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+            super.onSelectedChanged(viewHolder, actionState)
+            if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
+                tabStripAdapter.beginDragSession()
+            }
+        }
+
+        override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+            super.clearView(recyclerView, viewHolder)
+            val orderedIds = tabStripAdapter.endDragSession()
+            if (orderedIds.size > 1) {
+                tabManager.reorderTabsByIds(orderedIds)
+            }
+            recyclerView.post {
+                updateCaptionExclusionRects(force = true)
+                updateTabStripScrollButtons()
+            }
+        }
+    }
+
     private fun setupRecyclerViews() {
         tabStripAdapter = TabStripAdapter(
             onSelectTab = { tabId -> tabManager.selectTab(tabId) },
             onCloseTab = { tabId -> closeTabWithUndo(tabId) },
             onTabContextMenu = { tabId, anchor ->
                 showTabContextMenu(tabId, anchor)
+            },
+            onRequestDragStart = { viewHolder ->
+                tabItemTouchHelper?.startDrag(viewHolder)
             }
         )
         binding.tabStripRecycler.apply {
@@ -758,6 +836,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
             }
         }
+
+        tabItemTouchHelper = ItemTouchHelper(tabDragCallback)
+        tabItemTouchHelper?.attachToRecyclerView(binding.tabStripRecycler)
 
         listOf(
             binding.btnTabScrollLeft,
@@ -1009,7 +1090,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                         binding.btnMobileTabs.text = stripItems.size.toString()
                         tabStripAdapter.submitList(stripItems) {
                             binding.tabStripRecycler.post {
-                                updateCaptionExclusionRects()
+                                updateCaptionExclusionRects(force = true)
                                 updateTabStripScrollButtons()
                                 if (activeId != null && activeId != lastScrolledActiveTabId) {
                                     lastScrolledActiveTabId = activeId
@@ -1057,8 +1138,24 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         val globalAdblockEnabled = adStatus.globalEnabled
         val allowlistedHosts = adStatus.allowlistedHosts
         if (binding.geckoView.session !== tab.session) {
+            // Cover the surface with the theme background until this tab's
+            // first paint, instead of flashing white / a stale frame / the
+            // new page's unstyled skeleton HTML for a split second.
+            binding.geckoView.coverUntilFirstPaint(
+                ContextCompat.getColor(this, R.color.dextop_bg)
+            )
             binding.geckoView.setSession(tab.session)
             app.extensionManager.onActiveTabSessionChanged()
+            lastCoveredLoadingUrl = if (tab.isLoading) tab.url else null
+        } else if (tab.isLoading && tab.url.isNotBlank() && tab.url != lastCoveredLoadingUrl) {
+            // New in-session navigation: same cover treatment (the compositor
+            // clear color also stays at the theme bg from the call above).
+            binding.geckoView.coverUntilFirstPaint(
+                ContextCompat.getColor(this, R.color.dextop_bg)
+            )
+            lastCoveredLoadingUrl = tab.url
+        } else if (!tab.isLoading) {
+            lastCoveredLoadingUrl = null
         }
         tabManager.ensureActiveSessionNotified(tab.session)
 
