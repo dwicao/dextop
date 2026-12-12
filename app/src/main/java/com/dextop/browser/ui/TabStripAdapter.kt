@@ -1,7 +1,6 @@
 package com.dextop.browser.ui
 
 import android.graphics.Bitmap
-import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -13,14 +12,12 @@ import com.dextop.browser.R
 import com.dextop.browser.databinding.ItemTabBinding
 import com.dextop.browser.tabs.BrowserTab
 import java.util.Collections
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class TabStripAdapter(
     private val onSelectTab: (String) -> Unit,
     private val onCloseTab: (String) -> Unit,
-    private val onTabContextMenu: (tabId: String, anchor: View) -> Unit,
-    private val onRequestDragStart: (RecyclerView.ViewHolder) -> Unit = {}
+    private val onTabContextMenu: (tabId: String, anchor: View) -> Unit
 ) : ListAdapter<TabStripAdapter.TabUiItem, TabStripAdapter.TabViewHolder>(DIFF_CALLBACK) {
 
     // --- Drag-to-reorder state -------------------------------------------------
@@ -35,6 +32,36 @@ class TabStripAdapter(
 
     var isDragging: Boolean = false
         private set
+
+    // Set when a swap actually happened during the current/last drag.
+    private var dragHadSwap: Boolean = false
+
+    /**
+     * Set by a holder's touch long-press. ItemTouchHelper's own long-press
+     * detector independently starts the drag at the same timeout; if the
+     * user then releases without moving (no swap), the host opens the
+     * context menu for this candidate when the drag ends (see
+     * [consumeStationaryLongPressMenu]). Any real move clears it via
+     * [dragHadSwap].
+     */
+    private var stationaryLongPressCandidate: Pair<String, View>? = null
+
+    fun noteStationaryLongPress(tabId: String, anchor: View) {
+        stationaryLongPressCandidate = tabId to anchor
+    }
+
+    fun clearStationaryLongPressCandidate() {
+        stationaryLongPressCandidate = null
+    }
+
+    /** Returns the pending stationary-long-press menu target, if the drag never swapped. */
+    fun consumeStationaryLongPressMenu(): Pair<String, View>? {
+        val candidate = stationaryLongPressCandidate
+        stationaryLongPressCandidate = null
+        val hadSwap = dragHadSwap
+        dragHadSwap = false
+        return if (!hadSwap) candidate else null
+    }
 
     private fun itemAt(position: Int): TabUiItem? =
         dragList?.getOrNull(position) ?: runCatching { getItem(position) }.getOrNull()
@@ -63,6 +90,7 @@ class TabStripAdapter(
         if (dragList == null) {
             dragList = currentList.toMutableList()
         }
+        dragHadSwap = false
         isDragging = true
     }
 
@@ -72,6 +100,7 @@ class TabStripAdapter(
             return false
         }
         Collections.swap(list, fromPosition, toPosition)
+        dragHadSwap = true
         notifyItemMoved(fromPosition, toPosition)
         return true
     }
@@ -118,13 +147,12 @@ class TabStripAdapter(
 
         private val density: Float = binding.root.resources.displayMetrics.density
 
-        // Long-press drag state (see touch listener below).
-        private var touchDownX = 0f
-        private var touchDownTimeMs = 0L
-        private var touchToolType = MotionEvent.TOOL_TYPE_FINGER
+        // Only used to tell a real touch stream apart from an accessibility
+        // long-click. Drag arming lives in ItemTouchHelper (its long-press
+        // detector) plus the RecyclerView-level fast-drag listener in the
+        // activity — a child touch listener never sees the MOVE that crosses
+        // touch slop, because RecyclerView intercepts it for scrolling first.
         private var touchActive = false
-        private var dragStarted = false
-        private var longPressFired = false
 
         /**
          * Resolves the tab id for this holder. Falls back to the bind-time tag
@@ -148,9 +176,8 @@ class TabStripAdapter(
         }
 
         init {
-            val slopPx = (10 * density).roundToInt()
             binding.tabItemRoot.setOnClickListener {
-                if (isDragging || dragStarted) return@setOnClickListener
+                if (isDragging) return@setOnClickListener
                 resolveTabId()?.let(onSelectTab)
             }
             binding.btnCloseTab.setOnClickListener {
@@ -167,7 +194,6 @@ class TabStripAdapter(
                 }
             }
             binding.tabItemRoot.setOnLongClickListener {
-                if (dragStarted) return@setOnLongClickListener true
                 if (!touchActive) {
                     // Accessibility long-click without a touch stream: open
                     // the context menu immediately.
@@ -175,65 +201,25 @@ class TabStripAdapter(
                     onTabContextMenu(tabId, binding.tabItemRoot)
                     return@setOnLongClickListener true
                 }
-                // Touch long-press: only arm it here. If the finger/mouse now
-                // moves, the touch listener starts a drag instead; the menu
-                // opens on release when no drag happened.
-                longPressFired = true
+                // Touch/mouse long-press: ItemTouchHelper's long-press
+                // detector starts the drag at this same timeout. Remember
+                // the candidate so a stationary hold released without a
+                // move still opens the context menu when the drag ends.
+                resolveTabId()?.let { noteStationaryLongPress(it, binding.tabItemRoot) }
                 true
             }
-            // Hold-then-move starts a drag-reorder; a stationary long hold
-            // released in place still opens the context menu. Mouse/stylus
-            // drags (DeX) need no hold time — a moved press is explicit intent.
             binding.tabItemRoot.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        touchDownX = event.rawX
-                        touchDownTimeMs = SystemClock.uptimeMillis()
-                        touchToolType = event.getToolType(event.actionIndex)
                         touchActive = true
-                        dragStarted = false
-                        longPressFired = false
+                        clearStationaryLongPressCandidate()
                         false
                     }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (dragStarted || isDragging) {
-                            dragStarted = true
-                            true
-                        } else {
-                            val heldMs = SystemClock.uptimeMillis() - touchDownTimeMs
-                            val holdReady =
-                                touchToolType == MotionEvent.TOOL_TYPE_MOUSE ||
-                                    touchToolType == MotionEvent.TOOL_TYPE_STYLUS ||
-                                    heldMs >= LONG_PRESS_DRAG_MS
-                            if (holdReady && abs(event.rawX - touchDownX) > slopPx) {
-                                dragStarted = true
-                                onRequestDragStart(this@TabViewHolder)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                    }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        val wasDrag = dragStarted
-                        val heldMs = SystemClock.uptimeMillis() - touchDownTimeMs
-                        val movedLittle = abs(event.rawX - touchDownX) <= slopPx
-                        val wasLongPress = longPressFired || heldMs >= LONG_PRESS_MENU_MS
-                        val isUp = event.actionMasked == MotionEvent.ACTION_UP
-                        val tabId = resolveTabId()
-                        dragStarted = false
                         touchActive = false
-                        longPressFired = false
-                        if (!wasDrag && isUp && wasLongPress && movedLittle) {
-                            if (tabId != null) {
-                                onTabContextMenu(tabId, binding.tabItemRoot)
-                            }
-                            true
-                        } else {
-                            wasDrag
-                        }
+                        false
                     }
-                    else -> dragStarted
+                    else -> false
                 }
             }
             // Desktop mouse middle-click closes unpinned tab; right-click opens tab context menu
@@ -355,12 +341,6 @@ class TabStripAdapter(
     }
 
     companion object {
-        /** Hold this long (then move) with touch/stylus to start a tab drag. */
-        const val LONG_PRESS_DRAG_MS = 200L
-
-        /** Stationary hold at least this long, released in place, opens the context menu. */
-        const val LONG_PRESS_MENU_MS = 450L
-
         fun fromTabs(tabs: List<BrowserTab>, activeTabId: String?): List<TabUiItem> =
             tabs.map {
                 TabUiItem(

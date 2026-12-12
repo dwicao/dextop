@@ -87,6 +87,17 @@
                 android:tooltipText="@string/scroll_tabs_left"
                 android:visibility="gone" />
 
+            <!-- Pinned tabs live outside the scrolling strip so they are always
+                 visible at the left edge, no matter how far the strip is scrolled. -->
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/pinnedTabStripRecycler"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="4dp"
+                android:clipToPadding="false"
+                android:overScrollMode="never"
+                android:visibility="gone" />
+
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/tabStripRecycler"
                 android:layout_width="0dp"

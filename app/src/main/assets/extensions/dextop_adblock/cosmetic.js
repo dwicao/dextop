@@ -36,6 +36,22 @@
     return true;
   }
 
+  // Only fresh-entry loads get the anti-FOUC hide. For in-site navigations
+  // (same-origin referrer: link clicks, Turbo-style full loads within a site)
+  // the previous page should stay put until the new one paints — hiding every
+  // document caused a visible blank beat on each click-through (1.0.73
+  // regression), which is worse than the brief styled-skeleton first paint
+  // those navigations produce in ordinary browsers.
+  function isFreshEntryNavigation() {
+    try {
+      if (document.referrer) {
+        const refOrigin = new URL(document.referrer).origin;
+        if (refOrigin && refOrigin === window.location.origin) return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+
   function installEarlyStyles() {
     try {
       // Strong, theme-independent text-selection highlight: Gecko's default
@@ -45,7 +61,8 @@
         "::selection{background:#0067d6!important;color:#ffffff!important;text-shadow:none!important}" +
           "::-moz-selection{background:#0067d6!important;color:#ffffff!important;text-shadow:none!important}"
       );
-      if (appendEarlyStyle(ANTI_FOUC_STYLE_ID, "html{visibility:hidden!important}")) {
+      if (isFreshEntryNavigation() &&
+          appendEarlyStyle(ANTI_FOUC_STYLE_ID, "html{visibility:hidden!important}")) {
         antiFoucTimer = setTimeout(revealPage, 2000);
       }
     } catch (e) {}

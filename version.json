@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.73",
-  "versionCode": 74,
-  "tag": "v1.0.73",
+  "versionName": "1.0.74",
+  "versionCode": 75,
+  "tag": "v1.0.74",
   "geckoviewVersion": "161.0.20261130185826",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.73/Dextop-v1.0.73-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.73/Dextop-v1.0.73-release.apk.sha256",
-  "releaseNotes": "Fix tabs sometimes not clickable after long AFK (force re-apply Samsung DeX caption-bar gesture-exclusion rects on resume/focus/tab-change, bind-tag click fallback, reactivate/restore the active Gecko session on resume). Fix split-second unstyled HTML/skeleton flash at page load (GeckoView coverUntilFirstPaint with the theme background on tab switch/navigation + synchronous anti-FOUC hide until cosmetic CSS is injected, uBlock-style, with a 2s failsafe reveal). Fix YouTube livestream lag with busy live chat: cache player/video lookups, gate ad sweeps to ad-showing or 2s cadence, ignore live-chat mutations in the ad observer and coalesce sweeps, skip JSON pruning for liveChatContinuation payloads in both JSON.parse and fetch hooks, href-cache SponsorBlock checks, and throttle-gate the Shorts scan on watch/live pages. Add long-press-and-drag tab reordering (stationary long-press still opens the context menu; mouse hold-drag works in DeX), and pinned tabs are now favicon-only (40dp, no title). Text selection highlight is now a high-visibility blue with white text via a global ::selection rule.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.74/Dextop-v1.0.74-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.74/Dextop-v1.0.74-release.apk.sha256",
+  "releaseNotes": "Fix tab drag-reorder not working (1.0.73 regression): ItemTouchHelper's built-in long-press drag detector was disabled and the custom per-item MOVE trigger never fires because RecyclerView intercepts MOVE for scrolling first. Re-enable helper long-press drag and add a RecyclerView-level listener (registered before the helper) that arms drag on hold-then-move — 200ms touch hold, immediate for mouse/stylus in DeX — by calling startDrag and letting the helper claim the gesture; a stationary long-press released without moving still opens the context menu. Pinned tabs now live in their own strip to the left of the scrolling tab strip, so they always stay visible (width capped at half the row, internally scrollable only if there are very many). Fix blank flash on in-site click-through navigations: coverUntilFirstPaint is now only applied on tab/session switches (Gecko keeps the previous page painted during in-session navigations), and the anti-FOUC document hide only applies to fresh-entry loads (typed/bookmarked/new-tab/cross-site), not same-origin link clicks.",
   "publishedAt": "2026-12-12"
 }

@@ -19,13 +19,16 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -125,6 +128,7 @@ import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebResponse
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManager.UiHost, DextopMcpBridge.Host {
@@ -139,6 +143,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private lateinit var updateUiController: UpdateUiController
     private lateinit var dexUiController: DexUiController
     private lateinit var tabStripAdapter: TabStripAdapter
+    private lateinit var pinnedTabStripAdapter: TabStripAdapter
     private lateinit var bookmarksBarAdapter: BookmarksBarAdapter
     private var lastObservedProfileId: String = ""
     private var pendingExtensionReadyCallback: (() -> Unit)? = null
@@ -168,8 +173,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     private var lastChromeBind: ChromeBindKey? = null
 
-    /** URL for which we last called coverUntilFirstPaint during its load. */
-    private var lastCoveredLoadingUrl: String? = null
+
 
     private lateinit var dexState: DexState
     private var isFullscreen = false
@@ -178,6 +182,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     private var isImeVisible = false
     companion object {
         const val EXTRA_SKIP_SESSION_RESTORE = "dextop.extra.SKIP_SESSION_RESTORE"
+
+        /** Touch hold time after which a horizontal move arms tab drag (mouse/stylus: instant). */
+        const val FAST_DRAG_HOLD_MS = 200L
     }
 
     private var currentZoomFactor = 1.0f
@@ -562,6 +569,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
     private var captionExclusionsCleared = false
     private var lastTabStripExclusionRects: List<Rect>? = null
+    private var lastPinnedTabStripExclusionRects: List<Rect>? = null
     private val lastCaptionButtonRects = mutableMapOf<View, List<Rect>>()
 
     private fun updateCaptionExclusionRects(force: Boolean = false) {
@@ -571,6 +579,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             // tell, so a forced pass must re-apply even unchanged rects —
             // skip the caches entirely and re-push them.
             lastTabStripExclusionRects = null
+            lastPinnedTabStripExclusionRects = null
             lastCaptionButtonRects.clear()
             captionExclusionsCleared = false
         }
@@ -581,6 +590,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             if (captionExclusionsCleared) return
             captionExclusionsCleared = true
             ViewCompat.setSystemGestureExclusionRects(binding.tabStripRecycler, emptyList())
+            ViewCompat.setSystemGestureExclusionRects(binding.pinnedTabStripRecycler, emptyList())
             captionActionButtons.forEach { btn ->
                 ViewCompat.setSystemGestureExclusionRects(btn, emptyList())
             }
@@ -590,8 +600,9 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
         // Exclude interactive tabs and action buttons from Desktop Windowing / Samsung DeX caption drag
         // capture so clicks reach the browser tabs while empty header space remains draggable.
-        val recycler = binding.tabStripRecycler
-        val tabRects = buildList {
+        // Rects are relative to the view they are set on, so each strip (regular
+        // and pinned) gets its own child rects.
+        fun exclusionRectsFor(recycler: RecyclerView): List<Rect> = buildList {
             for (i in 0 until recycler.childCount) {
                 val child = recycler.getChildAt(i) ?: continue
                 if (child.width > 0 && child.height > 0) {
@@ -599,9 +610,17 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
             }
         }
+
+        val tabRects = exclusionRectsFor(binding.tabStripRecycler)
         if (tabRects != lastTabStripExclusionRects) {
             lastTabStripExclusionRects = tabRects
-            ViewCompat.setSystemGestureExclusionRects(recycler, tabRects)
+            ViewCompat.setSystemGestureExclusionRects(binding.tabStripRecycler, tabRects)
+        }
+
+        val pinnedTabRects = exclusionRectsFor(binding.pinnedTabStripRecycler)
+        if (pinnedTabRects != lastPinnedTabStripExclusionRects) {
+            lastPinnedTabStripExclusionRects = pinnedTabRects
+            ViewCompat.setSystemGestureExclusionRects(binding.pinnedTabStripRecycler, pinnedTabRects)
         }
 
         captionActionButtons.forEach { btn ->
@@ -740,9 +759,72 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.bookmarksBarRecycler.visibility = if (showBookmarksBar) View.VISIBLE else View.GONE
     }
 
-    private var tabItemTouchHelper: ItemTouchHelper? = null
+    /**
+     * Fast drag arming at the RecyclerView level. Added BEFORE the
+     * ItemTouchHelper attaches, so its onInterceptTouchEvent runs first
+     * (listeners run in the order added, before RecyclerView's own scroll
+     * interception and before child views see the event — a child touch
+     * listener never receives the MOVE that crosses touch slop). On a
+     * hold-then-move it calls helper.startDrag(...) and returns false,
+     * letting the helper's listener (next in line, now with a selected
+     * holder) claim the gesture; returning true here would starve the
+     * helper of all further events. ItemTouchHelper's built-in long-press
+     * detector (stationary hold ~500ms) remains enabled as a backstop.
+     */
+    private inner class TabFastDragListener(
+        private val adapter: TabStripAdapter,
+        private val helper: ItemTouchHelper
+    ) : RecyclerView.OnItemTouchListener {
+        private var downX = 0f
+        private var downTimeMs = 0L
+        private var downToolType = MotionEvent.TOOL_TYPE_FINGER
+        private var downHolder: RecyclerView.ViewHolder? = null
+        private var touchSlopPx = -1
 
-    private val tabDragCallback = object : ItemTouchHelper.Callback() {
+        override fun onInterceptTouchEvent(recyclerView: RecyclerView, event: MotionEvent): Boolean {
+            if (touchSlopPx < 0) {
+                touchSlopPx = ViewConfiguration.get(recyclerView.context).scaledTouchSlop
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downTimeMs = SystemClock.uptimeMillis()
+                    downToolType = event.getToolType(event.actionIndex)
+                    downHolder = recyclerView.findChildViewUnder(event.x, event.y)
+                        ?.let { recyclerView.getChildViewHolder(it) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val holder = downHolder
+                    if (holder != null && !adapter.isDragging &&
+                        recyclerView.scrollState != RecyclerView.SCROLL_STATE_DRAGGING
+                    ) {
+                        val heldMs = SystemClock.uptimeMillis() - downTimeMs
+                        val holdReady =
+                            downToolType == MotionEvent.TOOL_TYPE_MOUSE ||
+                                downToolType == MotionEvent.TOOL_TYPE_STYLUS ||
+                                heldMs >= FAST_DRAG_HOLD_MS
+                        if (holdReady && abs(event.x - downX) > touchSlopPx) {
+                            helper.startDrag(holder)
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    downHolder = null
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(recyclerView: RecyclerView, event: MotionEvent) = Unit
+
+        override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+            if (!disallowIntercept) {
+                downHolder = null
+            }
+        }
+    }
+
+    private fun createTabDragCallback(adapter: TabStripAdapter) = object : ItemTouchHelper.Callback() {
         override fun getMovementFlags(
             recyclerView: RecyclerView,
             viewHolder: RecyclerView.ViewHolder
@@ -756,29 +838,37 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             val from = viewHolder.bindingAdapterPosition
             val to = target.bindingAdapterPosition
             if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
-            return tabStripAdapter.swapDuringDrag(from, to)
+            return adapter.swapDuringDrag(from, to)
         }
 
         override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
 
-        // Drag starts manually from the holder's hold-then-move touch handling
-        // (TabStripAdapter), not from the helper's own long-press detector.
-        override fun isLongPressDragEnabled(): Boolean = false
+        // NOTE: isLongPressDragEnabled stays at its default (true) — the
+        // helper's GestureDetector starts the drag on a stationary long
+        // hold. Disabling it (plus a child-touch MOVE trigger that never
+        // fires because RecyclerView intercepts MOVE for scrolling) is
+        // exactly what made hold-drag reorder silently fall back to
+        // strip scrolling in 1.0.73.
 
         override fun isItemViewSwipeEnabled(): Boolean = false
 
         override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
             super.onSelectedChanged(viewHolder, actionState)
             if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
-                tabStripAdapter.beginDragSession()
+                adapter.beginDragSession()
             }
         }
 
         override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
             super.clearView(recyclerView, viewHolder)
-            val orderedIds = tabStripAdapter.endDragSession()
+            val orderedIds = adapter.endDragSession()
             if (orderedIds.size > 1) {
                 tabManager.reorderTabsByIds(orderedIds)
+            }
+            // Stationary long-press released without ever moving: that was a
+            // context-menu request, not a reorder.
+            adapter.consumeStationaryLongPressMenu()?.let { (tabId, anchor) ->
+                showTabContextMenu(tabId, anchor)
             }
             recyclerView.post {
                 updateCaptionExclusionRects(force = true)
@@ -787,20 +877,25 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
     }
 
-    private fun setupRecyclerViews() {
-        tabStripAdapter = TabStripAdapter(
-            onSelectTab = { tabId -> tabManager.selectTab(tabId) },
-            onCloseTab = { tabId -> closeTabWithUndo(tabId) },
-            onTabContextMenu = { tabId, anchor ->
-                showTabContextMenu(tabId, anchor)
-            },
-            onRequestDragStart = { viewHolder ->
-                tabItemTouchHelper?.startDrag(viewHolder)
-            }
-        )
-        binding.tabStripRecycler.apply {
+    private fun attachTabDrag(recyclerView: RecyclerView, adapter: TabStripAdapter) {
+        val helper = ItemTouchHelper(createTabDragCallback(adapter))
+        // Fast-drag listener first (see TabFastDragListener), then the helper.
+        recyclerView.addOnItemTouchListener(TabFastDragListener(adapter, helper))
+        helper.attachToRecyclerView(recyclerView)
+    }
+
+    private fun createTabStripAdapter() = TabStripAdapter(
+        onSelectTab = { tabId -> tabManager.selectTab(tabId) },
+        onCloseTab = { tabId -> closeTabWithUndo(tabId) },
+        onTabContextMenu = { tabId, anchor ->
+            showTabContextMenu(tabId, anchor)
+        }
+    )
+
+    private fun configureTabStrip(recyclerView: RecyclerView, adapter: TabStripAdapter) {
+        recyclerView.apply {
             layoutManager = LinearLayoutManager(this@BrowserActivity, LinearLayoutManager.HORIZONTAL, false)
-            adapter = tabStripAdapter
+            this.adapter = adapter
             itemAnimator = null
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 updateCaptionExclusionRects()
@@ -820,13 +915,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
             })
             // Enable desktop mouse-wheel horizontal scrolling over the tab strip
-            setOnGenericMotionListener { _, event ->
-                if (event.action == android.view.MotionEvent.ACTION_SCROLL) {
-                    val hDelta = event.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL)
-                    val vDelta = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
+            setOnGenericMotionListener { view, event ->
+                if (event.action == MotionEvent.ACTION_SCROLL) {
+                    val hDelta = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                    val vDelta = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
                     val delta = if (hDelta != 0f) hDelta else -vDelta
                     if (delta != 0f) {
-                        scrollBy((delta * dpToPx(72)).roundToInt(), 0)
+                        view.scrollBy((delta * dpToPx(72)).roundToInt(), 0)
                         true
                     } else {
                         false
@@ -836,9 +931,18 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 }
             }
         }
+        attachTabDrag(recyclerView, adapter)
+    }
 
-        tabItemTouchHelper = ItemTouchHelper(tabDragCallback)
-        tabItemTouchHelper?.attachToRecyclerView(binding.tabStripRecycler)
+    private fun setupRecyclerViews() {
+        // Pinned and regular tabs get separate strips: the pinned strip sits
+        // outside the scrolling area so pinned tabs stay visible at the left
+        // edge no matter how far the regular strip is scrolled, and drag
+        // reorder can never move a tab across the pinned boundary.
+        pinnedTabStripAdapter = createTabStripAdapter()
+        tabStripAdapter = createTabStripAdapter()
+        configureTabStrip(binding.pinnedTabStripRecycler, pinnedTabStripAdapter)
+        configureTabStrip(binding.tabStripRecycler, tabStripAdapter)
 
         listOf(
             binding.btnTabScrollLeft,
@@ -1088,14 +1192,19 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                         TabStripAdapter.fromTabs(tabs, activeId) to activeId
                     }.distinctUntilChanged().collect { (stripItems, activeId) ->
                         binding.btnMobileTabs.text = stripItems.size.toString()
-                        tabStripAdapter.submitList(stripItems) {
+                        val pinnedItems = stripItems.filter { it.isPinned }
+                        val unpinnedItems = stripItems.filterNot { it.isPinned }
+                        pinnedTabStripAdapter.submitList(pinnedItems)
+                        tabStripAdapter.submitList(unpinnedItems) {
                             binding.tabStripRecycler.post {
                                 updateCaptionExclusionRects(force = true)
                                 updateTabStripScrollButtons()
                                 if (activeId != null && activeId != lastScrolledActiveTabId) {
                                     lastScrolledActiveTabId = activeId
-                                    val activePos = stripItems.indexOfFirst { it.id == activeId }
-                                    if (activePos in stripItems.indices) {
+                                    // Pinned tabs are always visible; only the
+                                    // regular strip needs scrolling to the active tab.
+                                    val activePos = unpinnedItems.indexOfFirst { it.id == activeId }
+                                    if (activePos in unpinnedItems.indices) {
                                         binding.tabStripRecycler.smoothScrollToPosition(activePos)
                                     }
                                 }
@@ -1140,22 +1249,17 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         if (binding.geckoView.session !== tab.session) {
             // Cover the surface with the theme background until this tab's
             // first paint, instead of flashing white / a stale frame / the
-            // new page's unstyled skeleton HTML for a split second.
+            // new page's unstyled skeleton HTML for a split second. This is
+            // intentionally ONLY for session switches (tab switch / new tab):
+            // for in-session navigations (link clicks within a site) Gecko
+            // keeps the previous page painted until the new page's first
+            // paint, and covering here caused a visible blank beat on every
+            // click-through in 1.0.73.
             binding.geckoView.coverUntilFirstPaint(
                 ContextCompat.getColor(this, R.color.dextop_bg)
             )
             binding.geckoView.setSession(tab.session)
             app.extensionManager.onActiveTabSessionChanged()
-            lastCoveredLoadingUrl = if (tab.isLoading) tab.url else null
-        } else if (tab.isLoading && tab.url.isNotBlank() && tab.url != lastCoveredLoadingUrl) {
-            // New in-session navigation: same cover treatment (the compositor
-            // clear color also stays at the theme bg from the call above).
-            binding.geckoView.coverUntilFirstPaint(
-                ContextCompat.getColor(this, R.color.dextop_bg)
-            )
-            lastCoveredLoadingUrl = tab.url
-        } else if (!tab.isLoading) {
-            lastCoveredLoadingUrl = null
         }
         tabManager.ensureActiveSessionNotified(tab.session)
 
@@ -2036,6 +2140,29 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
     }
 
     private fun updateTabStripScrollButtons() {
+        // Pinned strip: always visible at the left (never scrolled away with
+        // the regular strip). Size it to its content, capped at half the row
+        // so a huge pinned count on a narrow window cannot starve the
+        // regular strip (the pinned strip itself can then scroll internally).
+        if (::pinnedTabStripAdapter.isInitialized) {
+            val pinnedCount = pinnedTabStripAdapter.currentList.size
+            binding.pinnedTabStripRecycler.visibility =
+                if (pinnedCount == 0) View.GONE else View.VISIBLE
+            if (pinnedCount > 0) {
+                val rowWidth = binding.tabStripRow.width
+                if (rowWidth > 0) {
+                    // 40dp favicon-only tab + 2dp margins on each side.
+                    val contentWidth = pinnedCount * dpToPx(44)
+                    val targetWidth = minOf(contentWidth, (rowWidth * 0.5f).toInt())
+                    val params = binding.pinnedTabStripRecycler.layoutParams
+                    if (params.width != targetWidth) {
+                        params.width = targetWidth
+                        binding.pinnedTabStripRecycler.layoutParams = params
+                    }
+                }
+            }
+        }
+
         val recycler = binding.tabStripRecycler
         val canLeft = recycler.canScrollHorizontally(-1)
         val canRight = recycler.canScrollHorizontally(1)
@@ -2172,7 +2299,10 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             activeTabId = tabManager.activeTabId.value,
             onSelectTab = { tab ->
                 tabManager.selectTab(tab.id)
-                val pos = tabManager.tabs.value.indexOfFirst { it.id == tab.id }
+                // Position within the regular (unpinned) strip; pinned tabs
+                // live in their own always-visible strip and need no scroll.
+                val pos = tabManager.tabs.value.filterNot { it.isPinned }
+                    .indexOfFirst { it.id == tab.id }
                 if (pos >= 0) {
                     binding.tabStripRecycler.post {
                         binding.tabStripRecycler.smoothScrollToPosition(pos)
