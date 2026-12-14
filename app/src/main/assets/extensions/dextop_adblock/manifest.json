@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Dextop AdShield",
-  "version": "1.0.46",
+  "version": "1.0.75",
   "description": "Built-in Brave-style ad, tracker, Indonesian filter, SponsorBlock, Desktop spoof, YouTube JSON-prune, 13-vector Fingerprint Shield, Multi-Profile Cookie Manager, and cosmetic element blocker for Dextop Browser.",
   "browser_specific_settings": {
     "gecko": {
@@ -28,15 +28,25 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["desktop_spoof.js", "privacy_shield.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "desktop_spoof.js",
+        "privacy_shield.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["cosmetic.js", "dex_interactions.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "cosmetic.js",
+        "dex_interactions.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     },
@@ -46,7 +56,9 @@
         "*://youtube.com/*",
         "*://*.youtube-nocookie.com/*"
       ],
-      "js": ["yt_scriptlets.js"],
+      "js": [
+        "yt_scriptlets.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true
@@ -55,7 +67,9 @@
       "matches": [
         "https://gemini.google.com/*"
       ],
-      "js": ["gemini_agent.js"],
+      "js": [
+        "gemini_agent.js"
+      ],
       "run_at": "document_idle"
     }
   ]
