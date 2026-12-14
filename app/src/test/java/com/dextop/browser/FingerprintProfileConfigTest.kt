@@ -18,6 +18,27 @@ import org.junit.Test
 class FingerprintProfileConfigTest {
 
     @Test
+    fun resolveBuildId_derivesTimestampFromGeckoViewVersion() {
+        assertEquals(
+            "20261204170453",
+            FingerprintProfileEngine.resolveBuildIdFromGeckoViewVersion("162.0.20261204170453")
+        )
+        assertEquals(
+            "20181001000000",
+            FingerprintProfileEngine.resolveBuildIdFromGeckoViewVersion("162.0")
+        )
+        assertEquals(
+            FingerprintProfileEngine.FIREFOX_STANDARD_BUILD_ID,
+            FingerprintProfileEngine.resolveBuildIdFromGeckoViewVersion("garbage")
+        )
+        // The default (actual) build must be a plausible current buildID,
+        // never the 2018 legacy fallback paired with today's UA version.
+        val actual = FingerprintProfileEngine.resolveBuildIdFromGeckoViewVersion()
+        assertTrue(actual.length == 14 && actual.all { it.isDigit() })
+        assertNotEquals("20181001000000", actual)
+    }
+
+    @Test
     fun resolveDesktopIdentity_maintainsCrossApiCoherencePerPreset() {
         val win = FingerprintProfileEngine.resolveDesktopIdentity(
             desktopMode = true,
@@ -107,7 +128,10 @@ class FingerprintProfileConfigTest {
 
         assertEquals(GeckoPrefValue.Str("Win32"), prefs["general.platform.override"])
         assertEquals(GeckoPrefValue.Str("5.0 (Windows)"), prefs["general.appversion.override"])
-        assertEquals(GeckoPrefValue.Str("20181001000000"), prefs["general.buildID.override"])
+        assertEquals(
+            GeckoPrefValue.Str(FingerprintProfileEngine.resolveBuildIdFromGeckoViewVersion()),
+            prefs["general.buildID.override"]
+        )
         assertEquals(GeckoPrefValue.Str("Mozilla"), prefs["webgl.override-unmasked-vendor"])
         assertEquals(GeckoPrefValue.Bool(true), prefs["webgl.sanitize-unmasked-renderer"])
         assertEquals(GeckoPrefValue.IntVal(0), prefs["dom.maxtouchpoints.testing.value"])

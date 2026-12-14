@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.77",
-  "versionCode": 78,
-  "tag": "v1.0.77",
+  "versionName": "1.0.78",
+  "versionCode": 79,
+  "tag": "v1.0.78",
   "geckoviewVersion": "162.0.20261204170453",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.77/Dextop-v1.0.77-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.77/Dextop-v1.0.77-release.apk.sha256",
-  "releaseNotes": "Fix crash (AssertionError: Must use an unopened GeckoSession instance) when signing in with Google. The 1.0.76 popup fix routes window.open() through NavigationDelegate.onNewSession, but Dextop selected the new tab before returning its session, which opened the GeckoSession first; GeckoView requires the session returned from onNewSession to be unopened (Gecko opens it and links it to the opener itself). onNewSession now registers the popup tab without opening/selecting it and returns the unopened session; the tab is selected on its first page start, once Gecko has opened it. This keeps the 1.0.76 opener/postMessage fix for Google Sign-In popups without the crash.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.78/Dextop-v1.0.78-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.78/Dextop-v1.0.78-release.apk.sha256",
+  "releaseNotes": "Fix site-side login errors after Google sign-in (e.g. Futurepedia: popup completes, then Firebase AppCheck exchangeRecaptchaEnterpriseToken returns 403 and createAuthUri 401). The spoofed desktop identity paired today's Firefox UA (rv:162.0) with a 2018 navigator.buildID (20181001000000) — a glaring incoherence bot-risk engines (reCAPTCHA Enterprise / AppCheck) can score as invalid. buildID is now derived from the GeckoView build timestamp (162.0.20261204170453 -> 20261204170453) so UA, buildID, platform, and WebGL signals stay coherent. Web-debug capture also now logs Firebase Auth/AppCheck JSON error bodies (NET_BODY, debug-only, error-shaped bodies only) to diagnose any remaining server-side rejection reasons.",
   "publishedAt": "2026-12-15"
 }

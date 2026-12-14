@@ -422,6 +422,53 @@ function attachYoutubeJsonFilter(details) {
   }
 }
 
+// Debug-only pass-through capture of Firebase Auth/AppCheck error bodies.
+// Status codes alone (403 exchangeRecaptchaEnterpriseToken, 401
+// createAuthUri) do not say *why* Google rejected the auth attempt; the
+// JSON error message does. Only bodies shaped like {"error": ...} are
+// logged (truncated), so success responses carrying AppCheck/id tokens
+// are never written to the debug log.
+function attachDebugErrorBodyCapture(details) {
+  if (typeof browser.webRequest.filterResponseData !== "function") return;
+  try {
+    const filter = browser.webRequest.filterResponseData(details.requestId);
+    const decoder = new TextDecoder("utf-8");
+    let captured = "";
+    let capturedBytes = 0;
+    filter.ondata = (event) => {
+      try {
+        if (capturedBytes < 16384) {
+          captured += decoder.decode(event.data, { stream: true });
+          capturedBytes += event.data.byteLength;
+        }
+      } catch (e) {}
+      try {
+        filter.write(event.data);
+      } catch (e) {}
+    };
+    filter.onstop = () => {
+      try {
+        captured += decoder.decode();
+        if (/"error"\s*:/.test(captured)) {
+          sendWebDebugLog(
+            "NET_BODY",
+            `${details.method || "POST"} ${details.url} :: ${captured.slice(0, 800)}`,
+            isDetailsPrivate(details, null)
+          );
+        }
+      } catch (e) {}
+      try {
+        filter.close();
+      } catch (e) {}
+    };
+    filter.onerror = () => {
+      try {
+        filter.disconnect();
+      } catch (e) {}
+    };
+  } catch (e) {}
+}
+
 function shouldBlockRequest(details, knownReqHost) {
   const url = details.url || "";
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
@@ -978,6 +1025,15 @@ browser.webRequest.onBeforeRequest.addListener(
       if (!isPageAllowlisted(originHost)) {
         attachYoutubeJsonFilter(details);
       }
+    }
+
+    if (
+      state.debugLoggingEnabled &&
+      /(content-firebaseappcheck\.googleapis\.com|identitytoolkit\.googleapis\.com)/i.test(
+        details.url || ""
+      )
+    ) {
+      attachDebugErrorBodyCapture(details);
     }
 
     return {};

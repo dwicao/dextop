@@ -130,7 +130,30 @@ data class FingerprintShieldConfig(
  */
 object FingerprintProfileEngine {
 
+    /**
+     * Fallback buildID only when the GeckoView version string carries no
+     * build timestamp. The spoofed UA advertises the current Firefox
+     * version (e.g. rv:162.0); pairing it with a 2018 buildID is a glaring
+     * incoherence that bot-risk engines (reCAPTCHA Enterprise / Firebase
+     * AppCheck token exchange) can flag, scoring the token as invalid.
+     */
     const val FIREFOX_STANDARD_BUILD_ID = "20181001000000"
+
+    /**
+     * Derives navigator.buildID from the GeckoView version string
+     * ("162.0.20261204170453" -> "20261204170453", a YYYYMMDDHHMMSS
+     * timestamp), keeping buildID coherent with the spoofed UA version.
+     */
+    fun resolveBuildIdFromGeckoViewVersion(
+        geckoViewVersion: String = BuildConfig.GECKOVIEW_VERSION
+    ): String {
+        val timestamp = geckoViewVersion.substringAfterLast('.', "").trim()
+        return if (timestamp.length == 14 && timestamp.all { it.isDigit() }) {
+            timestamp
+        } else {
+            FIREFOX_STANDARD_BUILD_ID
+        }
+    }
     const val DEFAULT_STORAGE_QUOTA_KB = 10_485_760 // 10 GiB standard desktop quota
     /** Minimum CSS viewport for desktop-mode pages; Gecko uses max(window width, this). */
     const val DESKTOP_VIEWPORT_WIDTH_PX = 1280
@@ -254,6 +277,7 @@ object FingerprintProfileEngine {
             fingerprintingMode = fingerprintingMode
         ) ?: return null
 
+        val buildId = resolveBuildIdFromGeckoViewVersion()
         val base = when (effectivePreset) {
             IdentityProfilePreset.DESKTOP_WINDOWS_11 -> ResolvedDesktopIdentity(
                 preset = effectivePreset,
@@ -261,7 +285,7 @@ object FingerprintProfileEngine {
                 appVersion = "5.0 (Windows)",
                 platform = "Win32",
                 oscpu = "Windows NT 10.0; Win64; x64",
-                buildId = FIREFOX_STANDARD_BUILD_ID,
+                buildId = buildId,
                 webglVendor = "Mozilla",
                 webglRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
                 hardwareConcurrency = 8,
@@ -274,7 +298,7 @@ object FingerprintProfileEngine {
                 appVersion = "5.0 (Macintosh)",
                 platform = "MacIntel",
                 oscpu = "Intel Mac OS X 10.15",
-                buildId = FIREFOX_STANDARD_BUILD_ID,
+                buildId = buildId,
                 webglVendor = "Mozilla",
                 webglRenderer = "Apple M2",
                 hardwareConcurrency = 8,
@@ -291,7 +315,7 @@ object FingerprintProfileEngine {
                 appVersion = "5.0 (X11)",
                 platform = "Linux x86_64",
                 oscpu = "Linux x86_64",
-                buildId = FIREFOX_STANDARD_BUILD_ID,
+                buildId = buildId,
                 webglVendor = "Mozilla",
                 webglRenderer = "Mesa Intel(R) UHD Graphics 630 (CFL GT2)",
                 hardwareConcurrency = 8,
