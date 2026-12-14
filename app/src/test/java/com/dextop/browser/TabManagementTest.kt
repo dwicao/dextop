@@ -254,6 +254,34 @@ class TabManagementTest {
     }
 
     @Test
+    fun newSessionPopupGuard_exemptsGoogleSignInPopups() {
+        val now = 10_000L
+        val burst = listOf(8_500L, 9_200L)
+        // The user's explicit "Sign in with Google" popup must survive a
+        // burst of ad popups from the same page...
+        assertFalse(
+            TabManager.shouldThrottleNewSessionPopup(
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+                burst,
+                now
+            )
+        )
+        // ...while ordinary script popups are still throttled in a burst.
+        assertTrue(
+            TabManager.shouldThrottleNewSessionPopup("https://ads.example.com/popup", burst, now)
+        )
+        // Lookalike hosts do not get the exemption.
+        assertTrue(
+            TabManager.shouldThrottleNewSessionPopup(
+                "https://accounts.google.com.evil.com/auth",
+                burst,
+                now
+            )
+        )
+        assertTrue(TabManager.shouldThrottleNewSessionPopup(null, burst, now))
+    }
+
+    @Test
     fun loadErrorHtml_escapesXssAndExplainsHttpsOnly() {
         val html = TabManager.buildLoadErrorHtml(
             uri = """https://example.com/?q="><script>alert(1)</script>""",

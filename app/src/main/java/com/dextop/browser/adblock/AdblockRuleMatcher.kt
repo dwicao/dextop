@@ -70,6 +70,21 @@ object AdblockRuleMatcher {
         return matchesDomainSet(clean, youtubeHosts)
     }
 
+    /**
+     * True only for Google's sign-in endpoints: `accounts.google.<tld>` (including
+     * two-label suffixes such as `accounts.google.co.uk`) and `apis.google.com`
+     * (legacy gapi auth2 loader). Lookalikes such as `accounts.google.com.evil.com`
+     * or `accounts.google.evil.com` are deliberately excluded: OAuth popup and
+     * storage-access exemptions keyed on this check must never apply to them.
+     */
+    fun isGoogleSignInHost(host: String?): Boolean {
+        val clean = normalizeHost(host) ?: return false
+        if (clean == "apis.google.com") return true
+        val parts = clean.split('.')
+        if (parts.size < 3 || parts[0] != "accounts" || parts[1] != "google") return false
+        return parts.size == 3 || (parts.size == 4 && parts[2].length == 2)
+    }
+
     fun extractYoutubeShortsVideoId(rawUrl: String?): String? {
         if (rawUrl.isNullOrBlank()) return null
         val host = normalizeHost(rawUrl) ?: return null

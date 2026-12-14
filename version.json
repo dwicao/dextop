@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.75",
-  "versionCode": 76,
-  "tag": "v1.0.75",
+  "versionName": "1.0.76",
+  "versionCode": 77,
+  "tag": "v1.0.76",
   "geckoviewVersion": "162.0.20261204170453",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.75/Dextop-v1.0.75-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.75/Dextop-v1.0.75-release.apk.sha256",
-  "releaseNotes": "Upgrade GeckoEngine to GeckoView 162.0.20261204170453.",
-  "publishedAt": "2026-12-14"
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.76/Dextop-v1.0.76-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.76/Dextop-v1.0.76-release.apk.sha256",
+  "releaseNotes": "Fix 'Sign in with Google' getting stuck on the Google login page and never returning to the originating site. Script-initiated window.open() popups (Google Identity Services OAuth) were intercepted in onLoadRequest, denied, and re-opened as standalone tabs, which severed window.opener and made window.open() return null — the Google popup authenticated but could never postMessage the credential back to the opener. New-window loads now flow through onNewSession so Gecko links the popup session to its opener (burst throttling stays centralized there, with Google sign-in popups exempt). Also auto-grant storage access for accounts.google.com's cross-site sign-in iframe (unless the user saved a deny) instead of hanging it behind a permission dialog, and never adblock Google sign-in endpoints (accounts.google.*, apis.google.com).",
+  "publishedAt": "2026-12-15"
 }

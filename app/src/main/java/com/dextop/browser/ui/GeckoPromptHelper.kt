@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.dextop.browser.adblock.AdblockRuleMatcher
 import com.dextop.browser.crash.WebDebugLogger
 import com.dextop.browser.data.BrowserRepository
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -501,6 +502,30 @@ class GeckoPromptHelper(
                     return GeckoResult.fromValue(
                         if (saved == false) GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
                         else GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    )
+                }
+
+                // Google Identity Services embeds a cross-site
+                // accounts.google.com iframe in the originating page and
+                // needs unpartitioned storage access to recognize the
+                // signed-in account. Prompting here hangs that iframe on a
+                // spinner (and most users dismiss the jargon dialog), so
+                // grant it the way desktop Firefox's storage-access
+                // heuristics do — unless the user explicitly saved a deny.
+                if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS &&
+                    AdblockRuleMatcher.isGoogleSignInHost(perm.uri)
+                ) {
+                    val saved = if (!isPrivate) {
+                        repository?.getSitePermissionDecision(perm.uri, "storage_access")
+                    } else {
+                        null
+                    }
+                    return GeckoResult.fromValue(
+                        if (saved == false) {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                        } else {
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                        }
                     )
                 }
 

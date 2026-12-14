@@ -1097,6 +1097,21 @@ class TabManager(
             maxPopupsInWindow: Int = 2
         ): Boolean = recentTimestampsMs.count { (nowMs - it) in 0..windowMs } >= maxPopupsInWindow
 
+        /**
+         * Popup-burst decision for `onNewSession`. Google sign-in popups
+         * (accounts.google.*) are exempt: a site that already spawned ad
+         * popups must not be able to starve the user's explicit
+         * "Sign in with Google" window, whose completion postMessages the
+         * opener and closes itself.
+         */
+        fun shouldThrottleNewSessionPopup(
+            uri: String?,
+            recentTimestampsMs: Collection<Long>,
+            nowMs: Long
+        ): Boolean =
+            !AdblockRuleMatcher.isGoogleSignInHost(uri) &&
+                shouldThrottlePopupBurst(recentTimestampsMs, nowMs)
+
         fun buildLoadErrorHtml(
             uri: String?,
             errorCode: Int,
@@ -1760,24 +1775,18 @@ class TabManager(
                     }
                 }
 
-                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
-                    !request.isDirectNavigation
-                ) {
-                    val currentTab = findTab(tabId)
-                    if (currentTab != null && recordAndCheckPopupBurst(tabId)) {
-                        callbacks.onPopupBlocked(currentTab, uri)
-                        return GeckoResult.deny()
-                    }
-                    val currentDesktop = currentTab?.isDesktopMode ?: true
-                    val isPriv = currentTab?.isPrivate ?: false
-                    openNewTab(
-                        initialUrl = uri,
-                        isPrivate = isPriv,
-                        desktopMode = currentDesktop,
-                        select = true
-                    )
-                    return GeckoResult.deny()
-                }
+                // TARGET_WINDOW_NEW loads (target="_blank" links and script
+                // window.open()) are intentionally NOT intercepted here.
+                // Denying the load and opening a standalone tab instead
+                // severs the new window from its opener: window.open()
+                // returns null in the opener script and window.opener is
+                // gone, so Google Sign-In (GIS) popups can authenticate but
+                // can never postMessage the result back to the originating
+                // site — the login appears stuck on accounts.google.com.
+                // Returning null (allow) lets Gecko drive the new window
+                // through onNewSession below, which creates the tab from
+                // the session Gecko itself links to the opener (popup
+                // burst throttling lives there).
                 return null
             }
 
@@ -1786,7 +1795,7 @@ class TabManager(
                 uri: String
             ): GeckoResult<GeckoSession> {
                 val currentTab = findTab(tabId)
-                if (currentTab != null && recordAndCheckPopupBurst(tabId)) {
+                if (currentTab != null && recordAndCheckPopupBurst(tabId, uri)) {
                     callbacks.onPopupBlocked(currentTab, uri)
                     return GeckoResult.fromValue(null)
                 }
@@ -1864,13 +1873,13 @@ class TabManager(
         }
     }
 
-    private fun recordAndCheckPopupBurst(tabId: String): Boolean {
+    private fun recordAndCheckPopupBurst(tabId: String, uri: String? = null): Boolean {
         val now = System.currentTimeMillis()
         val queue = recentPopupTimestamps.getOrPut(tabId) { ArrayDeque() }
         while (queue.isNotEmpty() && now - queue.first() > 3_000L) {
             queue.removeFirst()
         }
-        val throttled = shouldThrottlePopupBurst(queue, now)
+        val throttled = shouldThrottleNewSessionPopup(uri, queue, now)
         queue.addLast(now)
         return throttled
     }

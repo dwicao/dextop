@@ -98,6 +98,22 @@ class AdblockRuleMatcherTest {
     }
 
     @Test
+    fun googleSignInHost_matchesOnlyRealGoogleSignInEndpoints() {
+        assertTrue(AdblockRuleMatcher.isGoogleSignInHost("accounts.google.com"))
+        assertTrue(AdblockRuleMatcher.isGoogleSignInHost("ACCOUNTS.GOOGLE.COM"))
+        assertTrue(AdblockRuleMatcher.isGoogleSignInHost("https://accounts.google.com/o/oauth2/v2/auth?client_id=x"))
+        assertTrue(AdblockRuleMatcher.isGoogleSignInHost("accounts.google.co.uk"))
+        assertTrue(AdblockRuleMatcher.isGoogleSignInHost("apis.google.com"))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost("www.google.com"))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost("accounts.google.com.evil.com"))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost("accounts.google.evil.com"))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost("evilaccounts.google.com"))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost("example.com"))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost(null))
+        assertFalse(AdblockRuleMatcher.isGoogleSignInHost(""))
+    }
+
+    @Test
     fun resolveContentBlockingSpec_excludesContentTrackerListToAvoidBreakingVideoPlayers() {
         val standard = AdblockManager.resolveContentBlockingSpec(
             AdblockStatus(strictEtpEnabled = false, fingerprintingMode = FingerprintingMode.STANDARD)

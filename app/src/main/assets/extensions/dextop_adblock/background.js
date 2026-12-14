@@ -285,6 +285,19 @@ function extractHost(url) {
   }
 }
 
+// Google sign-in endpoints (GIS iframe/client, gapi auth2 loader, OAuth
+// redirect target). A filter-list hit here (e.g. a $popup rule matching the
+// cross-site OAuth navigation, or a tracker rule matching an auth XHR)
+// leaves the user stranded on the Google login page, so these hosts are
+// never blocked. Lookalike hosts (accounts.google.com.evil.com) excluded.
+function isGoogleSignInHost(host) {
+  if (!host) return false;
+  if (host === "apis.google.com") return true;
+  const parts = host.split(".");
+  if (parts.length < 3 || parts[0] !== "accounts" || parts[1] !== "google") return false;
+  return parts.length === 3 || (parts.length === 4 && parts[2].length === 2);
+}
+
 function matchesDomainSet(host, domainSet) {
   if (!host || domainSet.size === 0) return false;
   let candidate = host;
@@ -428,6 +441,13 @@ function shouldBlockRequest(details, knownReqHost) {
 
   const reqHost = knownReqHost !== undefined ? knownReqHost : extractHost(url);
   if (!reqHost) return false;
+
+  if (isGoogleSignInHost(reqHost)) {
+    if (details.type === "main_frame" && details.tabId >= 0) {
+      tabOriginHosts.set(details.tabId, reqHost);
+    }
+    return false;
+  }
 
   if (details.type === "main_frame") {
     const originHost = extractHost(details.originUrl || details.documentUrl || "");
