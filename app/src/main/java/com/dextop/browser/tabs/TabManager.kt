@@ -98,6 +98,11 @@ class TabManager(
     private val closedTabStack = ArrayDeque<ClosedTabRecord>()
     private val recentDesktopRewrites = mutableMapOf<String, Pair<String, Long>>()
     private val recentPopupTimestamps = mutableMapOf<String, ArrayDeque<Long>>()
+    // Tabs created by NavigationDelegate.onNewSession (window.open /
+    // target=_blank). Their sessions must be returned to GeckoView
+    // UNOPENED (Gecko opens them and links them to the opener), so they
+    // are only selected once their first page starts loading.
+    private val pendingPopupTabIds = mutableSetOf<String>()
     private val activeMediaSessions = ConcurrentHashMap<String, MediaSession>()
     // Automatic reload retry counter for transient network errors (per tab).
     private val loadRetryAttempts = mutableMapOf<String, Int>()
@@ -305,6 +310,7 @@ class TabManager(
         activeMediaSessions.clear()
         recentDesktopRewrites.clear()
         recentPopupTimestamps.clear()
+        pendingPopupTabIds.clear()
         closedTabStack.clear()
         loadRetryAttempts.clear()
         FaviconLoader.clearMemoryCache()
@@ -559,6 +565,7 @@ class TabManager(
         val updated = list.filterNot { it.id == tabId }
         recentDesktopRewrites.remove(tabId)
         recentPopupTimestamps.remove(tabId)
+        pendingPopupTabIds.remove(tabId)
         activeMediaSessions.remove(tabId)
         loadRetryAttempts.remove(tabId)
         if (updated.isEmpty()) {
@@ -833,6 +840,7 @@ class TabManager(
         closingIds.forEach {
             recentDesktopRewrites.remove(it)
             recentPopupTimestamps.remove(it)
+            pendingPopupTabIds.remove(it)
             activeMediaSessions.remove(it)
             loadRetryAttempts.remove(it)
         }
@@ -1357,6 +1365,7 @@ class TabManager(
         persistExecutor.shutdown()
         activeMediaSessions.clear()
         recentPopupTimestamps.clear()
+        pendingPopupTabIds.clear()
         _tabs.value.forEach {
             callbacks.onSessionClosed(it.session)
             runCatching { it.session.close() }
@@ -1585,6 +1594,9 @@ class TabManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                // Popup tab from onNewSession: Gecko has opened its
+                // session by now, so it is safe to select/attach it.
+                selectPendingPopupTab(tabId)
                 callbacks.resetSessionPromptState(session)
                 ensureActiveSessionNotified(session)
                 val tabSnapshot = findTab(tabId)
@@ -1697,6 +1709,9 @@ class TabManager(
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
+                // Fallback selection point for popup tabs whose first
+                // load is an about:blank / JS-driven navigation.
+                selectPendingPopupTab(tabId)
                 val cleanUrl = url.orEmpty()
                 session.settings.useTrackingProtection = adblockManager.isProtectedForUrl(cleanUrl)
                 val tabSnapshot = findTab(tabId)
@@ -1803,12 +1818,21 @@ class TabManager(
                     isPrivate = currentTab?.isPrivate ?: false,
                     desktopMode = currentTab?.isDesktopMode ?: true
                 )
-                openTabWithExistingSession(
+                // The returned session MUST stay unopened: GeckoView opens
+                // it, loads the popup URI, and links it to the opener
+                // itself. Opening it here (e.g. by selecting the tab,
+                // which opens its session) trips GeckoView's assertion
+                // "Must use an unopened GeckoSession instance" and
+                // crashes on the main thread. Register the tab without
+                // selecting/opening it; selectPendingPopupTab() selects
+                // it on first page start, when Gecko has opened it.
+                val popupTab = openTabWithExistingSession(
                     session = newSession,
                     desktopMode = currentTab?.isDesktopMode ?: true,
-                    select = true,
+                    select = false,
                     openIfClosed = false
                 )
+                pendingPopupTabIds.add(popupTab.id)
                 return GeckoResult.fromValue(newSession)
             }
 
@@ -1870,6 +1894,18 @@ class TabManager(
                 }
                 updateTab(tabId) { it.copy(nativeBlockedCount = it.nativeBlockedCount + 1) }
             }
+        }
+    }
+
+    /**
+     * Selects a tab created via onNewSession once Gecko has opened its
+     * session and started loading (first page start / location change).
+     * No-op for ordinary tabs and after the first selection.
+     */
+    private fun selectPendingPopupTab(tabId: String) {
+        if (!pendingPopupTabIds.remove(tabId)) return
+        if (_tabs.value.any { it.id == tabId }) {
+            selectTab(tabId)
         }
     }
 
