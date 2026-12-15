@@ -269,6 +269,7 @@ class TorrentEngineTest {
                 completedLatch.countDown()
             }
         }
+        val sessionLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
         val session = TorrentSession(
             infoHash = metainfo.infoHash,
             magnetUri = null,
@@ -278,15 +279,19 @@ class TorrentEngineTest {
             initialFilesConfirmed = true,
             seedAfterComplete = false,
             listener = listener,
-            log = {}
+            log = { sessionLogs.add(it) }
         )
         val fakePeer = FakePeer(metainfo, globalData)
         try {
             session.start()
             session.addPeerEndpoint(InetSocketAddress("127.0.0.1", fakePeer.port))
+            val completed = completedLatch.await(30, TimeUnit.SECONDS)
             assertTrue(
-                "session did not complete in time (state=${session.state} err=${session.errorMessage})",
-                completedLatch.await(30, TimeUnit.SECONDS)
+                "session did not complete in time (state=${session.state} " +
+                    "err=${session.errorMessage} peers=${session.snapshot().peerCount} " +
+                    "downloaded=${session.snapshot().downloadedBytes} " +
+                    "fakeFailure=${fakePeer.failure} logs=${sessionLogs.takeLast(20)})",
+                completed
             )
             val downloadedFile = File(File(dataRoot, "data.bin"), "data.bin")
             assertTrue("downloaded file missing: $downloadedFile", downloadedFile.exists())
@@ -352,11 +357,14 @@ class TorrentEngineTest {
         private val server = ServerSocket(0)
         val port: Int = server.localPort
         @Volatile private var closed = false
+        @Volatile var failure: String? = null
         private val thread: Thread
 
         init {
             thread = Thread({
-                runCatching { serve() }
+                runCatching { serve() }.onFailure { err ->
+                    if (!closed) failure = "${err.javaClass.simpleName}: ${err.message}"
+                }
             }, "fake-peer").apply {
                 isDaemon = true
                 start()

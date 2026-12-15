@@ -495,6 +495,16 @@ class TorrentSession(
             }
         }
 
+        override fun onBitfield(peer: PeerConnection) {
+            val meta = metainfo ?: return
+            val activePicker = picker ?: return
+            activePicker.onPeerBitfield(BooleanArray(meta.pieceCount) { it in peer.havePieces })
+        }
+
+        override fun onHave(peer: PeerConnection, piece: Int) {
+            picker?.onHave(piece)
+        }
+
         override fun onPeerDisconnected(peer: PeerConnection) {
             picker?.onPeerPiecesGone(peer.havePieces)
             listener.onSessionChanged(this@TorrentSession)
@@ -600,6 +610,15 @@ class TorrentSession(
     private fun onMetainfoReady(meta: TorrentMetainfo) {
         metainfo = meta
         ensureStorageAndPicker()
+        // Peers that sent bitfields before metadata existed were not yet
+        // registered in picker availability; register them now.
+        picker?.let { activePicker ->
+            peers.values.forEach { peer ->
+                activePicker.onPeerBitfield(
+                    BooleanArray(meta.pieceCount) { it in peer.havePieces }
+                )
+            }
+        }
         state = if (filesConfirmed) {
             if (picker?.allWantedComplete() == true) TorrentState.COMPLETED else TorrentState.DOWNLOADING
         } else {

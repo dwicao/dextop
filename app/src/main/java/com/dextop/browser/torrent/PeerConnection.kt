@@ -35,6 +35,8 @@ class PeerConnection(
         fun uploadLimiter(): RateLimiter
         fun log(message: String)
         fun onMetadataSize(peer: PeerConnection, size: Long) {}
+        fun onBitfield(peer: PeerConnection) {}
+        fun onHave(peer: PeerConnection, piece: Int) {}
     }
 
     val havePieces: MutableSet<Int> = HashSet()
@@ -322,6 +324,7 @@ class PeerConnection(
                 if (msg.payload.size >= 4) {
                     val piece = ByteBuffer.wrap(msg.payload).order(ByteOrder.BIG_ENDIAN).int
                     havePieces.add(piece)
+                    callbacks.onHave(this, piece)
                 }
             }
             MSG_BITFIELD -> {
@@ -334,6 +337,7 @@ class PeerConnection(
                         }
                     }
                 }
+                callbacks.onBitfield(this)
             }
             MSG_REQUEST -> handleRequest(msg.payload)
             MSG_PIECE -> handlePieceBlock(msg.payload)
