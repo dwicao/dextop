@@ -90,6 +90,18 @@ jobs:
             cat "$REPORT"
           fi
 
+      # Unit-test failure messages are truncated in the console log; the
+      # JUnit XML reports carry the full assertion text for debugging.
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+
       - name: Verify AOSP testkey signature
         run: |
           APK=app/build/outputs/apk/release/app-release.apk

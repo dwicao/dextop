@@ -286,6 +286,12 @@ class TorrentEngineTest {
             session.start()
             session.addPeerEndpoint(InetSocketAddress("127.0.0.1", fakePeer.port))
             val completed = completedLatch.await(30, TimeUnit.SECONDS)
+            System.err.println(
+                "loopback-diag state=${session.state} err=${session.errorMessage} " +
+                    "peers=${session.snapshot().peerCount} " +
+                    "downloaded=${session.snapshot().downloadedBytes} " +
+                    "fakeFailure=${fakePeer.failure} logs=${sessionLogs.takeLast(30)}"
+            )
             assertTrue(
                 "session did not complete in time (state=${session.state} " +
                     "err=${session.errorMessage} peers=${session.snapshot().peerCount} " +
