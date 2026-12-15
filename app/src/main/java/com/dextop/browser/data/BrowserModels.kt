@@ -87,7 +87,11 @@ data class DownloadRecord(
     val savedPathOrUri: String = "",
     val errorMessage: String = "",
     val requestHeaders: Map<String, String> = emptyMap(),
-    val isPrivate: Boolean = false
+    val isPrivate: Boolean = false,
+    /** True for rows synthesized from torrent sessions in the Downloads list. */
+    val torrentKind: Boolean = false,
+    val torrentInfoHash: String = "",
+    val torrentState: String = ""
 ) {
     val progressPercent: Int
         get() = if (totalBytes > 0L) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
@@ -126,7 +130,8 @@ object UrlResolver {
 
         if (trimmed.startsWith("about:", ignoreCase = true) ||
             trimmed.startsWith("data:", ignoreCase = true) ||
-            trimmed.startsWith("file:", ignoreCase = true)
+            trimmed.startsWith("file:", ignoreCase = true) ||
+            trimmed.startsWith("magnet:", ignoreCase = true)
         ) {
             return trimmed
         }

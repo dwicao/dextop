@@ -92,7 +92,8 @@ class DownloadsAdapter(
                 DownloadStatus.FAILED -> "Failed: ${item.errorMessage.ifBlank { "Network error" }} • $sizeText"
                 DownloadStatus.CANCELED -> "Canceled"
             }
-            binding.tvDownloadMeta.text = subtitle
+            binding.tvDownloadMeta.text =
+                if (item.torrentKind && item.errorMessage.isNotBlank()) item.errorMessage else subtitle
 
             when (item.status) {
                 DownloadStatus.QUEUED -> {
@@ -125,6 +126,25 @@ class DownloadsAdapter(
                 DownloadStatus.CANCELED -> {
                     binding.pbDownloadProgress.visibility = View.GONE
                     binding.btnDownloadPrimary.text = "Retry"
+                }
+            }
+
+            // Torrent rows: state-specific primary action labels that the
+            // plain DownloadStatus mapping cannot express (Files picker,
+            // metadata fetch, seeding) come from TorrentManager.
+            if (item.torrentKind) {
+                binding.btnDownloadPrimary.text = when (item.torrentState) {
+                    "AWAITING_FILES" -> "Files"
+                    "FETCHING_METADATA" -> "Pause"
+                    "DOWNLOADING", "SEEDING" -> "Pause"
+                    "PAUSED" -> "Resume"
+                    "COMPLETED" -> "Open"
+                    "ERROR" -> "Retry"
+                    else -> binding.btnDownloadPrimary.text
+                }
+                if (item.torrentState == "FETCHING_METADATA") {
+                    binding.pbDownloadProgress.visibility = View.VISIBLE
+                    binding.pbDownloadProgress.isIndeterminate = true
                 }
             }
 

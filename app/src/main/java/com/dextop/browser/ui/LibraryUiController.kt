@@ -21,6 +21,7 @@ import com.dextop.browser.databinding.DialogListPanelBinding
 import com.dextop.browser.tabs.TabManager
 import com.dextop.browser.update.UpdateChecker
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.StorageController
 import java.io.File
@@ -168,12 +169,77 @@ class LibraryUiController(
             .show()
     }
 
+    private fun mergedDownloadItems(
+        httpDownloads: List<DownloadRecord>,
+        torrents: List<com.dextop.browser.torrent.TorrentRecord>
+    ): List<DownloadRecord> =
+        torrents.map { it.toDownloadRecord() } + httpDownloads
+
+    private fun handleTorrentPrimaryAction(record: DownloadRecord) {
+        val infoHash = record.torrentInfoHash
+        when (record.torrentState) {
+            "AWAITING_FILES" -> {
+                val metainfo = app.torrentManager.metainfoFor(infoHash)
+                if (metainfo != null) {
+                    TorrentDialogs.showTorrentFilePicker(activity, metainfo) { wanted, seed ->
+                        app.torrentManager.confirmFileSelection(infoHash, wanted, seed)
+                        Toast.makeText(activity, "Torrent downloading: ${metainfo.name}", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Toast.makeText(activity, "Torrent info not ready yet", Toast.LENGTH_SHORT).show()
+                }
+            }
+            "FETCHING_METADATA", "DOWNLOADING", "SEEDING" ->
+                app.torrentManager.pauseTorrent(infoHash)
+            "PAUSED", "ERROR" ->
+                app.torrentManager.resumeTorrent(infoHash).onFailure { err ->
+                    Toast.makeText(activity, err.message ?: "Cannot resume torrent", Toast.LENGTH_LONG).show()
+                }
+            "COMPLETED" -> openCompletedTorrent(record)
+            else -> app.torrentManager.pauseTorrent(infoHash)
+        }
+    }
+
+    private fun openCompletedTorrent(record: DownloadRecord) {
+        val target = record.savedPathOrUri
+        val file = target.takeIf { it.startsWith("/") }?.let { File(it) }
+        if (file != null && file.exists()) {
+            val opened = runCatching {
+                val uri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    if (file.isDirectory) file else file.parentFile ?: file
+                )
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (opened) return
+        }
+        Toast.makeText(
+            activity,
+            "Saved in Downloads/Dextop/${record.filename}",
+            Toast.LENGTH_LONG
+        ).show()
+        runCatching {
+            activity.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        }
+    }
+
     fun showDownloadsDialog() {
         val panelBinding = DialogListPanelBinding.inflate(layoutInflater)
         val adapter = DownloadsAdapter(
-            items = app.downloader.downloads.value,
+            items = mergedDownloadItems(
+                app.downloader.downloads.value,
+                app.torrentManager.torrents.value
+            ),
             onPrimaryAction = { record ->
-                when (record.status) {
+                if (record.torrentKind) {
+                    handleTorrentPrimaryAction(record)
+                } else when (record.status) {
                     DownloadStatus.RUNNING, DownloadStatus.QUEUED -> app.downloader.pause(record.id)
                     DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.CANCELED ->
                         app.downloader.resume(record.id)
@@ -181,7 +247,11 @@ class LibraryUiController(
                 }
             },
             onRemove = { record ->
-                app.downloader.remove(record.id)
+                if (record.torrentKind) {
+                    app.torrentManager.removeTorrent(record.torrentInfoHash)
+                } else {
+                    app.downloader.remove(record.id)
+                }
             }
         )
         panelBinding.panelRecyclerView.layoutManager = LinearLayoutManager(activity)
@@ -189,10 +259,20 @@ class LibraryUiController(
         panelBinding.panelRecyclerView.itemAnimator = null
         panelBinding.panelRecyclerView.adapter = adapter
         panelBinding.tvEmptyList.visibility =
-            if (app.downloader.downloads.value.isEmpty()) View.VISIBLE else View.GONE
+            if (mergedDownloadItems(
+                    app.downloader.downloads.value,
+                    app.torrentManager.torrents.value
+                ).isEmpty()
+            ) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
 
         val observerJob = lifecycleScope.launch {
-            app.downloader.downloads.collect { list ->
+            combine(app.downloader.downloads, app.torrentManager.torrents) { http, torrents ->
+                mergedDownloadItems(http, torrents)
+            }.collect { list ->
                 adapter.updateItems(list)
                 panelBinding.tvEmptyList.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
             }

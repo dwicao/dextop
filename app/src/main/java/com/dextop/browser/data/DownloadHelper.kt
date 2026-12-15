@@ -11,6 +11,31 @@ object DownloadHelper {
     private val EXT_FILENAME_REGEX = Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE)
     private val PLAIN_FILENAME_REGEX = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
 
+    const val TORRENT_MIME = "application/x-bittorrent"
+    const val MAX_TORRENT_BYTES = 16 * 1024 * 1024
+
+    /** True when a response (or URL) denotes a .torrent metainfo file. */
+    fun isTorrentDownload(url: String?, contentType: String?, contentDisposition: String? = null): Boolean {
+        val mime = contentType?.substringBefore(';')?.trim()?.lowercase()
+        if (mime == TORRENT_MIME) return true
+        if (extractContentDispositionFilename(contentDisposition)
+                ?.endsWith(".torrent", ignoreCase = true) == true
+        ) {
+            return true
+        }
+        return url.isTorrentUrl()
+    }
+
+    private fun String?.isTorrentUrl(): Boolean {
+        val clean = this?.trim()?.lowercase() ?: return false
+        val pathPart = clean.substringBefore('#').substringBefore('?')
+        return pathPart.endsWith(".torrent")
+    }
+
+    /** Reads a response body fully, capped at [MAX_TORRENT_BYTES] (fails beyond it). */
+    fun readTorrentBytes(input: java.io.InputStream): ByteArray =
+        com.dextop.browser.torrent.TorrentStorage.readAllCapped(input, MAX_TORRENT_BYTES)
+
     fun enqueueDownload(
         context: Context,
         response: WebResponse,

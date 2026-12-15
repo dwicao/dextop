@@ -27,6 +27,7 @@ import com.dextop.browser.mcp.DextopMcpService
 import com.dextop.browser.profiles.LocalProxyBridge
 import com.dextop.browser.profiles.ProfileManager
 import com.dextop.browser.tabs.FaviconLoader
+import com.dextop.browser.torrent.TorrentManager
 import com.dextop.browser.tabs.TabManager
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -53,6 +54,9 @@ class DextopApp : Application() {
         private set
 
     lateinit var extensionManager: ExtensionManager
+        private set
+
+    lateinit var torrentManager: TorrentManager
         private set
 
     lateinit var mcpBridge: DextopMcpBridge
@@ -114,6 +118,9 @@ class DextopApp : Application() {
                 profileManager.activeProfile.value.geckoContextId
             }
         }
+        torrentManager = TorrentManager(this) {
+            adblockManager.status.value.activeProxy.isEnabled
+        }.apply { restore() }
 
         val status = adblockManager.status.value
         val contentBlockingSettings = AdblockManager.buildContentBlockingSettings(status)

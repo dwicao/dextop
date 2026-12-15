@@ -51,6 +51,7 @@ interface TabSessionCallbacks {
     )
     fun onFullScreenChanged(tab: BrowserTab, fullScreen: Boolean)
     fun onExternalUriNavigation(uri: String): Boolean
+    fun onMagnetLink(uri: String, isPrivate: Boolean): Boolean = false
     fun onPopupBlocked(tab: BrowserTab, uri: String) {}
     fun attachPromptDelegate(session: GeckoSession)
     fun attachPermissionDelegate(session: GeckoSession)
@@ -1762,6 +1763,15 @@ class TabManager(
                     uri.startsWith("blob:", ignoreCase = true) ||
                     uri.startsWith("moz-extension:", ignoreCase = true) ||
                     uri.startsWith("view-source:", ignoreCase = true)
+
+                // Magnet links start torrent downloads inside Dextop
+                // (file picker in the Downloads flow) instead of being
+                // handed to an external app or loaded by Gecko.
+                if (uri.startsWith("magnet:", ignoreCase = true)) {
+                    val magnetPrivate = findTab(tabId)?.isPrivate ?: false
+                    callbacks.onMagnetLink(uri, magnetPrivate)
+                    return GeckoResult.deny()
+                }
 
                 if (!isWebScheme) {
                     if (uri.startsWith("file:", ignoreCase = true)) {

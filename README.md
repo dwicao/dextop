@@ -17,6 +17,7 @@ A desktop-class Android web browser built on **Mozilla GeckoView** (`geckoview-o
   - Full hardware keyboard shortcut support (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T`, `Ctrl+Shift+N`, `Ctrl+L`, `Ctrl+R`, `Ctrl+1..9`, `Alt+Left/Right`, `F11`, `Esc`).
 - **Multi-Connection Pause/Resume Download Manager & In-App Updater**:
   - Multi-threaded HTTP `Range` chunk downloader (up to 4 concurrent connections with automatic fallback when servers don't support byte ranges) and persisted Pause/Resume state across sessions.
+  - Built-in torrent downloading: `magnet:` links and `.torrent` files open a per-file picker and download the torrent's actual contents (pure-Kotlin engine: HTTP/UDP trackers, BEP9 magnet metadata, rarest-first pieces with SHA-1 verification, resume across restarts, foreground-service progress). Completed torrents land in `Downloads/Dextop` and auto-pause (optional seeding per torrent); torrents are refused while a proxy profile is active or in Private tabs.
   - Built-in In-App Updater backed by `version.json` & GitHub Releases (`Check for Updates` menu + periodic check, SHA-256 verification, and `FileProvider` APK install).
 - **Gemini Web Agentic Coding & Dextop MCP Server (`:38901/mcp`)**:
   - Built-in **Gemini Web Agent (`gemini.google.com`)** floating Shadow-DOM HUD + multi-step tool loop (`<mcp_call>` -> MCP / Workspace execution -> `<mcp_result>` auto-reply), with `Ask Every`, `Auto-Run Safe Read`, or `Full Auto Loop` modes.

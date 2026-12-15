@@ -324,6 +324,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         setupBackNavigation()
         observeState()
 
+        handleTorrentIntent(intent)
         val intentUrl = extractUrlFromIntent(intent)
         val skipRestore = !isPrimaryTaskWindow
         val restored = if (!skipRestore) tabManager.restoreSavedTabs() else false
@@ -375,6 +376,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (handleTorrentIntent(intent)) return
         val url = extractUrlFromIntent(intent) ?: return
         tabManager.openNewTab(
             initialUrl = url,
@@ -2437,6 +2439,101 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         }
     }
 
+    override fun onMagnetLink(uri: String, isPrivate: Boolean): Boolean {
+        handleMagnetUri(uri, isPrivate)
+        return true
+    }
+
+    private fun handleMagnetUri(uri: String, isPrivate: Boolean) {
+        if (isPrivate) {
+            Toast.makeText(this, "Torrents are unavailable in Private tabs", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (app.adblockManager.status.value.activeProxy.isEnabled) {
+            showTorrentProxyWarning()
+            return
+        }
+        app.torrentManager.addMagnet(uri).onSuccess {
+            Toast.makeText(
+                this,
+                "Fetching torrent info… choose files in Downloads",
+                Toast.LENGTH_LONG
+            ).show()
+        }.onFailure { err ->
+            Toast.makeText(this, "Invalid magnet link: ${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showTorrentProxyWarning() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Torrents disabled with proxy profile")
+            .setMessage(
+                "Torrent peers connect directly and would bypass your proxy " +
+                    "profile, exposing your real IP address. Disable the proxy " +
+                    "in Profiles to download torrents."
+            )
+            .setPositiveButton("Got it", null)
+            .show()
+    }
+
+    /** Handles VIEW intents for magnet: links and .torrent files from other apps. */
+    private fun handleTorrentIntent(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_VIEW) return false
+        val data = intent.data ?: return false
+        val scheme = data.scheme?.lowercase().orEmpty()
+        if (scheme == "magnet") {
+            handleMagnetUri(data.toString(), isPrivate = false)
+            return true
+        }
+        val isTorrent = intent.type?.lowercase() == DownloadHelper.TORRENT_MIME ||
+            data.path?.lowercase()?.endsWith(".torrent") == true
+        if (!isTorrent) return false
+        if (scheme != "content" && scheme != "file") {
+            return false // http(s) falls through to the in-browser download flow
+        }
+        if (app.adblockManager.status.value.activeProxy.isEnabled) {
+            showTorrentProxyWarning()
+            return true
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val bytes = runCatching {
+                val stream = if (scheme == "content") {
+                    contentResolver.openInputStream(data)
+                } else {
+                    data.path?.let { java.io.File(it).inputStream() }
+                }
+                stream?.use { DownloadHelper.readTorrentBytes(it) }
+                    ?: throw IllegalArgumentException("Cannot open torrent file")
+            }.getOrElse { err ->
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@BrowserActivity, "Invalid torrent: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                showTorrentPickerForBytes(bytes)
+            }
+        }
+        return true
+    }
+
+    private fun showTorrentPickerForBytes(bytes: ByteArray) {
+        val metainfo = runCatching { app.torrentManager.parseTorrentBytes(bytes) }
+            .getOrElse { err ->
+                Toast.makeText(this, "Invalid torrent: ${err.message}", Toast.LENGTH_LONG).show()
+                return
+            }
+        TorrentDialogs.showTorrentFilePicker(this, metainfo) { wantedFiles, seedAfterComplete ->
+            app.torrentManager.addTorrentBytes(bytes, wantedFiles, seedAfterComplete)
+                .onSuccess {
+                    Toast.makeText(this, "Torrent downloading: ${metainfo.name}", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(this, err.message ?: "Torrent failed to start", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
     override fun onExternalDownload(response: WebResponse, pageUrl: String?, isPrivate: Boolean) {
         val contentType = response.headers.entries
             .firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value
@@ -2447,6 +2544,38 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                 handleExtensionInstallResult(result)
             }
             return
+        }
+        val contentDisposition = response.headers.entries
+            .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }?.value
+        if (!isPrivate && DownloadHelper.isTorrentDownload(response.uri, contentType, contentDisposition)) {
+            if (app.adblockManager.status.value.activeProxy.isEnabled) {
+                runCatching { response.body?.close() }
+                showTorrentProxyWarning()
+                return
+            }
+            val torrentBody = response.body
+            if (torrentBody != null) {
+                response.setReadTimeoutMillis(60_000L)
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val bytes = runCatching { DownloadHelper.readTorrentBytes(torrentBody) }
+                        .getOrElse { err ->
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    this@BrowserActivity,
+                                    "Invalid torrent: ${err.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            return@launch
+                        }
+                    withContext(Dispatchers.Main) {
+                        showTorrentPickerForBytes(bytes)
+                    }
+                }
+                return
+            }
+            // No live body (redirect-style response): fall through and let
+            // the HTTP downloader handle it as a plain .torrent file save.
         }
         val record = DownloadHelper.enqueueDownload(
             context = this,
