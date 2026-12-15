@@ -290,7 +290,8 @@ class TorrentEngineTest {
                 "loopback-diag state=${session.state} err=${session.errorMessage} " +
                     "peers=${session.snapshot().peerCount} " +
                     "downloaded=${session.snapshot().downloadedBytes} " +
-                    "fakeFailure=${fakePeer.failure} logs=${sessionLogs.takeLast(30)}"
+                    "fakeFailure=${fakePeer.failure} fakeEvents=${fakePeer.events} " +
+                    "logs=${sessionLogs.takeLast(30)}"
             )
             assertTrue(
                 "session did not complete in time (state=${session.state} " +
@@ -364,6 +365,7 @@ class TorrentEngineTest {
         val port: Int = server.localPort
         @Volatile private var closed = false
         @Volatile var failure: String? = null
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
         private val thread: Thread
 
         init {
@@ -386,6 +388,7 @@ class TorrentEngineTest {
                 // Read client handshake (68 bytes).
                 val theirHandshake = ByteArray(68)
                 input.readFully(theirHandshake)
+                events.add("handshake-read len=${theirHandshake[0].toInt()}")
                 // Send our handshake (no extension bit: client skips BEP10 here).
                 val handshake = ByteArray(68)
                 handshake[0] = 19
@@ -404,6 +407,7 @@ class TorrentEngineTest {
                 }
                 writeMessage(output, 5, bitfieldBytes)
                 writeMessage(output, 1, ByteArray(0)) // unchoke
+                events.add("handshake+bitfield+unchoke sent")
                 // Serve requests until the client disconnects.
                 while (!closed) {
                     val length = try {
@@ -416,6 +420,7 @@ class TorrentEngineTest {
                     input.readFully(body)
                     val id = body[0].toInt() and 0xFF
                     val payload = body.copyOfRange(1, body.size)
+                    events.add("msg id=$id len=$length")
                     when (id) {
                         2 -> writeMessage(output, 1, ByteArray(0)) // interested -> unchoke
                         6 -> {
@@ -432,6 +437,7 @@ class TorrentEngineTest {
                                 .order(ByteOrder.BIG_ENDIAN)
                                 .putInt(index).putInt(begin).array() + data
                             writeMessage(output, 7, framed)
+                            events.add("piece sent idx=$index begin=$begin len=${data.size}")
                         }
                         else -> Unit
                     }

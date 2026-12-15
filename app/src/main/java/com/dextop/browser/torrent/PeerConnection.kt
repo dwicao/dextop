@@ -56,6 +56,8 @@ class PeerConnection(
     private var remoteMetadataSize: Long? = null
 
     private var interestedSent = false
+    private var loggedFirstRequest = false
+    private var loggedFirstBlock = false
     private var lastSentNanos = System.nanoTime()
     private var outstandingRequests = 0
 
@@ -97,6 +99,7 @@ class PeerConnection(
             newSocket.soTimeout = READ_POLL_TIMEOUT_MS
             if (closed || !callbacks.isActive()) return
 
+            callbacks.log("peer $remote handshake ok ext=$remoteSupportsExtensions")
             if (remoteSupportsExtensions) {
                 sendExtendedHandshake()
             }
@@ -255,6 +258,10 @@ class PeerConnection(
             runCatching {
                 sendMessage(MSG_REQUEST, payload)
                 outstandingRequests++
+                if (!loggedFirstRequest) {
+                    loggedFirstRequest = true
+                    callbacks.log("peer $remote first request piece=$currentPiece block=$nextBlock len=$length")
+                }
             }.onFailure {
                 requested[nextBlock] = false
                 return
@@ -308,6 +315,7 @@ class PeerConnection(
     private fun handleMessage(msg: RawMessage) {
         when (msg.id) {
             MSG_CHOKE -> {
+                callbacks.log("peer $remote choked us")
                 peerChokingMe = true
                 // The peer cancels our outstanding block requests when it
                 // chokes us; forget them (keep received blocks) so they
@@ -315,7 +323,10 @@ class PeerConnection(
                 currentBlockRequested?.fill(false)
                 outstandingRequests = 0
             }
-            MSG_UNCHOKE -> peerChokingMe = false
+            MSG_UNCHOKE -> {
+                peerChokingMe = false
+                callbacks.log("peer $remote unchoked us")
+            }
             MSG_INTERESTED -> runCatching {
                 sendMessage(MSG_UNCHOKE, ByteArray(0))
             }
@@ -338,6 +349,7 @@ class PeerConnection(
                     }
                 }
                 callbacks.onBitfield(this)
+                callbacks.log("peer $remote bitfield pieces=${havePieces.size}")
             }
             MSG_REQUEST -> handleRequest(msg.payload)
             MSG_PIECE -> handlePieceBlock(msg.payload)
@@ -383,6 +395,10 @@ class PeerConnection(
         if (begin < 0 || begin + data.size > buffer.size) return
         val blockIndex = begin / BLOCK_SIZE
         if (blockIndex !in received.indices || received[blockIndex]) return
+        if (!loggedFirstBlock) {
+            loggedFirstBlock = true
+            callbacks.log("peer $remote first block piece=$index begin=$begin len=${data.size}")
+        }
         System.arraycopy(data, 0, buffer, begin, data.size)
         received[blockIndex] = true
         requested[blockIndex] = true
