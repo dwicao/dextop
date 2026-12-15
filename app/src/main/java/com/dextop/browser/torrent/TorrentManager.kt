@@ -533,6 +533,7 @@ class TorrentManager(
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun copyViaMediaStore(
         source: File,
         torrentName: String,
