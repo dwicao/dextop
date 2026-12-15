@@ -310,7 +310,7 @@ class PeerConnection(
         val body = ByteArray(length)
         inp.readFully(body)
         val messageId = body[0].toInt() and 0xFF
-        if (length > 1024) {
+        if (length > 1024 && !loggedFirstBlock) {
             callbacks.log("peer $remote frame len=$length id=$messageId")
         }
         return RawMessage(messageId, body.copyOfRange(1, body.size))
@@ -376,7 +376,7 @@ class PeerConnection(
         callbacks.uploadLimiter().acquire(data.size)
         if (closed) return
         val framed = ByteBuffer.allocate(8 + data.size).order(ByteOrder.BIG_ENDIAN)
-            .putInt(index).putInt(begin).array() + data
+            .putInt(index).putInt(begin).put(data).array()
         runCatching {
             sendMessage(MSG_PIECE, framed)
             uploadedBytes += data.size.toLong()

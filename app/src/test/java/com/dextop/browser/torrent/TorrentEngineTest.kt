@@ -435,7 +435,7 @@ class TorrentEngineTest {
                             )
                             val framed = ByteBuffer.allocate(8 + data.size)
                                 .order(ByteOrder.BIG_ENDIAN)
-                                .putInt(index).putInt(begin).array() + data
+                                .putInt(index).putInt(begin).put(data).array()
                             writeMessage(output, 7, framed)
                             events.add("piece sent idx=$index begin=$begin len=${data.size}")
                         }
