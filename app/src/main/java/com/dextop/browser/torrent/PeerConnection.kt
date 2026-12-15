@@ -309,7 +309,11 @@ class PeerConnection(
         require(length in 1..MAX_MESSAGE_SIZE) { "Invalid peer message length: $length" }
         val body = ByteArray(length)
         inp.readFully(body)
-        return RawMessage(body[0].toInt() and 0xFF, body.copyOfRange(1, body.size))
+        val messageId = body[0].toInt() and 0xFF
+        if (length > 1024) {
+            callbacks.log("peer $remote frame len=$length id=$messageId")
+        }
+        return RawMessage(messageId, body.copyOfRange(1, body.size))
     }
 
     private fun handleMessage(msg: RawMessage) {
@@ -385,6 +389,11 @@ class PeerConnection(
         val index = header.int
         val begin = header.int
         val data = payload.copyOfRange(8, payload.size)
+        if (!loggedFirstBlock) {
+            callbacks.log(
+                "peer $remote piece msg idx=$index begin=$begin len=${data.size} current=$currentPiece"
+            )
+        }
         callbacks.downloadLimiter().acquire(data.size)
         downloadedBytes += data.size.toLong()
         if (outstandingRequests > 0) outstandingRequests--
