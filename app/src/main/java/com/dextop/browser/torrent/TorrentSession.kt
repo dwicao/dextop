@@ -262,16 +262,15 @@ class TorrentSession(
     @Synchronized
     private fun ensureStorageAndPicker() {
         val meta = metainfo ?: return
-        if (storage == null) {
-            val newStorage = TorrentStorage(dataRoot, meta)
-            newStorage.ensureFiles()
-            storage = newStorage
+        val store = storage ?: TorrentStorage(dataRoot, meta).also { created ->
+            created.ensureFiles()
+            storage = created
         }
         if (picker == null) {
             val wanted = PiecePicker.wantedPiecesForFiles(meta, effectiveWantedFiles(meta))
             val newPicker = PiecePicker(meta.pieceCount, wanted)
             picker = newPicker
-            restoreResumeBitfield(meta, newStorage, newPicker)
+            restoreResumeBitfield(meta, store, newPicker)
             downloadedConfirmedBytes.set(confirmedDownloadedBytes(meta, newPicker))
         } else {
             val wanted = PiecePicker.wantedPiecesForFiles(meta, effectiveWantedFiles(meta))

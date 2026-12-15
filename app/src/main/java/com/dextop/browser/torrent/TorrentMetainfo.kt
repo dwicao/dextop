@@ -102,7 +102,9 @@ class TorrentMetainfo(
             val piecesRaw = info.bString("pieces")
                 ?: throw IllegalArgumentException("Torrent has no pieces")
             require(piecesRaw.size % 20 == 0) { "Corrupt pieces hash data" }
-            val hashes = piecesRaw.chunked(20)
+            val hashes = (piecesRaw.indices step 20).map { start ->
+                piecesRaw.copyOfRange(start, minOf(start + 20, piecesRaw.size))
+            }
             require(hashes.isNotEmpty() && hashes.size <= MAX_PIECES) {
                 "Unsupported piece count: ${hashes.size}"
             }
