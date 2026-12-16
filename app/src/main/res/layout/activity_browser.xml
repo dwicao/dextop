@@ -88,7 +88,20 @@
                 android:visibility="gone" />
 
             <!-- Pinned tabs live outside the scrolling strip so they are always
-                 visible at the left edge, no matter how far the strip is scrolled. -->
+                 visible at the left edge. They can overflow half the row width;
+                 use the pinned scroll buttons (mouse) or swipe (touch) to see them all. -->
+            <ImageButton
+                android:id="@+id/btnPinnedScrollLeft"
+                android:layout_width="24dp"
+                android:layout_height="30dp"
+                android:layout_marginEnd="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/scroll_tabs_left"
+                android:padding="3dp"
+                android:src="@drawable/ic_chevron_left"
+                android:tooltipText="@string/scroll_tabs_left"
+                android:visibility="gone" />
+
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/pinnedTabStripRecycler"
                 android:layout_width="wrap_content"
@@ -96,6 +109,19 @@
                 android:layout_marginEnd="4dp"
                 android:clipToPadding="false"
                 android:overScrollMode="never"
+                android:scrollbars="horizontal"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/btnPinnedScrollRight"
+                android:layout_width="24dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/scroll_tabs_right"
+                android:padding="3dp"
+                android:src="@drawable/ic_chevron_right"
+                android:tooltipText="@string/scroll_tabs_right"
                 android:visibility="gone" />
 
             <androidx.recyclerview.widget.RecyclerView
@@ -118,49 +144,59 @@
                 android:tooltipText="@string/scroll_tabs_right"
                 android:visibility="gone" />
 
-            <ImageButton
-                android:id="@+id/btnSearchTabs"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="4dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/search_tabs"
-                android:padding="5dp"
-                android:src="@drawable/ic_search"
-                android:tooltipText="@string/search_tabs" />
+            <!-- Tombol aksi kanan (search / new / private / new window) selalu
+                 ditempel di ujung kanan bar tab, dengan sedikit jarak untuk
+                 tombol minimize/maximize/close bawaan Samsung DeX di pojok kanan atas. -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:orientation="horizontal"
+                android:layout_marginEnd="8dp">
 
-            <ImageButton
-                android:id="@+id/btnNewTab"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="4dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/new_tab"
-                android:padding="5dp"
-                android:src="@drawable/ic_add"
-                android:tooltipText="@string/new_tab" />
+                <ImageButton
+                    android:id="@+id/btnSearchTabs"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/search_tabs"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_search"
+                    android:tooltipText="@string/search_tabs" />
 
-            <ImageButton
-                android:id="@+id/btnNewPrivateTab"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="2dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/new_private_tab"
-                android:padding="5dp"
-                android:src="@drawable/ic_incognito"
-                android:tooltipText="@string/new_private_tab" />
+                <ImageButton
+                    android:id="@+id/btnNewTab"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/new_tab"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_add"
+                    android:tooltipText="@string/new_tab" />
 
-            <ImageButton
-                android:id="@+id/btnNewWindow"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_marginStart="2dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/new_window"
-                android:padding="5dp"
-                android:src="@drawable/ic_open_in_new"
-                android:tooltipText="@string/new_window" />
+                <ImageButton
+                    android:id="@+id/btnNewPrivateTab"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/new_private_tab"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_incognito"
+                    android:tooltipText="@string/new_private_tab" />
+
+                <ImageButton
+                    android:id="@+id/btnNewWindow"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_marginStart="2dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/new_window"
+                    android:padding="5dp"
+                    android:src="@drawable/ic_open_in_new"
+                    android:tooltipText="@string/new_window" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Main Navigation & Omnibox Toolbar -->

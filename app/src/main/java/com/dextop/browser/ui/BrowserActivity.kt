@@ -782,6 +782,7 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         private var downToolType = MotionEvent.TOOL_TYPE_FINGER
         private var downHolder: RecyclerView.ViewHolder? = null
         private var touchSlopPx = -1
+        private var dragClaimed = false
 
         override fun onInterceptTouchEvent(recyclerView: RecyclerView, event: MotionEvent): Boolean {
             if (touchSlopPx < 0) {
@@ -794,11 +795,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                     downToolType = event.getToolType(event.actionIndex)
                     downHolder = recyclerView.findChildViewUnder(event.x, event.y)
                         ?.let { recyclerView.getChildViewHolder(it) }
+                    dragClaimed = false
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val holder = downHolder
                     if (holder != null && !adapter.isDragging &&
-                        recyclerView.scrollState != RecyclerView.SCROLL_STATE_DRAGGING
+                        recyclerView.scrollState != RecyclerView.SCROLL_STATE_DRAGGING &&
+                        !dragClaimed
                     ) {
                         val heldMs = SystemClock.uptimeMillis() - downTimeMs
                         val holdReady =
@@ -806,12 +809,18 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
                                 downToolType == MotionEvent.TOOL_TYPE_STYLUS ||
                                 heldMs >= FAST_DRAG_HOLD_MS
                         if (holdReady && abs(event.x - downX) > touchSlopPx) {
+                            dragClaimed = true
+                            // Cegah RecyclerView menangkap geser horizontal sebagai scroll
+                            // sehingga ItemTouchHelper dapat mulai drag tab dengan hold-mouse.
+                            recyclerView.requestDisallowInterceptTouchEvent(true)
                             helper.startDrag(holder)
+                            return true
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     downHolder = null
+                    dragClaimed = false
                 }
             }
             return false
@@ -949,6 +958,8 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         listOf(
             binding.btnTabScrollLeft,
             binding.btnTabScrollRight,
+            binding.btnPinnedScrollLeft,
+            binding.btnPinnedScrollRight,
             binding.btnSearchTabs,
             binding.btnNewTab,
             binding.btnNewPrivateTab,
@@ -957,6 +968,13 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
             btn.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 updateCaptionExclusionRects()
             }
+        }
+
+        binding.btnPinnedScrollLeft.setOnClickListener {
+            binding.pinnedTabStripRecycler.smoothScrollBy(-dpToPx(176), 0)
+        }
+        binding.btnPinnedScrollRight.setOnClickListener {
+            binding.pinnedTabStripRecycler.smoothScrollBy(dpToPx(176), 0)
         }
 
         bookmarksBarAdapter = BookmarksBarAdapter { bookmark ->
@@ -2176,6 +2194,23 @@ class BrowserActivity : AppCompatActivity(), TabSessionCallbacks, ExtensionManag
         binding.btnTabScrollRight.isEnabled = canRight
         binding.btnTabScrollLeft.alpha = if (canLeft) 1.0f else 0.35f
         binding.btnTabScrollRight.alpha = if (canRight) 1.0f else 0.35f
+
+        // Pinned strip scroll buttons: shown when pinned content is wider than
+        // the capped strip width (user can swipe or click to reveal overflow).
+        if (::pinnedTabStripAdapter.isInitialized && pinnedTabStripAdapter.currentList.isNotEmpty()) {
+            val pinnedRecycler = binding.pinnedTabStripRecycler
+            val pinnedCanLeft = pinnedRecycler.canScrollHorizontally(-1)
+            val pinnedCanRight = pinnedRecycler.canScrollHorizontally(1)
+            binding.btnPinnedScrollLeft.visibility = View.VISIBLE
+            binding.btnPinnedScrollRight.visibility = View.VISIBLE
+            binding.btnPinnedScrollLeft.isEnabled = pinnedCanLeft
+            binding.btnPinnedScrollRight.isEnabled = pinnedCanRight
+            binding.btnPinnedScrollLeft.alpha = if (pinnedCanLeft) 1.0f else 0.35f
+            binding.btnPinnedScrollRight.alpha = if (pinnedCanRight) 1.0f else 0.35f
+        } else {
+            binding.btnPinnedScrollLeft.visibility = View.GONE
+            binding.btnPinnedScrollRight.visibility = View.GONE
+        }
     }
 
     private fun showTabContextMenu(tabId: String, anchor: View, onMutated: () -> Unit = {}) {
