@@ -1,10 +1,10 @@
 {
-  "versionName": "1.0.79",
-  "versionCode": 80,
-  "tag": "v1.0.79",
+  "versionName": "1.0.80",
+  "versionCode": 81,
+  "tag": "v1.0.80",
   "geckoviewVersion": "162.0.20261204170453",
-  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.79/Dextop-v1.0.79-release.apk",
-  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.79/Dextop-v1.0.79-release.apk.sha256",
-  "releaseNotes": "Add built-in torrent downloading: magnet: links and .torrent files now download the actual files inside the torrent. Clicking a magnet link (or a .torrent download, or opening one from another app) shows a file picker with every file in the torrent; pick what you want and contents download to Downloads/Dextop with progress, speeds, peers and ETA in the Downloads list (pause/resume/remove, foreground notification while active). includes a pure-Kotlin BitTorrent engine: HTTP+UDP trackers, BEP9 metadata for magnets, rarest-first piece picking with SHA-1 verification, resume persistence, and optional seeding after completion (off by default; downloads auto-pause when complete). Torrents are refused while a proxy profile is active (peer traffic would bypass the proxy and expose your IP) and are unavailable in Private tabs.",
+  "apkUrl": "https://github.com/dwicao/dextop/releases/download/v1.0.80/Dextop-v1.0.80-release.apk",
+  "sha256Url": "https://github.com/dwicao/dextop/releases/download/v1.0.80/Dextop-v1.0.80-release.apk.sha256",
+  "releaseNotes": "Perbaikan antarmuka tab: (1) hold klik kiri pada tab kini bisa digunakan untuk menggeser/mengurutkan tab (drag-to-reorder) tanpa kecurigaan sebagai scroll; (2) strip tab pinned di kiri kini bisa di-scroll dengan tombol kiri/kanan jika tab pinned terlalu banyak, jadi tab pinned baru tidak hilang atau memaksa scroll ulang; (3) tombol search/new/private/new window di pojok kanan atas selalu menempel di ujung kanan saat window di-resize di Samsung DeX, dengan sedikit jarak untuk tombol window bawaan DeX.",
   "publishedAt": "2026-12-16"
 }
